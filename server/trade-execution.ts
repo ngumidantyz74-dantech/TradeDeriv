@@ -579,7 +579,12 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
           } else {
             payload.duration = effectiveDuration;
             payload.duration_unit = effectiveDurationUnit;
-            if (needsDigitBarrier) {
+            if (effectiveType === 'TICKHIGH' || effectiveType === 'TICKLOW') {
+              payload.duration = 5;
+              payload.duration_unit = 't';
+              const tickNum = Number(input.barrier);
+              payload.selected_tick = Number.isInteger(tickNum) && tickNum >= 1 && tickNum <= 5 ? tickNum : 1;
+            } else if (needsDigitBarrier) {
               const rawNum = Number(input.barrier);
               let d = Number.isFinite(rawNum)
                 ? Math.floor(rawNum)
@@ -604,10 +609,15 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
           return payload;
         };
 
+        const expectedDurationMs =
+          effectiveDurationUnit.toLowerCase() === 't'
+            ? Math.max(1200, effectiveDuration * 1500)
+            : Math.max(2000, durationToSeconds(effectiveDuration, effectiveDurationUnit) * 1000);
+
         let buyResult: any;
         const buyOptions = {
           keepAliveForSettlement: true,
-          settlementTimeoutMs: 25000,
+          settlementTimeoutMs: Math.max(18000, expectedDurationMs + 12000),
         };
         if (isOAuth2) {
           const mintOtpUrl = async () => {
@@ -1009,16 +1019,321 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     derivContractId &&
     resolvedConnectedAccountId
   ) {
+    const expectedDurationMs =
+      durationUnit.toLowerCase() === 't'
+        ? Math.max(1200, duration * 1500)
+        : Math.max(2000, durationToSeconds(duration, durationUnit) * 1000);
     monitorDerivOpenContract(
       Number(created.id),
       derivContractId,
       input.userId,
       resolvedConnectedAccountId,
-      inlineSettlementPromise
-    ).catch(() => {});
+      inlineSettlementPromise,
+      expectedDurationMs
+    ).catch(async (err) => {
+      await logSystemError(
+        'deriv-monitor',
+        err instanceof Error ? err.message : 'Deriv contract monitor failed',
+        'warn',
+        { orderId: created.id, derivContractId }
+      ).catch(() => {});
+      await recoverAndSettleDerivOrder(Number(created.id)).catch(() => {});
+    });
   }
 
   return created;
+}
+
+const activeDerivMonitors = new Set<number>();
+
+function isDerivPocSettled(poc: any): boolean {
+  return (
+    Boolean(poc?.is_sold) ||
+    poc?.status === 'won' ||
+    poc?.status === 'lost' ||
+    poc?.status === 'sold' ||
+    (Boolean(poc?.is_expired) && (poc?.profit !== undefined || poc?.sell_price !== undefined))
+  );
+}
+
+async function finalizeDerivOrderSettlement(
+  order: any,
+  creds: NonNullable<Awaited<ReturnType<typeof getDecryptedAccountToken>>>,
+  isOAuth2: boolean,
+  poc: any
+): Promise<any> {
+  const orderId = Number(order.id);
+  const currentSpot = Number(poc.current_spot ?? poc.exit_tick ?? order.current_price ?? order.entry_price);
+  const livePnl = Number(
+    (poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(order.stake) : 0)).toFixed(2)
+  );
+  const exitPrice = Number(poc.exit_tick ?? poc.current_spot ?? currentSpot ?? order.entry_price);
+  const payout = Number(
+    poc.sell_price !== undefined
+      ? poc.sell_price
+      : poc.status === 'won' || livePnl >= 0
+        ? Number(order.stake) + Math.max(0, livePnl)
+        : 0
+  );
+  const finalPnl = Number(poc.profit !== undefined ? poc.profit : (payout - Number(order.stake)).toFixed(2));
+
+  const closedOrder = await queryOne<any>(
+    `UPDATE virtual_orders
+     SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
+     WHERE id = $4 AND status = 'OPEN'
+     RETURNING ${ORDER_SELECT_COLS}`,
+    [exitPrice, Number(payout.toFixed(2)), Number(finalPnl.toFixed(2)), orderId]
+  );
+
+  if (!closedOrder) {
+    untrackOpenMtmOrder(orderId);
+    return await queryOne<any>(`SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`, [orderId]);
+  }
+
+  const settledAccMode = creds.account.is_virtual ? 'demo' : 'real';
+  if (creds.account.balance_locked_by_admin) {
+    if (payout > 0) {
+      await creditSettledPayoutToUser(order.user_id, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
+    }
+  } else {
+    let liveBal: number | null =
+      poc.balance_after !== undefined && Number.isFinite(Number(poc.balance_after))
+        ? Number(poc.balance_after)
+        : null;
+    if (liveBal === null) {
+      try {
+        const balResp = isOAuth2
+          ? await derivRestRequest<any>('/trading/v1/options/accounts', creds.token)
+          : await derivWs.requestWithToken(creds.token, { balance: 1 }, 4500);
+        if (isOAuth2) {
+          const list = balResp?.data || balResp?.accounts || [];
+          const found = list.find((item: any) => String(item.account_id) === String(creds.account.deriv_login_id));
+          if (found && found.balance !== undefined) liveBal = Number(found.balance);
+        } else if (balResp?.balance?.balance !== undefined) {
+          liveBal = Number(balResp.balance.balance);
+        }
+      } catch {
+        // fallback to credit if live fetch unavailable
+      }
+    }
+    if (liveBal !== null && Number.isFinite(liveBal)) {
+      await execute(
+        'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
+        [liveBal, creds.account.id]
+      );
+      if (creds.account.is_virtual) {
+        const u = await queryOne<{ demo_wallets_json: string; virtual_workspace_balance: number }>(
+          'SELECT demo_wallets_json, virtual_workspace_balance FROM users WHERE id = $1',
+          [order.user_id]
+        );
+        const dw = (() => {
+          try {
+            return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.demo_wallets_json || '{}') };
+          } catch {
+            return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+          }
+        })();
+        dw.options = liveBal;
+        await execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+          JSON.stringify(dw),
+          order.user_id,
+        ]);
+        invalidateAuthUserCache(order.user_id);
+        derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
+        derivWs.emitUserEvent(order.user_id, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
+      } else {
+        const u = await queryOne<{ real_wallets_json: string }>(
+          'SELECT real_wallets_json FROM users WHERE id = $1',
+          [order.user_id]
+        );
+        const rw = (() => {
+          try {
+            return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.real_wallets_json || '{}') };
+          } catch {
+            return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+          }
+        })();
+        rw.options = liveBal;
+        await execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+          JSON.stringify(rw),
+          order.user_id,
+        ]);
+        invalidateAuthUserCache(order.userId || order.user_id);
+        derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
+        derivWs.emitUserEvent(order.user_id, 'balance_updated', { real_wallets: rw, realWallets: rw });
+      }
+    } else if (payout > 0) {
+      await creditSettledPayoutToUser(order.user_id, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
+    }
+  }
+
+  untrackOpenMtmOrder(orderId);
+  derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+  notifyBotOrderSettled(closedOrder);
+  return closedOrder;
+}
+
+function evaluateDigitalOutcomeFromSpot(order: any, spotPrice: number, pipSize: number): { exitPrice: number; payout: number; pnl: number } {
+  const ct = String(order.contract_type || '').toUpperCase();
+  const stake = Number(order.stake || 0);
+  const barrier = Number(order.barrier ?? 0);
+  const entry = Number(order.entry_price || spotPrice);
+  const dec = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
+  const s = Number(spotPrice).toFixed(dec);
+  const lastDigit = Number(s[s.length - 1] || 0);
+
+  let won = false;
+  if (ct === 'DIGITMATCH') won = lastDigit === barrier;
+  else if (ct === 'DIGITDIFF') won = lastDigit !== barrier;
+  else if (ct === 'DIGITOVER') won = lastDigit > barrier;
+  else if (ct === 'DIGITUNDER') won = lastDigit < barrier;
+  else if (ct === 'DIGITEVEN') won = lastDigit % 2 === 0;
+  else if (ct === 'DIGITODD') won = lastDigit % 2 === 1;
+  else if (ct === 'CALL' || ct === 'CALLE' || ct === 'ASIANU' || ct === 'RESETCALL' || ct === 'TICKHIGH' || ct === 'RUNHIGH') won = spotPrice > entry;
+  else if (ct === 'PUT' || ct === 'PUTE' || ct === 'ASIAND' || ct === 'RESETPUT' || ct === 'TICKLOW' || ct === 'RUNLOW') won = spotPrice < entry;
+  else if (ct === 'HIGHER') won = spotPrice > entry + Number(order.barrier || 0);
+  else if (ct === 'LOWER') won = spotPrice < entry + Number(order.barrier || 0);
+  else won = Number(order.pnl || 0) >= 0;
+
+  const estPayout = Number(order.payout || 0) > stake ? Number(order.payout) : Number((stake * computeDigitalPayoutMult(ct, barrier)).toFixed(2));
+  const payout = won ? estPayout : 0;
+  const pnl = won ? Number((payout - stake).toFixed(2)) : Number((-stake).toFixed(2));
+  return { exitPrice: spotPrice, payout, pnl };
+}
+
+async function queryDerivProfitTableForContract(
+  sendCredsRequest: (payload: Record<string, unknown>) => Promise<any>,
+  derivContractId: string | number
+): Promise<any | null> {
+  try {
+    const ptResp = await sendCredsRequest({
+      profit_table: 1,
+      description: 1,
+      limit: 15,
+      offset: 0,
+      sort: 'DESC',
+    });
+    const list = ptResp?.profit_table?.transactions || [];
+    const hit = list.find((t: any) => String(t.contract_id) === String(derivContractId));
+    if (!hit) return null;
+    const sellPrice = Number(hit.sell_price ?? 0);
+    const buyPrice = Number(hit.buy_price ?? 0);
+    const profit = Number((sellPrice - buyPrice).toFixed(2));
+    return {
+      contract_id: hit.contract_id,
+      is_sold: 1,
+      status: profit >= 0 ? 'won' : 'lost',
+      sell_price: sellPrice,
+      buy_price: buyPrice,
+      profit,
+      exit_tick: hit.exit_tick ?? undefined,
+      current_spot: hit.exit_tick ?? undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function recoverAndSettleDerivOrder(orderId: number): Promise<any | null> {
+  const order = await queryOne<any>(`SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`, [orderId]);
+  if (!order) return null;
+  if (order.status === 'CLOSED') {
+    untrackOpenMtmOrder(orderId);
+    return order;
+  }
+  if (order.execution_mode !== 'deriv' || !order.connected_account_id) {
+    return settleVirtualDigitalOrder(orderId);
+  }
+
+  const creds = await getDecryptedAccountToken(order.connected_account_id, order.user_id);
+  if (!creds) {
+    const latest = await derivWs.getLiveQuote(order.symbol).catch(() => null);
+    const evaluated = evaluateDigitalOutcomeFromSpot(
+      order,
+      latest?.quote ?? order.current_price ?? order.entry_price,
+      latest?.pipSize ?? 0.01
+    );
+    const closed = await queryOne<any>(
+      `UPDATE virtual_orders
+       SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
+       WHERE id = $4 AND status = 'OPEN'
+       RETURNING ${ORDER_SELECT_COLS}`,
+      [evaluated.exitPrice, evaluated.payout, evaluated.pnl, orderId]
+    );
+    untrackOpenMtmOrder(orderId);
+    if (closed) {
+      derivWs.emitUserEvent(order.user_id, 'order_closed', closed);
+      notifyBotOrderSettled(closed);
+    }
+    return closed;
+  }
+
+  const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
+  let cachedOtpUrl: string | null = null;
+  const sendCredsRequest = async (payload: Record<string, unknown>) => {
+    if (!isOAuth2) {
+      return derivWs.requestWithToken(creds.token, payload, 6000);
+    }
+    if (!cachedOtpUrl) {
+      const otpResp = await derivRestRequest<any>(
+        `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+        creds.token,
+        { method: 'POST' }
+      );
+      cachedOtpUrl = extractDerivOtpWsUrl(otpResp);
+    }
+    if (!cachedOtpUrl) return null;
+    try {
+      return await OtpDerivClient.requestOnOtpUrl(cachedOtpUrl, payload, 6500);
+    } catch (err) {
+      cachedOtpUrl = null;
+      throw err;
+    }
+  };
+
+  if (order.deriv_contract_id) {
+    try {
+      const pocResp = await sendCredsRequest({
+        proposal_open_contract: 1,
+        contract_id: Number(order.deriv_contract_id),
+      });
+      const poc = pocResp?.proposal_open_contract;
+      if (poc && isDerivPocSettled(poc)) {
+        return await finalizeDerivOrderSettlement(order, creds, isOAuth2, poc);
+      }
+      if (poc && Boolean(poc.is_expired)) {
+        await sendCredsRequest({ sell_expired: 1 }).catch(() => {});
+        const recheck = await sendCredsRequest({
+          proposal_open_contract: 1,
+          contract_id: Number(order.deriv_contract_id),
+        }).catch(() => null);
+        if (recheck?.proposal_open_contract && isDerivPocSettled(recheck.proposal_open_contract)) {
+          return await finalizeDerivOrderSettlement(order, creds, isOAuth2, recheck.proposal_open_contract);
+        }
+      }
+      const ptPoc = await queryDerivProfitTableForContract(sendCredsRequest, order.deriv_contract_id);
+      if (ptPoc) {
+        return await finalizeDerivOrderSettlement(order, creds, isOAuth2, ptPoc);
+      }
+    } catch {
+      // fall through to live-quote recovery below
+    }
+  }
+
+  const latest = await derivWs.getLiveQuote(order.symbol).catch(() => null);
+  const evaluated = evaluateDigitalOutcomeFromSpot(
+    order,
+    latest?.quote ?? order.current_price ?? order.entry_price,
+    latest?.pipSize ?? 0.01
+  );
+  return await finalizeDerivOrderSettlement(order, creds, isOAuth2, {
+    is_sold: 1,
+    status: evaluated.pnl >= 0 ? 'won' : 'lost',
+    exit_tick: evaluated.exitPrice,
+    current_spot: evaluated.exitPrice,
+    sell_price: evaluated.payout,
+    profit: evaluated.pnl,
+  });
 }
 
 async function monitorDerivOpenContract(
@@ -1026,241 +1341,171 @@ async function monitorDerivOpenContract(
   derivContractId: string,
   userId: number,
   connectedAccountId: number,
-  inlineSettlementPromise?: Promise<any | null>
+  inlineSettlementPromise?: Promise<any | null>,
+  expectedDurationMs = 3000
 ): Promise<void> {
-  const isPocSettled = (poc: any): boolean =>
-    Boolean(poc?.is_sold) ||
-    poc?.status === 'won' ||
-    poc?.status === 'lost' ||
-    poc?.status === 'sold' ||
-    (Boolean(poc?.is_expired) && (poc?.profit !== undefined || poc?.sell_price !== undefined));
-  const finalizeSettlement = async (order: any, creds: NonNullable<Awaited<ReturnType<typeof getDecryptedAccountToken>>>, isOAuth2: boolean, poc: any) => {
-    const currentSpot = Number(poc.current_spot ?? poc.exit_tick ?? order.current_price ?? order.entry_price);
-    const livePnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(order.stake) : 0)).toFixed(2));
-    const exitPrice = Number(poc.exit_tick ?? poc.current_spot ?? currentSpot ?? order.entry_price);
-    const payout = Number(
-      poc.sell_price !== undefined
-        ? poc.sell_price
-        : poc.status === 'won' || livePnl >= 0
-          ? Number(order.stake) + Math.max(0, livePnl)
-          : 0
-    );
-    const finalPnl = Number(poc.profit !== undefined ? poc.profit : (payout - Number(order.stake)).toFixed(2));
+  if (activeDerivMonitors.has(orderId)) return;
+  activeDerivMonitors.add(orderId);
+  const startedAtMs = Date.now();
 
-    const closedOrder = await queryOne<any>(
-      `UPDATE virtual_orders
-       SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-       WHERE id = $4
-       RETURNING ${ORDER_SELECT_COLS}`,
-      [exitPrice, Number(payout.toFixed(2)), Number(finalPnl.toFixed(2)), orderId]
-    );
-
-    const settledAccMode = creds.account.is_virtual ? 'demo' : 'real';
-    if (creds.account.balance_locked_by_admin) {
-      if (payout > 0) {
-        await creditSettledPayoutToUser(userId, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
-      }
-    } else {
-      let liveBal: number | null =
-        poc.balance_after !== undefined ? Number(poc.balance_after) : null;
-      if (liveBal === null) {
-        try {
-          const balResp = isOAuth2
-            ? await derivRestRequest<any>('/trading/v1/options/accounts', creds.token)
-            : await derivWs.requestWithToken(creds.token, { balance: 1 }, 4500);
-          if (isOAuth2) {
-            const list = balResp?.data || balResp?.accounts || [];
-            const found = list.find((item: any) => String(item.account_id) === String(creds.account.deriv_login_id));
-            if (found && found.balance !== undefined) liveBal = Number(found.balance);
-          } else if (balResp?.balance?.balance !== undefined) {
-            liveBal = Number(balResp.balance.balance);
-          }
-        } catch {
-          // fallback to credit if live fetch unavailable
-        }
-      }
-      if (liveBal !== null && Number.isFinite(liveBal)) {
-        await execute(
-          'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
-          [liveBal, creds.account.id]
-        );
-        if (creds.account.is_virtual) {
-          const u = await queryOne<{ demo_wallets_json: string; virtual_workspace_balance: number }>(
-            'SELECT demo_wallets_json, virtual_workspace_balance FROM users WHERE id = $1',
-            [userId]
-          );
-          const dw = (() => {
-            try {
-              return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.demo_wallets_json || '{}') };
-            } catch {
-              return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-            }
-          })();
-          dw.options = liveBal;
-          await execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-            JSON.stringify(dw),
-            userId,
-          ]);
-          invalidateAuthUserCache(userId);
-          derivWs.emitUserEvent(userId, 'account_updated', { accountId: creds.account.id, balance: liveBal });
-          derivWs.emitUserEvent(userId, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
-        } else {
-          const u = await queryOne<{ real_wallets_json: string }>(
-            'SELECT real_wallets_json FROM users WHERE id = $1',
-            [userId]
-          );
-          const rw = (() => {
-            try {
-              return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.real_wallets_json || '{}') };
-            } catch {
-              return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-            }
-          })();
-          rw.options = liveBal;
-          await execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-            JSON.stringify(rw),
-            userId,
-          ]);
-          invalidateAuthUserCache(userId);
-          derivWs.emitUserEvent(userId, 'account_updated', { accountId: creds.account.id, balance: liveBal });
-          derivWs.emitUserEvent(userId, 'balance_updated', { real_wallets: rw, realWallets: rw });
-        }
-      } else if (payout > 0) {
-        await creditSettledPayoutToUser(userId, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
-      }
-    }
-
-    untrackOpenMtmOrder(orderId);
-    if (closedOrder) {
-      derivWs.emitUserEvent(userId, 'order_closed', closedOrder);
-      notifyBotOrderSettled(closedOrder);
-    }
-  };
-
-  // Fast single-socket streaming settlement first (uses the already-open buy socket if available)
   try {
-    const initialOrder = await queryOne<any>(`SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`, [orderId]);
-    if (!initialOrder || initialOrder.status !== 'OPEN') return;
-    const initialCreds = await getDecryptedAccountToken(connectedAccountId, userId);
-    if (!initialCreds) return;
-    const isOAuth2 = initialCreds.token.startsWith('ory_at_') || initialCreds.token.length > 40;
+    // Fast single-socket streaming settlement first (uses the already-open buy socket if available)
+    try {
+      const initialOrder = await queryOne<any>(`SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`, [orderId]);
+      if (!initialOrder || initialOrder.status !== 'OPEN') return;
+      const initialCreds = await getDecryptedAccountToken(connectedAccountId, userId);
+      if (!initialCreds) return;
+      const isOAuth2 = initialCreds.token.startsWith('ory_at_') || initialCreds.token.length > 40;
 
-    if (inlineSettlementPromise) {
-      const streamedPoc = await inlineSettlementPromise.catch(() => null);
-      if (streamedPoc && isPocSettled(streamedPoc)) {
-        await finalizeSettlement(initialOrder, initialCreds, isOAuth2, streamedPoc);
-        return;
-      }
-    } else if (isOAuth2) {
-      const otpResp = await derivRestRequest<any>(
-        `/trading/v1/options/accounts/${initialCreds.account.deriv_login_id}/otp`,
-        initialCreds.token,
-        { method: 'POST' }
-      );
-      const otpUrl = extractDerivOtpWsUrl(otpResp);
-      if (otpUrl) {
-        let lastEmitAt = 0;
-        const streamedPoc = await OtpDerivClient.waitForContractSettlement(
-          otpUrl,
-          derivContractId,
-          (poc) => {
-            if (!isPocSettled(poc) && Date.now() - lastEmitAt >= 450) {
-              lastEmitAt = Date.now();
-              const spot = Number(poc.current_spot ?? poc.exit_tick ?? initialOrder.current_price ?? initialOrder.entry_price);
-              const pnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(initialOrder.stake) : 0)).toFixed(2));
-              derivWs.emitUserEvent(userId, 'order_updated', { id: orderId, current_price: spot, pnl });
-            }
-          },
-          20000
-        );
-        if (streamedPoc && isPocSettled(streamedPoc)) {
-          await finalizeSettlement(initialOrder, initialCreds, true, streamedPoc);
+      if (inlineSettlementPromise) {
+        const streamedPoc = await inlineSettlementPromise.catch(() => null);
+        if (streamedPoc && isDerivPocSettled(streamedPoc)) {
+          await finalizeDerivOrderSettlement(initialOrder, initialCreds, isOAuth2, streamedPoc);
           return;
         }
-      }
-    }
-  } catch {
-    // fall through to polling loop
-  }
-
-  const maxAttempts = 120;
-  let consecutiveFailures = 0;
-  let sentSellExpired = false;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    await new Promise((r) => setTimeout(r, attempt === 0 ? 150 : attempt < 8 ? 300 : 750));
-    try {
-      const order = await queryOne<any>(
-        `SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`,
-        [orderId]
-      );
-      if (!order || order.status !== 'OPEN') return;
-
-      const creds = await getDecryptedAccountToken(connectedAccountId, userId);
-      if (!creds) return;
-
-      const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
-      const sendCredsRequest = async (payload: Record<string, unknown>) => {
-        if (!isOAuth2) {
-          return derivWs.requestWithToken(creds.token, payload);
-        }
+      } else if (isOAuth2) {
         const otpResp = await derivRestRequest<any>(
-          `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
-          creds.token,
+          `/trading/v1/options/accounts/${initialCreds.account.deriv_login_id}/otp`,
+          initialCreds.token,
           { method: 'POST' }
         );
         const otpUrl = extractDerivOtpWsUrl(otpResp);
-        if (!otpUrl) return null;
-        return OtpDerivClient.requestOnOtpUrl(otpUrl, payload);
-      };
-
-      const pocResp = await sendCredsRequest({
-        proposal_open_contract: 1,
-        contract_id: Number(derivContractId),
-      });
-
-      const poc = pocResp?.proposal_open_contract;
-      if (!poc) continue;
-      consecutiveFailures = 0;
-
-      const currentSpot = Number(poc.current_spot ?? poc.exit_tick ?? order.current_price ?? order.entry_price);
-      const livePnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(order.stake) : 0)).toFixed(2));
-      const settled = isPocSettled(poc);
-
-      if (!settled) {
-        if (Boolean(poc.is_expired) && !sentSellExpired) {
-          sentSellExpired = true;
-          await sendCredsRequest({ sell_expired: 1 }).catch(() => {});
-          const recheck = await sendCredsRequest({
-            proposal_open_contract: 1,
-            contract_id: Number(derivContractId),
-          }).catch(() => null);
-          const rePoc = recheck?.proposal_open_contract;
-          if (rePoc && isPocSettled(rePoc)) {
-            await finalizeSettlement(order, creds, isOAuth2, rePoc);
+        if (otpUrl) {
+          let lastEmitAt = 0;
+          const streamedPoc = await OtpDerivClient.waitForContractSettlement(
+            otpUrl,
+            derivContractId,
+            (poc) => {
+              if (!isDerivPocSettled(poc) && Date.now() - lastEmitAt >= 450) {
+                lastEmitAt = Date.now();
+                const spot = Number(poc.current_spot ?? poc.exit_tick ?? initialOrder.current_price ?? initialOrder.entry_price);
+                const pnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(initialOrder.stake) : 0)).toFixed(2));
+                derivWs.emitUserEvent(userId, 'order_updated', { id: orderId, current_price: spot, pnl });
+              }
+            },
+            Math.max(15000, expectedDurationMs + 10000)
+          );
+          if (streamedPoc && isDerivPocSettled(streamedPoc)) {
+            await finalizeDerivOrderSettlement(initialOrder, initialCreds, true, streamedPoc);
             return;
           }
         }
-        await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
-          currentSpot,
-          livePnl,
-          orderId,
-        ]).catch(() => {});
-        derivWs.emitUserEvent(userId, 'order_updated', {
-          id: orderId,
-          current_price: currentSpot,
-          pnl: livePnl,
-        });
-        continue;
       }
-
-      await finalizeSettlement(order, creds, isOAuth2, poc);
-      return;
     } catch {
-      consecutiveFailures += 1;
-      if (consecutiveFailures >= 12) {
+      // fall through to polling loop
+    }
+
+    const maxAttempts = Math.max(24, Math.ceil((expectedDurationMs + 25000) / 1500));
+    let consecutiveFailures = 0;
+    let sentSellExpired = false;
+    let cachedOtpUrl: string | null = null;
+    let otpCachedAt = 0;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 400 : attempt < 4 ? 950 : 1800));
+      try {
+        const order = await queryOne<any>(
+          `SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`,
+          [orderId]
+        );
+        if (!order || order.status !== 'OPEN') return;
+
+        const creds = await getDecryptedAccountToken(connectedAccountId, userId);
+        if (!creds) {
+          await recoverAndSettleDerivOrder(orderId);
+          return;
+        }
+
+        const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
+        const sendCredsRequest = async (payload: Record<string, unknown>) => {
+          if (!isOAuth2) {
+            return derivWs.requestWithToken(creds.token, payload, 5500);
+          }
+          if (!cachedOtpUrl || Date.now() - otpCachedAt > 24000) {
+            const otpResp = await derivRestRequest<any>(
+              `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+              creds.token,
+              { method: 'POST' }
+            );
+            cachedOtpUrl = extractDerivOtpWsUrl(otpResp);
+            otpCachedAt = Date.now();
+          }
+          if (!cachedOtpUrl) return null;
+          try {
+            return await OtpDerivClient.requestOnOtpUrl(cachedOtpUrl, payload, 6000);
+          } catch (err) {
+            cachedOtpUrl = null;
+            otpCachedAt = 0;
+            throw err;
+          }
+        };
+
+        const pocResp = await sendCredsRequest({
+          proposal_open_contract: 1,
+          contract_id: Number(derivContractId),
+        });
+
+        const poc = pocResp?.proposal_open_contract;
+        if (!poc) {
+          const ptPoc = await queryDerivProfitTableForContract(sendCredsRequest, derivContractId);
+          if (ptPoc) {
+            await finalizeDerivOrderSettlement(order, creds, isOAuth2, ptPoc);
+            return;
+          }
+          continue;
+        }
+        consecutiveFailures = 0;
+
+        const currentSpot = Number(poc.current_spot ?? poc.exit_tick ?? order.current_price ?? order.entry_price);
+        const livePnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(order.stake) : 0)).toFixed(2));
+        const settled = isDerivPocSettled(poc);
+
+        if (!settled) {
+          const pastExpected = Date.now() - startedAtMs >= expectedDurationMs + 1800;
+          if ((Boolean(poc.is_expired) || pastExpected) && !sentSellExpired) {
+            sentSellExpired = true;
+            await sendCredsRequest({ sell_expired: 1 }).catch(() => {});
+            const recheck = await sendCredsRequest({
+              proposal_open_contract: 1,
+              contract_id: Number(derivContractId),
+            }).catch(() => null);
+            const rePoc = recheck?.proposal_open_contract;
+            if (rePoc && isDerivPocSettled(rePoc)) {
+              await finalizeDerivOrderSettlement(order, creds, isOAuth2, rePoc);
+              return;
+            }
+            const ptPoc = await queryDerivProfitTableForContract(sendCredsRequest, derivContractId);
+            if (ptPoc) {
+              await finalizeDerivOrderSettlement(order, creds, isOAuth2, ptPoc);
+              return;
+            }
+          }
+          await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
+            currentSpot,
+            livePnl,
+            orderId,
+          ]).catch(() => {});
+          derivWs.emitUserEvent(userId, 'order_updated', {
+            id: orderId,
+            current_price: currentSpot,
+            pnl: livePnl,
+          });
+          continue;
+        }
+
+        await finalizeDerivOrderSettlement(order, creds, isOAuth2, poc);
         return;
+      } catch {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 6) {
+          break;
+        }
       }
     }
+
+    await recoverAndSettleDerivOrder(orderId).catch(() => {});
+  } finally {
+    activeDerivMonitors.delete(orderId);
   }
 }
 

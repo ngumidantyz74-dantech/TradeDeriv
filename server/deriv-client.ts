@@ -834,6 +834,7 @@ export class DerivWebSocketClient {
       let proposalData: any = null;
       let watchingSettlement = false;
       let latestPoc: any = null;
+      let sentSellExpired = false;
       let settleTimer: ReturnType<typeof setTimeout> | null = null;
       let resolveSettlement: ((poc: any | null) => void) | null = null;
 
@@ -966,6 +967,20 @@ export class DerivWebSocketClient {
               (Boolean(poc.is_expired) && (poc.profit !== undefined || poc.sell_price !== undefined));
             if (isClosed) {
               finishSettlement(poc);
+            } else if (Boolean(poc.is_expired) && !sentSellExpired) {
+              sentSellExpired = true;
+              try {
+                socket.send(JSON.stringify({ sell_expired: 1, req_id: 5 }));
+                socket.send(
+                  JSON.stringify({
+                    proposal_open_contract: 1,
+                    contract_id: Number(poc.contract_id),
+                    req_id: 6,
+                  })
+                );
+              } catch {
+                // ignore
+              }
             }
           }
         } catch (err) {
@@ -1284,6 +1299,7 @@ export class OtpDerivClient {
       let proposalData: any = null;
       let watchingSettlement = false;
       let latestPoc: any = null;
+      let sentSellExpired = false;
       let settleTimer: ReturnType<typeof setTimeout> | null = null;
       let resolveSettlement: ((poc: any | null) => void) | null = null;
 
@@ -1407,6 +1423,20 @@ export class OtpDerivClient {
               (Boolean(poc.is_expired) && (poc.profit !== undefined || poc.sell_price !== undefined));
             if (isClosed) {
               finishSettlement(poc);
+            } else if (Boolean(poc.is_expired) && !sentSellExpired) {
+              sentSellExpired = true;
+              try {
+                socket.send(JSON.stringify({ sell_expired: 1, req_id: 104 }));
+                socket.send(
+                  JSON.stringify({
+                    proposal_open_contract: 1,
+                    contract_id: Number(poc.contract_id),
+                    req_id: 105,
+                  })
+                );
+              } catch {
+                // ignore
+              }
             }
           }
         } catch (err) {
@@ -1446,6 +1476,7 @@ export class OtpDerivClient {
       const socket = new WebSocket(otpWsUrl);
       let finished = false;
       let latestPoc: any = null;
+      let sentSellExpired = false;
 
       const finish = (poc: any | null) => {
         if (finished) return;
@@ -1493,6 +1524,20 @@ export class OtpDerivClient {
             (Boolean(poc.is_expired) && (poc.profit !== undefined || poc.sell_price !== undefined));
           if (settled) {
             finish(poc);
+          } else if (Boolean(poc.is_expired) && !sentSellExpired) {
+            sentSellExpired = true;
+            try {
+              socket.send(JSON.stringify({ sell_expired: 1, req_id: 104 }));
+              socket.send(
+                JSON.stringify({
+                  proposal_open_contract: 1,
+                  contract_id: Number(contractId),
+                  req_id: 105,
+                })
+              );
+            } catch {
+              // ignore
+            }
           }
         } catch {
           // ignore malformed frame

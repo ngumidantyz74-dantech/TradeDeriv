@@ -421,7 +421,7 @@ export const BotBuilderPage: React.FC = () => {
         const sub = resolveSubtypeDef(infCat.tradeCategory, infCat.tradeSubtype);
         next.tradeCategory = infCat.tradeCategory;
         next.tradeSubtype = infCat.tradeSubtype;
-        next.contractTypeSelection = sub.legs.length > 1 ? 'Both' : tradePreset.contractType;
+        next.contractTypeSelection = tradePreset.contractType;
         next.thenPurchase = tradePreset.contractType;
         next.elsePurchase = sub.legs.find((l) => l.value !== tradePreset.contractType)?.value || tradePreset.contractType;
         if (next.assignments.some((a) => a.variable === 'tradeSide')) {

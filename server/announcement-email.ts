@@ -342,7 +342,7 @@ export async function broadcastAnnouncementEmailsToRegisteredUsers(params: {
   const rows = await query<{ email: string; full_name: string }>(
     `SELECT DISTINCT ON (LOWER(TRIM(email))) LOWER(TRIM(email)) AS email, full_name
      FROM users
-     WHERE status = 'active'
+     WHERE COALESCE(status, 'active') = 'active'
        AND email LIKE '%@%'
        AND email NOT LIKE '%.local'
      ORDER BY LOWER(TRIM(email)), id ASC`

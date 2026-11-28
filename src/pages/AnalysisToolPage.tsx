@@ -58,8 +58,18 @@ import type { QuantumPrediction, BotTelemetry, BotStrategy, CandleData } from '.
 
 type QuantumNavTab = 'analysis' | 'transactions' | 'journal' | 'summary' | 'settings' | 'about';
 type AnalysisMode = 'auto' | 'digit' | 'directional';
-type ContractFamily = 'even_odd' | 'over_under' | 'rise_fall' | 'high_low' | 'matches_differs';
-type BotContractChoice = 'AUTO' | 'DIGITMATCH' | 'DIGITDIFF' | 'CALL_PUT' | 'OVER_UNDER';
+type ExactContractType =
+  | 'DIGITMATCH'
+  | 'DIGITDIFF'
+  | 'DIGITEVEN'
+  | 'DIGITODD'
+  | 'DIGITOVER'
+  | 'DIGITUNDER'
+  | 'CALL'
+  | 'PUT'
+  | 'TICKHIGH'
+  | 'TICKLOW';
+type BotContractChoice = ExactContractType | 'AUTO';
 
 interface ScanTelemetry {
   dataPoints: number;
@@ -117,59 +127,104 @@ interface PerformanceSummary {
 
 const QUANTUM_BRIDGE_KEY = 'td_quantum_dbot_bridge';
 
-const CONTRACT_CARDS: Array<{
-  id: ContractFamily;
+const SEPARATED_CONTRACTS: Array<{
+  id: ExactContractType;
   title: string;
   subtitle: string;
   tag: string;
   svg: string;
   mode: AnalysisMode;
-  botChoice: BotContractChoice;
+  needsDigit: boolean;
 }> = [
   {
-    id: 'even_odd',
-    title: 'Even/Odd',
-    subtitle: 'Statistical parity prediction',
+    id: 'DIGITMATCH',
+    title: 'Matches',
+    subtitle: 'Exact target last-digit match',
+    tag: 'DEFAULT',
+    svg: '/matches.svg',
+    mode: 'digit',
+    needsDigit: true,
+  },
+  {
+    id: 'DIGITDIFF',
+    title: 'Differs',
+    subtitle: 'Exclude target last-digit',
+    tag: 'DIGIT',
+    svg: '/falling.svg',
+    mode: 'digit',
+    needsDigit: true,
+  },
+  {
+    id: 'DIGITEVEN',
+    title: 'Even',
+    subtitle: 'Exact last digit is Even',
     tag: 'PARITY',
     svg: '/even_odd.svg',
     mode: 'digit',
-    botChoice: 'AUTO',
+    needsDigit: false,
   },
   {
-    id: 'over_under',
-    title: 'Under/Over',
-    subtitle: 'Threshold barrier probability rating',
+    id: 'DIGITODD',
+    title: 'Odd',
+    subtitle: 'Exact last digit is Odd',
+    tag: 'PARITY',
+    svg: '/even_odd.svg',
+    mode: 'digit',
+    needsDigit: false,
+  },
+  {
+    id: 'DIGITOVER',
+    title: 'Over',
+    subtitle: 'Exit digit strictly Over barrier',
     tag: 'BARRIER',
     svg: '/over_under.svg',
     mode: 'digit',
-    botChoice: 'OVER_UNDER',
+    needsDigit: true,
   },
   {
-    id: 'rise_fall',
-    title: 'Rise/Fall',
-    subtitle: 'Directional price movement',
-    tag: 'DIRECTION',
+    id: 'DIGITUNDER',
+    title: 'Under',
+    subtitle: 'Exit digit strictly Under barrier',
+    tag: 'BARRIER',
+    svg: '/over_under.svg',
+    mode: 'digit',
+    needsDigit: true,
+  },
+  {
+    id: 'CALL',
+    title: 'Rise',
+    subtitle: 'Spot closes higher than entry',
+    tag: 'BULLISH',
     svg: '/rising.svg',
     mode: 'directional',
-    botChoice: 'CALL_PUT',
+    needsDigit: false,
   },
   {
-    id: 'high_low',
-    title: 'High/Low Ticks',
-    subtitle: 'Highest/lowest tick extreme detection',
-    tag: 'EXTREMES',
+    id: 'PUT',
+    title: 'Fall',
+    subtitle: 'Spot closes lower than entry',
+    tag: 'BEARISH',
     svg: '/falling.svg',
     mode: 'directional',
-    botChoice: 'CALL_PUT',
+    needsDigit: false,
   },
   {
-    id: 'matches_differs',
-    title: 'Matches/Differs',
-    subtitle: 'Target last-digit match & differ scanner',
-    tag: 'DIGIT MATCH',
-    svg: '/matches.svg',
-    mode: 'digit',
-    botChoice: 'DIGITMATCH',
+    id: 'TICKHIGH',
+    title: 'High Tick',
+    subtitle: '5-tick highest peak detection',
+    tag: 'EXTREME',
+    svg: '/rising.svg',
+    mode: 'directional',
+    needsDigit: false,
+  },
+  {
+    id: 'TICKLOW',
+    title: 'Low Tick',
+    subtitle: '5-tick lowest trough detection',
+    tag: 'EXTREME',
+    svg: '/falling.svg',
+    mode: 'directional',
+    needsDigit: false,
   },
 ];
 
@@ -226,8 +281,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
 
   const [navTab, setNavTab] = useState<QuantumNavTab>('analysis');
   const [selectedDigit, setSelectedDigit] = useState<number>(() => Math.floor(Math.random() * 10));
-  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('auto');
-  const [contractFamily, setContractFamily] = useState<ContractFamily>('matches_differs');
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('digit');
+  const [selectedExactContract, setSelectedExactContract] = useState<ExactContractType>('DIGITMATCH');
   const [signalFocusTab, setSignalFocusTab] = useState<'MATCHES' | 'DIFFERS'>('MATCHES');
   const [tickCount, setTickCount] = useState<number>(200);
   const [quantumStake, setQuantumStake] = useState<string>('1');
@@ -239,11 +294,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const [scanProgressPct, setScanProgressPct] = useState<number>(100);
   const [scanStepIdx, setScanStepIdx] = useState<number>(4);
 
-  // Bot control panel states (wired to real /api/bots/* backend)
+  // Bot control panel states (wired to real /api/bots/* backend — default Matches)
   const [botStrategies, setBotStrategies] = useState<BotStrategy[]>([]);
   const [botStrategyName, setBotStrategyName] = useState<string>('Quantum Strategy');
-  const [botContractChoice, setBotContractChoice] = useState<BotContractChoice>('AUTO');
-  const [botDuration, setBotDuration] = useState<number>(2);
+  const [botContractChoice, setBotContractChoice] = useState<BotContractChoice>('DIGITMATCH');
+  const [botDuration, setBotDuration] = useState<number>(1);
   const [botDurationUnit, setBotDurationUnit] = useState<'t' | 's' | 'm'>('t');
   const [botTakeProfit, setBotTakeProfit] = useState<string>('10');
   const [botStopLoss, setBotStopLoss] = useState<string>('6');
@@ -708,9 +763,15 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   }, [prices, activeInst?.price, decimals, selectedDigit]);
 
   const executeQuantumScan = useCallback(
-    async (digitToScan: number, silent = false, symbolOverride?: string) => {
+    async (
+      digitToScan: number,
+      silent = false,
+      symbolOverride?: string,
+      contractOverride?: ExactContractType
+    ) => {
       const targetSymbol = symbolOverride || selectedSymbol;
-      lastAutoKeyRef.current = `${targetSymbol}:${analysisMode}`;
+      const exactCt = contractOverride || selectedExactContract;
+      lastAutoKeyRef.current = `${targetSymbol}:${exactCt}:${analysisMode}`;
       setIsScanning(true);
       try {
         const cleanStake = Math.max(0.5, Number(quantumStake) || 1);
@@ -724,6 +785,9 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             stake: cleanStake,
             targetDigit: digitToScan,
             analysisMode,
+            contractType: exactCt,
+            duration: exactCt === 'TICKHIGH' || exactCt === 'TICKLOW' ? 5 : botDuration,
+            durationUnit: botDurationUnit,
           }),
         });
 
@@ -739,7 +803,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           if (!silent) {
             setPredictedPopupOpen(true);
             showToast(
-              `${targetSymbol} · Digit ${digitToScan} analysed: ${res.prediction.contract_type} (${Number(res.prediction.probability).toFixed(1)}%)`,
+              `${targetSymbol} · ${res.prediction.contract_type}${res.prediction.barrier ? ` (${res.prediction.barrier})` : ''} scanned (${Number(res.prediction.probability).toFixed(1)}%)`,
               'success'
             );
           }
@@ -755,17 +819,35 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         setIsScanning(false);
       }
     },
-    [selectedSymbol, quantumStake, analysisMode, autoBroadcast, broadcastSignalToDbot, showToast]
+    [
+      selectedSymbol,
+      selectedExactContract,
+      quantumStake,
+      analysisMode,
+      botDuration,
+      botDurationUnit,
+      autoBroadcast,
+      broadcastSignalToDbot,
+      showToast,
+    ]
   );
 
-  // Auto-scan when symbol or mode changes
+  // Auto-scan when symbol, exact contract, or mode changes
   useEffect(() => {
     if (!autoScanEnabled) return;
-    const key = `${selectedSymbol}:${analysisMode}`;
+    const key = `${selectedSymbol}:${selectedExactContract}:${analysisMode}`;
     if (lastAutoKeyRef.current === key || prices.length < 5) return;
     lastAutoKeyRef.current = key;
     executeQuantumScan(selectedDigit, true);
-  }, [autoScanEnabled, selectedSymbol, analysisMode, prices.length, selectedDigit, executeQuantumScan]);
+  }, [
+    autoScanEnabled,
+    selectedSymbol,
+    selectedExactContract,
+    analysisMode,
+    prices.length,
+    selectedDigit,
+    executeQuantumScan,
+  ]);
 
   // Always pick a RANDOM market + RANDOM digit (0-9) — never sequential next
   const handleRandomMarketAndDigitScan = useCallback(
@@ -780,9 +862,9 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
 
       setSelectedSymbol(nextSymbol);
       setSelectedDigit(randomDigit);
-      executeQuantumScan(randomDigit, silent, nextSymbol);
+      executeQuantumScan(randomDigit, silent, nextSymbol, selectedExactContract);
     },
-    [instruments, selectedSymbol, selectedDigit, setSelectedSymbol, executeQuantumScan]
+    [instruments, selectedSymbol, selectedDigit, selectedExactContract, setSelectedSymbol, executeQuantumScan]
   );
 
   // Optional 30s auto-signal interval (always picks random market + random digit)
@@ -799,10 +881,13 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     executeQuantumScan(digit, true);
   };
 
-  const handleSelectContractCard = (card: (typeof CONTRACT_CARDS)[number]) => {
-    setContractFamily(card.id);
+  const handleSelectContractCard = (card: (typeof SEPARATED_CONTRACTS)[number]) => {
+    setSelectedExactContract(card.id);
     setAnalysisMode(card.mode);
-    setBotContractChoice(card.botChoice);
+    setBotContractChoice(card.id);
+    if (card.id === 'DIGITMATCH') setSignalFocusTab('MATCHES');
+    if (card.id === 'DIGITDIFF') setSignalFocusTab('DIFFERS');
+    executeQuantumScan(selectedDigit, true, selectedSymbol, card.id);
   };
 
   const handleDownloadXml = async (pred: QuantumPrediction) => {
@@ -896,22 +981,13 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       const cleanSl = Math.max(0.5, Number(botStopLoss) || 6);
 
       const resolvedCt =
-        botContractChoice === 'DIGITMATCH'
-          ? 'DIGITMATCH'
-          : botContractChoice === 'DIGITDIFF'
-            ? 'DIGITDIFF'
-            : botContractChoice === 'CALL_PUT'
-              ? liveAnalytics.trend === 'Downtrend'
-                ? 'PUT'
-                : 'CALL'
-              : botContractChoice === 'OVER_UNDER'
-                ? liveAnalytics.underPct > liveAnalytics.overPct
-                  ? 'DIGITUNDER'
-                  : 'DIGITOVER'
-                : activePrediction?.contract_type || 'DIGITDIFF';
+        botContractChoice === 'AUTO'
+          ? activePrediction?.contract_type || selectedExactContract || 'DIGITMATCH'
+          : botContractChoice;
 
-      const contractSideMode =
-        botContractChoice === 'DIGITMATCH' || botContractChoice === 'DIGITDIFF' ? 'single' : 'both';
+      const contractSideMode = botContractChoice === 'AUTO' ? 'both' : 'single';
+      const needsDigit = ['DIGITMATCH', 'DIGITDIFF', 'DIGITOVER', 'DIGITUNDER'].includes(resolvedCt);
+      const resolvedDuration = resolvedCt === 'TICKHIGH' || resolvedCt === 'TICKLOW' ? 5 : botDuration;
 
       const res = await apiFetch<{ telemetry: BotTelemetry }>('/api/bots/run', {
         method: 'POST',
@@ -923,8 +999,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           contractSideMode,
           tradeSide: resolvedCt,
           baseStake: cleanStake,
-          barrier: String(selectedDigit),
-          duration: botDuration,
+          barrier: needsDigit ? String(selectedDigit) : '',
+          duration: resolvedDuration,
           durationUnit: botDurationUnit,
           takeProfit: cleanTp,
           stopLoss: cleanSl,
@@ -938,7 +1014,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         }),
       });
       setBotTelemetry(res.telemetry || null);
-      showToast(`Deriv Bot started on ${selectedSymbol} (${accountMode.toUpperCase()})`, 'success');
+      showToast(
+        `Deriv Bot started: ${resolvedCt}${needsDigit ? ` (${selectedDigit})` : ''} on ${selectedSymbol}`,
+        'success'
+      );
     } catch (err) {
       showToast(sanitizeUiError(err, 'Failed to start Deriv Bot'), 'error');
     } finally {
@@ -1007,7 +1086,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const displayedPct = displayedPred
     ? Number(displayedPred.probability).toFixed(1)
     : liveAnalytics.hasData
-      ? liveAnalytics.differsPct.toFixed(1)
+      ? liveAnalytics.matchesPct.toFixed(1)
       : '—';
 
   const displayedContract = displayedPred
@@ -1027,10 +1106,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                   ? 'RISE'
                   : displayedPred.contract_type === 'PUT'
                     ? 'FALL'
-                    : displayedPred.contract_type
-    : liveAnalytics.trend === 'Downtrend'
-      ? 'FALL'
-      : 'RISE';
+                    : displayedPred.contract_type === 'TICKHIGH'
+                      ? 'HIGH TICK'
+                      : displayedPred.contract_type === 'TICKLOW'
+                        ? 'LOW TICK'
+                        : displayedPred.contract_type
+    : `MATCHES ${selectedDigit}`;
 
   const predictedDigitDisplay =
     displayedPred?.barrier !== undefined && displayedPred.barrier !== ''
@@ -1046,7 +1127,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     displayedPred?.contract_type === 'DIGITMATCH' && displayedPred.barrier === String(selectedDigit)
       ? Number(displayedPred.probability).toFixed(1)
       : liveAnalytics.hasData
-        ? Math.max(liveAnalytics.matchesPct, 75).toFixed(1)
+        ? liveAnalytics.matchesPct.toFixed(1)
         : '—';
 
   const differsDisplayPct =
@@ -1373,69 +1454,53 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           {navTab === 'analysis' && (
             <>
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                {/* LEFT COLUMN: DERIVLITE-STYLE ANALYSER CARDS + CHART */}
+                {/* LEFT COLUMN: DIGITS SCANNER PRIORITY + NEURAL ENGINE + VOLATILITY + CHART */}
                 <div className="lg:col-span-8 space-y-4 min-w-0">
-                  {/* CARD 1: AUTOMATED VOLATILITY SCANNER */}
+                  {/* CARD 1 (TOP PRIORITY): DIGITS SCANNING & CLEAR SETTINGS */}
                   <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm overflow-hidden">
-                    <div className="h-1.5 bg-gradient-to-r from-[#E11D48] via-[#F43F5E] to-[#FB7185]" />
+                    <div className="h-1.5 bg-gradient-to-r from-[#10B981] via-[#0EA5E9] to-[#E11D48]" />
                     <div className="p-4 sm:p-5 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-7 h-7 rounded-full bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center shrink-0">
-                            <Gauge className="w-4 h-4" />
-                          </span>
-                          <h2 className="font-display text-xs sm:text-sm font-extrabold tracking-wide uppercase text-[#0F172A] truncate">
-                            Automated Volatility Scanner
-                          </h2>
-                        </div>
-                        <span className="px-2.5 py-1 rounded-md bg-[#FFF1F2] border border-[#FECDD3] text-[10px] font-bold uppercase tracking-wider text-[#E11D48] inline-flex items-center gap-1 shrink-0">
-                          <Sparkles className="w-3 h-3" />
-                          AI Auto-Scan
-                        </span>
-                      </div>
-
-                      {/* Optimal Asset Found Inner Card */}
-                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#E11D48]">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Optimal Asset Found</span>
-                          </div>
-                          <span className="px-2.5 py-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] font-mono-num text-[11px] font-bold text-[#059669]">
-                            {displayedPred ? `${Number(displayedPred.probability).toFixed(1)}% EDGE` : `${liveAnalytics.edgeScore}% EDGE`}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="font-display text-xl sm:text-2xl font-extrabold text-[#0F172A] leading-tight truncate">
-                              {activeInst?.display_name || selectedSymbol}
-                            </p>
-                            <p className="text-xs text-[#64748B] mt-0.5 truncate">
-                              {activeInst?.category || 'Synthetic Indices'} · {trendValue} · {volatilityValue} Volatility
-                            </p>
-                          </div>
-                          <div className="w-11 h-11 rounded-xl bg-[#FDF2F8] border border-[#FBCFE8] flex items-center justify-center shrink-0">
-                            <span className="font-display text-xs font-extrabold text-[#DB2777]">
-                              {selectedSymbol.includes('1HZ') ? '1S' : '2S'}
+                      {/* Header + Market Selector + Random Scan */}
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] text-[10px] font-bold uppercase tracking-wider text-[#059669]">
+                              Priority Scanner
                             </span>
+                            <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] truncate">
+                              Digits Scanning &amp; Clear Settings
+                            </h2>
                           </div>
+                          <p className="text-xs text-[#64748B] mt-0.5">
+                            Pick market, stake, tick duration, separated exact contract, and target digit (default: Matches).
+                          </p>
                         </div>
+
+                        <button
+                          type="button"
+                          disabled={isScanning}
+                          onClick={() => handleRandomMarketAndDigitScan(false)}
+                          className="px-3 py-2 rounded-xl bg-[#FFF1F2] hover:bg-[#FFE4E6] border border-[#FECDD3] text-xs font-bold text-[#E11D48] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                        >
+                          <Shuffle className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                          <span>Random Market &amp; Digit</span>
+                        </button>
                       </div>
 
-                      {/* Manual Asset Override + Random Best Volatility CTA */}
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                        <div className="sm:col-span-6">
+                      {/* Clear Settings Row: Market, Stake (USD), Duration (1-5 Ticks), Live Spot */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        {/* Market Selector */}
+                        <div className="sm:col-span-5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3">
                           <label className="block text-[10px] font-bold uppercase tracking-wider text-[#64748B] mb-1.5">
-                            Or Manual Asset Override
+                            Market Instrument
                           </label>
-                          <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] focus-within:border-[#E11D48]">
+                          <div className="flex items-center gap-2">
                             <BotInstrumentIcon symbol={selectedSymbol} size="sm" />
                             <select
                               value={selectedSymbol}
                               onChange={(e) => setSelectedSymbol(e.target.value)}
-                              aria-label="Manual asset override"
-                              className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-semibold text-[#0F172A] outline-none cursor-pointer"
+                              aria-label="Market instrument"
+                              className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-bold text-[#0F172A] outline-none cursor-pointer"
                             >
                               {instruments.map((inst) => (
                                 <option key={inst.symbol} value={inst.symbol}>
@@ -1444,290 +1509,267 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                               ))}
                             </select>
                           </div>
-                        </div>
-
-                        <div className="sm:col-span-6">
-                          <button
-                            type="button"
-                            disabled={isScanning}
-                            onClick={() => handleRandomMarketAndDigitScan(false)}
-                            className="w-full h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#E11D48] to-[#F43F5E] hover:from-[#BE123C] hover:to-[#E11D48] text-white font-display text-xs sm:text-sm font-bold tracking-wide uppercase inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
-                          >
-                            <Shuffle className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
-                            <span>{isScanning ? 'Scanning Markets...' : 'Scan For Best Volatility'}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-1 text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                        <span>Dynamic Scan: Random Market &amp; Digit</span>
-                        <span className="text-[#E11D48] font-mono-num">{instruments.length || 12} Assets Evaluated</span>
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* CARD 2: LIVE SPOT TICKER & DURATION (1 TO 5 TICKS) */}
-                  <section className="rounded-2xl bg-white border border-[#E2E8F0] border-l-4 border-l-[#10B981] shadow-sm p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <span className="w-8 h-8 rounded-lg bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center shrink-0">
-                          <Activity className="w-4 h-4" />
-                        </span>
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Live Spot Ticker</p>
-                          <h3 className="font-display text-sm sm:text-base font-bold text-[#0F172A] leading-tight">
-                            {activeInst?.display_name || selectedSymbol}
-                          </h3>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="px-2.5 py-1 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] font-mono-num text-[#475569]">
-                          Last Digit: <strong className="text-[#E11D48]">{liveAnalytics.lastDigit}</strong>
-                        </span>
-                        <span className="px-2.5 py-1 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] font-mono-num text-[#059669] font-semibold">
-                          {liveAnalytics.sampleSize} ticks
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Prominent Centered Spot Box */}
-                    <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] py-4 px-4 text-center">
-                      <p className="font-mono-num text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
-                        {liveAnalytics.hasData ? liveAnalytics.latestPrice.toFixed(decimals) : '—'}
-                      </p>
-                    </div>
-
-                    {/* Data Feed Connection + Duration 1-5 Ticks */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {wsConnected ? (
-                            <Wifi className="w-4 h-4 text-[#10B981] shrink-0" />
-                          ) : (
-                            <WifiOff className="w-4 h-4 text-amber-500 shrink-0" />
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-[#0F172A] truncate">Data Feed Connection</p>
-                            <p className="text-[11px] text-[#64748B] truncate">
-                              {wsConnected ? 'Live stream connected' : 'Auto feed syncing'}
-                            </p>
+                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-[#E2E8F0] text-[11px]">
+                            <span className="text-[#64748B]">
+                              Spot:{' '}
+                              <strong className="font-mono-num text-[#0F172A]">
+                                {liveAnalytics.hasData ? liveAnalytics.latestPrice.toFixed(decimals) : '—'}
+                              </strong>
+                            </span>
+                            <span className="font-mono-num text-[#64748B]">
+                              Last: <strong className="text-[#E11D48]">{liveAnalytics.lastDigit}</strong>
+                            </span>
                           </div>
                         </div>
+
+                        {/* Clear Stake Setting */}
+                        <div className="sm:col-span-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3">
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                              Stake (USD)
+                            </label>
+                            <div className="flex items-center gap-1">
+                              {['1', '2', '5'].map((amt) => (
+                                <button
+                                  key={amt}
+                                  type="button"
+                                  onClick={() => setQuantumStake(amt)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-bold cursor-pointer ${
+                                    quantumStake === amt
+                                      ? 'bg-[#0F172A] text-white'
+                                      : 'bg-white border border-[#E2E8F0] text-[#64748B]'
+                                  }`}
+                                >
+                                  ${amt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex items-center px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] focus-within:border-[#10B981]">
+                            <span className="text-xs font-mono-num text-[#64748B] mr-1">$</span>
+                            <input
+                              type="number"
+                              min="0.5"
+                              step="0.5"
+                              value={quantumStake}
+                              onChange={(e) => setQuantumStake(e.target.value)}
+                              aria-label="Scanner stake USD"
+                              className="w-full bg-transparent text-sm font-mono-num font-bold text-[#0F172A] outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Clear Duration Setting (1 to 5 Ticks) */}
+                        <div className="sm:col-span-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3">
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" /> Duration (Ticks)
+                            </span>
+                            <span className="text-[11px] font-mono-num font-bold text-[#0F172A]">
+                              {selectedExactContract === 'TICKHIGH' || selectedExactContract === 'TICKLOW'
+                                ? '5 Ticks'
+                                : `${botDuration} ${botDuration === 1 ? 'Tick' : 'Ticks'}`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {[1, 2, 3, 4, 5].map((t) => {
+                              const active =
+                                (selectedExactContract === 'TICKHIGH' || selectedExactContract === 'TICKLOW'
+                                  ? 5
+                                  : botDuration) === t && botDurationUnit === 't';
+                              return (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  onClick={() => {
+                                    setBotDuration(t);
+                                    setBotDurationUnit('t');
+                                  }}
+                                  className={`py-1.5 rounded-lg font-mono-num text-xs font-bold border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#0F172A] border-[#0F172A] text-white'
+                                      : 'bg-white border-[#E2E8F0] text-[#475569] hover:border-[#94A3B8]'
+                                  }`}
+                                >
+                                  {t}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Target Digit (0–9) Picker + Live Digit Frequencies */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F172A]">
+                            Target Digit (0–9) · Active: <strong className="text-[#E11D48]">{selectedDigit}</strong>
+                          </span>
+                          <span className="text-[11px] text-[#64748B]">
+                            Match ({selectedDigit}):{' '}
+                            <strong className="font-mono-num text-[#059669]">{liveAnalytics.matchesPct}%</strong> · Differ:{' '}
+                            <strong className="font-mono-num text-[#0F172A]">{liveAnalytics.differsPct}%</strong> · Even/Odd:{' '}
+                            <strong className="font-mono-num text-[#0F172A]">
+                              {liveAnalytics.evenPct.toFixed(0)}%/{liveAnalytics.oddPct.toFixed(0)}%
+                            </strong>
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+                          {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => {
+                            const isSel = selectedDigit === d;
+                            const rowDist = distRows.find((r) => r.digit === d);
+                            return (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => handleDigitSelect(d)}
+                                className={`py-2 px-1 rounded-xl border text-center transition-colors cursor-pointer ${
+                                  isSel
+                                    ? 'bg-[#E11D48] border-[#E11D48] text-white shadow-sm'
+                                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#0F172A] hover:border-[#94A3B8]'
+                                }`}
+                              >
+                                <span className="block font-mono-num text-base font-extrabold leading-none">{d}</span>
+                                <span
+                                  className={`block font-mono-num text-[10px] mt-1 ${
+                                    isSel ? 'text-white/90' : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  {rowDist ? `${rowDist.pct}%` : '—'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Recent Live Digit Sequence */}
+                      {ticksLoading && liveAnalytics.recentSequence.length === 0 ? (
+                        <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+                          {Array.from({ length: 10 }).map((_, idx) => (
+                            <div key={idx} className="h-12 rounded-xl bg-[#F1F5F9] animate-pulse" />
+                          ))}
+                        </div>
+                      ) : (
+                        liveAnalytics.recentSequence.length > 0 && (
+                          <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+                            {liveAnalytics.recentSequence.map((item) => {
+                              const isMatch = item.digit === selectedDigit;
+                              return (
+                                <button
+                                  key={`${item.seqIndex}-${item.digit}`}
+                                  type="button"
+                                  onClick={() => handleDigitSelect(item.digit)}
+                                  className={`py-1.5 px-1 rounded-xl border flex flex-col items-center justify-center cursor-pointer transition-colors ${
+                                    item.isLatest
+                                      ? isMatch
+                                        ? 'bg-[#ECFDF5] border-[#10B981] text-[#047857]'
+                                        : 'bg-[#FFF1F2] border-[#E11D48] text-[#BE123C]'
+                                      : isMatch
+                                        ? 'bg-[#ECFDF5]/60 border-[#A7F3D0] text-[#065F46]'
+                                        : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#334155]'
+                                  }`}
+                                >
+                                  <span className="text-[9px] font-mono-num uppercase text-[#64748B]">
+                                    {item.isLatest ? 'NOW' : `#${item.seqIndex}`}
+                                  </span>
+                                  <span className="font-mono-num text-base font-extrabold leading-tight">{item.digit}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )
+                      )}
+
+                      {/* Separated Exact Contract Strategy Buttons (No Paired Flipping) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                            Exact Contract Selection (Separated — Scans Exact Contract)
+                          </span>
+                          <span className="text-[11px] font-mono-num font-bold text-[#059669]">
+                            {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                          {SEPARATED_CONTRACTS.map((card) => {
+                            const selected = selectedExactContract === card.id;
+                            return (
+                              <button
+                                key={card.id}
+                                type="button"
+                                onClick={() => handleSelectContractCard(card)}
+                                className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                                  selected
+                                    ? 'bg-[#0F172A] border-[#0F172A] text-white shadow-sm'
+                                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#0F172A] hover:border-[#94A3B8]'
+                                }`}
+                              >
+                                <div
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                    selected ? 'bg-white/10' : 'bg-white border border-[#E2E8F0]'
+                                  }`}
+                                >
+                                  <img
+                                    src={card.svg}
+                                    alt={card.title}
+                                    className={`w-4 h-4 object-contain ${selected ? 'brightness-0 invert' : ''}`}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-display text-xs font-extrabold truncate">{card.title}</p>
+                                  <p
+                                    className={`text-[9px] font-bold uppercase tracking-wider truncate ${
+                                      selected ? 'text-[#10B981]' : 'text-[#64748B]'
+                                    }`}
+                                  >
+                                    {card.tag}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Primary Green EXECUTE ANALYSIS CTA Button */}
+                      <div className="space-y-1.5 pt-1">
                         <button
                           type="button"
-                          onClick={() => setAutoScanEnabled((v) => !v)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer shrink-0 ${
-                            autoScanEnabled ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
-                          }`}
+                          disabled={isScanning}
+                          onClick={() => executeQuantumScan(selectedDigit, false)}
+                          className="w-full h-12 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-display text-sm font-extrabold tracking-wide uppercase inline-flex items-center justify-center gap-2.5 shadow-sm cursor-pointer disabled:opacity-75"
                         >
-                          {autoScanEnabled ? 'Auto On' : 'Manual'}
+                          {isScanning ? (
+                            <>
+                              <RefreshCw className="w-4 h-4 animate-spin" />
+                              <span>Scanning {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title}...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-4 h-4 fill-white" />
+                              <span>
+                                Scan Exact:{' '}
+                                {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'}
+                                {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.needsDigit
+                                  ? ` (Digit ${selectedDigit})`
+                                  : ''}
+                              </span>
+                            </>
+                          )}
                         </button>
-                      </div>
-
-                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5">
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> Duration (1 to 5 Ticks)
-                          </span>
-                          <span className="text-[11px] font-mono-num font-bold text-[#0F172A]">
-                            {botDuration} {botDuration === 1 ? 'Tick' : 'Ticks'}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-5 gap-1.5">
-                          {[1, 2, 3, 4, 5].map((t) => {
-                            const active = botDuration === t && botDurationUnit === 't';
-                            return (
-                              <button
-                                key={t}
-                                type="button"
-                                onClick={() => {
-                                  setBotDuration(t);
-                                  setBotDurationUnit('t');
-                                }}
-                                className={`py-1 rounded-lg font-mono-num text-xs font-bold border transition-colors cursor-pointer ${
-                                  active
-                                    ? 'bg-[#0F172A] border-[#0F172A] text-white'
-                                    : 'bg-white border-[#E2E8F0] text-[#475569] hover:border-[#94A3B8]'
-                                }`}
-                              >
-                                {t}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* CARD 3: CONTRACT CATEGORIES (/public/*.svg) + TARGET DIGIT PICKER + EXECUTE ANALYSIS */}
-                  <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#64748B]">
-                          Contract Strategy Selection
-                        </h3>
-                        <p className="text-xs text-[#64748B] mt-0.5">
-                          Select contract logic, pick or randomize target digit (0–9), and execute neural analysis.
+                        <p className="text-center text-[11px] font-mono-num text-[#64748B]">
+                          {isScanning
+                            ? 'Evaluating exact contract statistics on live Deriv ticks...'
+                            : `Exact ${SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'} scan · 3-minute calibrated prediction popup`}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={isScanning}
-                        onClick={() => handleRandomMarketAndDigitScan(false)}
-                        className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                      >
-                        <Shuffle className="w-3.5 h-3.5 text-[#E11D48]" />
-                        <span>Random Market &amp; Digit</span>
-                      </button>
-                    </div>
-
-                    {/* Contract Cards using uploaded /public/*.svg assets */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {CONTRACT_CARDS.map((card) => {
-                        const selected = contractFamily === card.id;
-                        return (
-                          <button
-                            key={card.id}
-                            type="button"
-                            onClick={() => handleSelectContractCard(card)}
-                            className={`rounded-xl border p-3.5 text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                              selected
-                                ? 'bg-[#F8FAFC] border-[#0F172A] ring-1 ring-[#0F172A]'
-                                : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-10 h-10 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0] flex items-center justify-center shrink-0">
-                                <img src={card.svg} alt={card.title} className="w-6 h-6 object-contain" />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="font-display text-sm font-bold text-[#0F172A] truncate">{card.title}</p>
-                                <p className="text-[11px] text-[#64748B] truncate">{card.subtitle}</p>
-                              </div>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider shrink-0 ${
-                                selected
-                                  ? 'bg-[#0F172A] text-white'
-                                  : 'bg-[#F1F5F9] text-[#64748B]'
-                              }`}
-                            >
-                              {card.tag}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Interactive 0-9 Target Digit Selector */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                          Target Digit (0–9) · Active: <strong className="text-[#0F172A]">{selectedDigit}</strong>
-                        </span>
-                        <span className="text-[11px] text-[#64748B]">
-                          Observed Match: <strong className="font-mono-num text-[#0F172A]">{liveAnalytics.matchesPct}%</strong> · Differ:{' '}
-                          <strong className="font-mono-num text-[#059669]">{liveAnalytics.differsPct}%</strong>
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => {
-                          const isSel = selectedDigit === d;
-                          const rowDist = distRows.find((r) => r.digit === d);
-                          return (
-                            <button
-                              key={d}
-                              type="button"
-                              onClick={() => handleDigitSelect(d)}
-                              className={`py-2 px-1 rounded-xl border text-center transition-colors cursor-pointer ${
-                                isSel
-                                  ? 'bg-[#E11D48] border-[#E11D48] text-white shadow-sm'
-                                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#0F172A] hover:border-[#94A3B8]'
-                              }`}
-                            >
-                              <span className="block font-mono-num text-base font-extrabold leading-none">{d}</span>
-                              <span
-                                className={`block font-mono-num text-[10px] mt-1 ${
-                                  isSel ? 'text-white/90' : 'text-[#64748B]'
-                                }`}
-                              >
-                                {rowDist ? `${rowDist.pct}%` : '—'}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Recent Scanned Digit Tiles */}
-                    {ticksLoading && liveAnalytics.recentSequence.length === 0 ? (
-                      <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                        {Array.from({ length: 10 }).map((_, idx) => (
-                          <div key={idx} className="h-14 rounded-xl bg-[#F1F5F9] animate-pulse" />
-                        ))}
-                      </div>
-                    ) : (
-                      liveAnalytics.recentSequence.length > 0 && (
-                        <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                          {liveAnalytics.recentSequence.map((item) => {
-                            const isMatch = item.digit === selectedDigit;
-                            return (
-                              <button
-                                key={`${item.seqIndex}-${item.digit}`}
-                                type="button"
-                                onClick={() => handleDigitSelect(item.digit)}
-                                className={`py-2 px-1 rounded-xl border flex flex-col items-center justify-center cursor-pointer transition-colors ${
-                                  item.isLatest
-                                    ? isMatch
-                                      ? 'bg-[#ECFDF5] border-[#10B981] text-[#047857]'
-                                      : 'bg-[#FFF1F2] border-[#E11D48] text-[#BE123C]'
-                                    : isMatch
-                                      ? 'bg-[#ECFDF5]/60 border-[#A7F3D0] text-[#065F46]'
-                                      : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#334155]'
-                                }`}
-                              >
-                                <span className="text-[9px] font-mono-num uppercase text-[#64748B]">
-                                  {item.isLatest ? 'NOW' : `#${item.seqIndex}`}
-                                </span>
-                                <span className="font-mono-num text-lg font-extrabold leading-tight">{item.digit}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )
-                    )}
-
-                    {/* Primary Green EXECUTE ANALYSIS CTA Button */}
-                    <div className="space-y-1.5 pt-1">
-                      <button
-                        type="button"
-                        disabled={isScanning}
-                        onClick={() => executeQuantumScan(selectedDigit, false)}
-                        className="w-full h-12 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-display text-sm font-extrabold tracking-wide uppercase inline-flex items-center justify-center gap-2.5 shadow-sm cursor-pointer disabled:opacity-75"
-                      >
-                        {isScanning ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                            <span>Processing Analysis...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Play className="w-4 h-4 fill-white" />
-                            <span>Execute Analysis</span>
-                          </>
-                        )}
-                      </button>
-                      <p className="text-center text-[11px] font-mono-num text-[#64748B]">
-                        {isScanning
-                          ? 'Analyzing historical tick data...'
-                          : `${CONTRACT_CARDS.find((c) => c.id === contractFamily)?.title || 'Matches/Differs'} · Click to run 3-minute calibrated analysis`}
-                      </p>
                     </div>
                   </section>
 
-                  {/* CARD 4: NEURAL ANALYSIS ENGINE (PROCESSING / COMPLETE RESULT + TRADING SIGNALS) */}
+                  {/* CARD 2: NEURAL ANALYSIS ENGINE (PROCESSING / COMPLETE RESULT + TRADING SIGNALS) */}
                   <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm overflow-hidden">
                     <div className="h-1.5 bg-gradient-to-r from-[#8B5CF6] via-[#EC4899] to-[#10B981]" />
                     <div className="p-4 sm:p-5 space-y-4">
@@ -1741,7 +1783,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                             <h3 className="font-display text-sm font-extrabold uppercase tracking-wide text-[#0F172A] truncate">
                               Neural Analysis Engine
                             </h3>
-                            <p className="text-[11px] text-[#64748B] truncate">v2.4.1 | ML-Powered Radar</p>
+                            <p className="text-[11px] text-[#64748B] truncate">v2.4.1 | Exact Contract Radar</p>
                           </div>
                         </div>
 
@@ -1829,7 +1871,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                               <div className="space-y-1">
                                 <div className="inline-flex items-center gap-2 justify-center">
                                   <BotContractTypeIcon
-                                    contractType={displayedPred?.contract_type || 'DIGITDIFF'}
+                                    contractType={displayedPred?.contract_type || 'DIGITMATCH'}
                                     barrier={predictedDigitDisplay}
                                     className="w-5 h-5"
                                   />
@@ -1853,7 +1895,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
 
                               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                                 <span className="px-3 py-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/10 text-[11px] font-bold uppercase tracking-wider text-[#10B981]">
-                                  Strong Signal
+                                  Exact Scan Signal
                                 </span>
                                 <span className="font-mono-num text-xs font-semibold text-white">
                                   {displayedPct}% Confidence
@@ -1869,7 +1911,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                             </div>
                           </div>
 
-                          {/* Trading Signals Bar & Matches/Differs Execution Strip */}
+                          {/* Trading Signals Bar & Direct Exact Contract Execution Strip */}
                           <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
@@ -1880,7 +1922,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                               <div className="inline-flex rounded-lg bg-[#E2E8F0] p-0.5 text-xs font-bold">
                                 <button
                                   type="button"
-                                  onClick={() => setSignalFocusTab('MATCHES')}
+                                  onClick={() => {
+                                    setSignalFocusTab('MATCHES');
+                                    setSelectedExactContract('DIGITMATCH');
+                                    setBotContractChoice('DIGITMATCH');
+                                  }}
                                   className={`px-3 py-1 rounded-md cursor-pointer ${
                                     signalFocusTab === 'MATCHES' ? 'bg-[#0EA5E9] text-white' : 'text-[#475569]'
                                   }`}
@@ -1889,7 +1935,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setSignalFocusTab('DIFFERS')}
+                                  onClick={() => {
+                                    setSignalFocusTab('DIFFERS');
+                                    setSelectedExactContract('DIGITDIFF');
+                                    setBotContractChoice('DIGITDIFF');
+                                  }}
                                   className={`px-3 py-1 rounded-md cursor-pointer ${
                                     signalFocusTab === 'DIFFERS' ? 'bg-[#0F172A] text-white' : 'text-[#475569]'
                                   }`}
@@ -1922,12 +1972,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
 
                               <button
                                 type="button"
-                                disabled={isScanning}
-                                onClick={() => handleRandomMarketAndDigitScan(false)}
-                                className="py-2.5 px-3 rounded-xl bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] text-[#0F172A] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                disabled={executingTrade || !liveAnalytics.hasData || !displayedPred}
+                                onClick={() => displayedPred && handleQuickExecute(displayedPred)}
+                                className="py-2.5 px-3 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                               >
-                                <Sparkles className="w-3.5 h-3.5 text-[#E11D48]" />
-                                <span>Signal Scan</span>
+                                <Play className="w-3.5 h-3.5 fill-white" />
+                                <span>Trade {displayedContract}</span>
                               </button>
                             </div>
 
@@ -1969,7 +2019,58 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                     </div>
                   </section>
 
-                  {/* LIVE CANDLESTICK CHART */}
+                  {/* CARD 3: AUTOMATED VOLATILITY SCANNER & LIVE SPOT SUMMARY */}
+                  <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm overflow-hidden">
+                    <div className="h-1 bg-gradient-to-r from-[#E11D48] via-[#F43F5E] to-[#FB7185]" />
+                    <div className="p-4 sm:p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-7 h-7 rounded-full bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center shrink-0">
+                            <Gauge className="w-4 h-4" />
+                          </span>
+                          <h3 className="font-display text-xs sm:text-sm font-extrabold tracking-wide uppercase text-[#0F172A] truncate">
+                            Live Spot Ticker &amp; Volatility Scanner
+                          </h3>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="px-2.5 py-1 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] font-mono-num text-[#059669] font-semibold">
+                            {liveAnalytics.sampleSize} ticks
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setAutoScanEnabled((v) => !v)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                              autoScanEnabled ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                            }`}
+                          >
+                            {autoScanEnabled ? 'Auto On' : 'Manual'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-display text-base sm:text-lg font-extrabold text-[#0F172A] truncate">
+                            {activeInst?.display_name || selectedSymbol}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] truncate">
+                            {trendValue} · {momentumValue} Momentum · {volatilityValue} Volatility
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-mono-num text-2xl font-extrabold text-[#0F172A] leading-none">
+                            {liveAnalytics.hasData ? liveAnalytics.latestPrice.toFixed(decimals) : '—'}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] mt-1">
+                            Last Digit: <strong className="font-mono-num text-[#E11D48]">{liveAnalytics.lastDigit}</strong>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* CARD 4: LIVE CANDLESTICK CHART */}
                   <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs">
@@ -2080,15 +2181,27 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                     <label className="block text-xs font-bold text-[#334155] mb-1.5">Contract Selection</label>
                     <select
                       value={botContractChoice}
-                      onChange={(e) => setBotContractChoice(e.target.value as BotContractChoice)}
+                      onChange={(e) => {
+                        const val = e.target.value as BotContractChoice;
+                        setBotContractChoice(val);
+                        if (val !== 'AUTO') {
+                          setSelectedExactContract(val);
+                        }
+                      }}
                       aria-label="Contract selection"
                       className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs sm:text-sm font-semibold text-[#0F172A] outline-none focus:border-[#E11D48] cursor-pointer"
                     >
-                      <option value="AUTO">Auto from Analyser ({displayedContract})</option>
                       <option value="DIGITMATCH">Matches (Target Digit {selectedDigit})</option>
                       <option value="DIGITDIFF">Differs (Exclude Digit {selectedDigit})</option>
-                      <option value="CALL_PUT">Rise / Fall (CALL / PUT)</option>
-                      <option value="OVER_UNDER">Over / Under Digits</option>
+                      <option value="DIGITEVEN">Even (Last Digit Even)</option>
+                      <option value="DIGITODD">Odd (Last Digit Odd)</option>
+                      <option value="DIGITOVER">Over (Last Digit &gt; {selectedDigit})</option>
+                      <option value="DIGITUNDER">Under (Last Digit &lt; {selectedDigit})</option>
+                      <option value="CALL">Rise (CALL)</option>
+                      <option value="PUT">Fall (PUT)</option>
+                      <option value="TICKHIGH">High Tick (5 Ticks)</option>
+                      <option value="TICKLOW">Low Tick (5 Ticks)</option>
+                      <option value="AUTO">Auto from Analyser ({displayedContract})</option>
                     </select>
                   </div>
 
@@ -2378,7 +2491,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                   barrier={o.barrier}
                                   className="w-4 h-4 shrink-0"
                                 />
-                                <span className="font-semibold">{o.contract_type}</span>
+                                <span className="font-semibold">
+                                  {o.contract_type}
+                                  {o.barrier !== undefined && o.barrier !== null && String(o.barrier) !== ''
+                                    ? ` (${o.barrier})`
+                                    : ''}
+                                </span>
                               </div>
                             </td>
                             <td className="py-2.5 pr-3 font-mono-num text-[#0F172A]">${Number(o.stake).toFixed(2)}</td>
@@ -2927,7 +3045,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               <div className="space-y-1.5 pt-1">
                 <div className="inline-flex items-center gap-2 justify-center">
                   <BotContractTypeIcon
-                    contractType={displayedPred?.contract_type || 'DIGITDIFF'}
+                    contractType={displayedPred?.contract_type || 'DIGITMATCH'}
                     barrier={predictedDigitDisplay}
                     className="w-6 h-6"
                   />

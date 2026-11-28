@@ -5,6 +5,7 @@ import {
   closeOrderById,
   bulkCloseOrders,
   settleVirtualDigitalOrder,
+  recoverAndSettleDerivOrder,
   registerBotOrderSettledListener,
 } from './trade-execution.ts';
 import { computeLiveAnalyserSignal } from './routes/intelligence.ts';
@@ -280,17 +281,30 @@ function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
       stopBotSession(session.userId, finalReason, session.accountMode).catch(() => {});
     });
   } else if (session.running) {
-    const triggerNext = () => {
-      if (!session.running || session.isExecutingTrade) return;
+    const attemptNext = (retriesLeft = 12) => {
+      if (!session.running) return;
+      if (session.isExecutingTrade) {
+        if (retriesLeft > 0) setTimeout(() => attemptNext(retriesLeft - 1), 150);
+        return;
+      }
       const latest = derivWs.getLatestTick(session.symbol);
       if (latest) {
         evaluateAndExecuteBotTick(session, latest).catch(() => {});
+        return;
       }
+      derivWs
+        .getLiveQuote(session.symbol)
+        .then((quote) => {
+          if (quote && session.running && !session.isExecutingTrade) {
+            evaluateAndExecuteBotTick(session, quote).catch(() => {});
+          }
+        })
+        .catch(() => {});
     };
     if (session.executionSpeed === 'fast') {
-      queueMicrotask(triggerNext);
+      setTimeout(() => attemptNext(12), 40);
     } else {
-      setTimeout(triggerNext, 600);
+      setTimeout(() => attemptNext(12), 1250);
     }
   }
 }
@@ -534,7 +548,8 @@ function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize
     const chosen = ct === 'MULTUP' || ct === 'MULTDOWN' ? ct : bullish ? 'MULTUP' : 'MULTDOWN';
     return { contractType: chosen, side: chosen === 'MULTUP' ? 'BUY' : 'SELL', barrier: '', reason: `Trend ${latestPrice.toFixed(2)} vs SMA5 ${avg5.toFixed(2)} -> ${chosen}` };
   }
-  return { contractType: 'DIGITOVER', side: 'OVER', barrier: '2', reason: 'Default OVER 2' };
+  const fallbackDigit = /^\d$/.test(String(session.barrier || '').trim()) ? String(session.barrier).trim() : '0';
+  return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: fallbackDigit, reason: `Default MATCH ${fallbackDigit}` };
 }
 
 async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: TickData): Promise<void> {
@@ -680,11 +695,26 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     return;
   }
   if (openBotOrders.length > 0) return;
-  const stillOpen = await queryOne<{ id: number }>(
-    "SELECT id FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' LIMIT 1",
+  const stillOpen = await queryOne<{ id: number; execution_mode: string; opened_at: string }>(
+    "SELECT id, execution_mode, opened_at FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' ORDER BY id ASC LIMIT 1",
     [session.userId, session.accountMode]
   );
-  if (stillOpen) return;
+  if (stillOpen) {
+    const ageMs = Date.now() - new Date(stillOpen.opened_at).getTime();
+    const unitSec = session.durationUnit === 'm' ? 60 : session.durationUnit === 'h' ? 3600 : 1;
+    const expectedMs =
+      session.durationUnit.toLowerCase() === 't'
+        ? Math.max(4000, session.duration * 2500)
+        : Math.max(5000, session.duration * unitSec * 1000);
+    if (ageMs >= expectedMs + 8000) {
+      if (stillOpen.execution_mode === 'deriv') {
+        recoverAndSettleDerivOrder(Number(stillOpen.id)).catch(() => {});
+      } else {
+        settleVirtualDigitalOrder(Number(stillOpen.id)).catch(() => {});
+      }
+    }
+    return;
+  }
 
   if (!session.analyserSync) {
     const ld = getLastDigit(tick.quote, tick.pipSize);
@@ -880,12 +910,17 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           ? Math.max(180, Math.min(2000, duration * 350))
           : Math.max(350, Math.min(2000, duration * unitSec * 120))
         : durationUnit.toLowerCase() === 't'
-          ? Math.max(900, duration * 1000)
-          : Math.max(1800, duration * unitSec * 1000);
-      const pollMs = isVirtualOrder || durationUnit.toLowerCase() === 't' ? 220 : 550;
-      const maxAttempts = Math.max(240, Math.ceil(expectedMs / pollMs) + 60);
+          ? Math.max(1500, duration * 1500)
+          : Math.max(2500, duration * unitSec * 1000);
+      const derivRecoveryThresholdMs =
+        durationUnit.toLowerCase() === 't'
+          ? Math.max(7000, duration * 3000 + 4000)
+          : Math.max(9000, duration * unitSec * 1000 + 5000);
+      const pollMs = isVirtualOrder || durationUnit.toLowerCase() === 't' ? 250 : 550;
+      const maxAttempts = Math.max(240, Math.ceil((expectedMs + 15000) / pollMs) + 40);
       const startedAtMs = Date.now();
       let attempts = 0;
+      let recoveryInFlight = false;
       if (session.openOrderPollTimer) {
         clearInterval(session.openOrderPollTimer);
         session.openOrderPollTimer = null;
@@ -911,11 +946,20 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             }
             return;
           }
-          if (row.execution_mode === 'virtual' && Date.now() - startedAtMs >= expectedMs + 150) {
+          const elapsedMs = Date.now() - startedAtMs;
+          if (row.execution_mode === 'virtual' && elapsedMs >= expectedMs + 150) {
             await settleVirtualDigitalOrder(orderIdNum).catch(() => {});
+          } else if (row.execution_mode === 'deriv' && elapsedMs >= derivRecoveryThresholdMs && !recoveryInFlight) {
+            recoveryInFlight = true;
+            await recoverAndSettleDerivOrder(orderIdNum).catch(() => {});
+            recoveryInFlight = false;
           } else if (attempts >= maxAttempts || !session.running) {
             if (row.execution_mode === 'virtual') {
               await settleVirtualDigitalOrder(orderIdNum).catch(() => {});
+            } else if (row.execution_mode === 'deriv' && !recoveryInFlight) {
+              recoveryInFlight = true;
+              await recoverAndSettleDerivOrder(orderIdNum).catch(() => {});
+              recoveryInFlight = false;
             }
             clearInterval(checkInterval);
             if (session.openOrderPollTimer === checkInterval) session.openOrderPollTimer = null;
@@ -1093,7 +1137,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     matchingAcc && !resolvedIsDbLocked ? 'deriv' : 'virtual';
 
   const rawCt = String(cfg.contractType || '').toUpperCase().trim();
-  const normalizedCt = !rawCt || rawCt === 'BOTH' ? 'CALL' : rawCt;
+  const normalizedCt = !rawCt || rawCt === 'BOTH' ? 'DIGITMATCH' : rawCt;
   const rawSide = String(cfg.tradeSide || cfg.thenPurchase || normalizedCt).toUpperCase().trim();
   const initialTradeSide = !rawSide || rawSide === 'BOTH' ? normalizedCt : rawSide;
   const normalizedSideMode: 'both' | 'single' =
@@ -1130,7 +1174,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     startedAt: new Date().toISOString(),
     lastSignal: 'Evaluating entry signal',
     recentPrices: seedPrices.slice(-20),
-    barrier: cfg.barrier ?? '2',
+    barrier: cfg.barrier ?? '0',
     duration: Number.isFinite(Number(cfg.duration)) && Number(cfg.duration) > 0 ? Number(cfg.duration) : 1,
     durationUnit: cfg.durationUnit || 't',
     multiplier: Number.isFinite(Number(cfg.multiplier)) && Number(cfg.multiplier) > 0 ? Number(cfg.multiplier) : 100,
@@ -1275,7 +1319,7 @@ export function getBotStatus(userId: number, accountMode?: 'real' | 'demo'): Bot
     strategyName: '',
     strategyType: 'Martingale',
     symbol: '1HZ100V',
-    contractType: 'DIGITOVER',
+    contractType: 'DIGITMATCH',
     baseStake: 1,
     currentStake: 1,
     martingaleStep: 0,

@@ -556,7 +556,10 @@ function selectMinimalLossSetup(
   pipSize: number,
   stake: number,
   targetDigit?: number | null,
-  analysisMode: 'auto' | 'digit' | 'directional' = 'auto'
+  analysisMode: 'auto' | 'digit' | 'directional' = 'auto',
+  requestedContractType = 'DIGITMATCH',
+  requestedDuration = 1,
+  requestedDurationUnit = 't'
 ): {
   contractType: string;
   predictedCondition: string;
@@ -606,15 +609,15 @@ function selectMinimalLossSetup(
   const n = Math.max(1, digits.length);
   const hasExplicitDigit =
     typeof targetDigit === 'number' && Number.isInteger(targetDigit) && targetDigit >= 0 && targetDigit <= 9;
-  const chosenDigit = hasExplicitDigit ? targetDigit! : minDigit;
+  const chosenDigit = hasExplicitDigit ? targetDigit! : hotDigit;
   const chosenFreq = counts[chosenDigit] || 0;
   const chosenDigitPct = Number(((chosenFreq / n) * 100).toFixed(1));
   const diffChosenWinPct = ((n - chosenFreq) / n) * 100;
   const diffObservedWinPct = ((n - minFreq) / n) * 100;
 
-  const overBarrier = chosenDigit <= 4 ? chosenDigit : 2;
+  const overBarrier = hasExplicitDigit ? Math.min(8, Math.max(0, chosenDigit)) : 2;
   const overPct = (digits.filter((d) => d > overBarrier).length / n) * 100;
-  const underBarrier = chosenDigit >= 5 ? chosenDigit : 7;
+  const underBarrier = hasExplicitDigit ? Math.min(9, Math.max(1, chosenDigit)) : 7;
   const underPct = (digits.filter((d) => d < underBarrier).length / n) * 100;
   const evenCount = digits.filter((d) => d % 2 === 0).length;
   const evenPct = (evenCount / n) * 100;
@@ -691,8 +694,40 @@ function selectMinimalLossSetup(
     pattern,
   };
 
-  // Continuous Volatility / Jump / Daily Reset indices support Deriv digit contracts; Boom/Crash/Step/Forex/Crypto/Commodities are directional
-  const supportsDigitContracts = /^(1HZ|R_|JD|RDBULL|RDBEAR)/i.test(symbol);
+  const cleanUnit = ['t', 's', 'm'].includes(String(requestedDurationUnit || '').toLowerCase())
+    ? String(requestedDurationUnit).toLowerCase()
+    : 't';
+  const cleanDuration =
+    cleanUnit === 't'
+      ? Math.max(1, Math.min(10, Math.floor(Number(requestedDuration) || 1)))
+      : Math.max(1, Math.min(60, Math.floor(Number(requestedDuration) || 1)));
+
+  const diffDigit = hasExplicitDigit ? chosenDigit : minDigit;
+  const diffPct = hasExplicitDigit ? diffChosenWinPct : diffObservedWinPct;
+  const diffScore = Number(Math.min(95.2, Math.max(72.0, diffPct * 0.96)).toFixed(2));
+
+  const matchDigit = hasExplicitDigit ? chosenDigit : hotDigit;
+  const matchFreq = counts[matchDigit] || 0;
+  const matchPct = (matchFreq / n) * 100;
+  const matchScore = Number(
+    Math.min(91.5, Math.max(42.0, matchPct >= 10 ? 52 + (matchPct - 10) * 3.0 : 42 + matchPct)).toFixed(2)
+  );
+
+  const overFair = Math.max(10, (9 - overBarrier) * 10);
+  const overEdge = overPct - overFair;
+  const overScore = Number(Math.min(93.8, Math.max(45.0, overPct + Math.max(-5, overEdge * 0.85))).toFixed(2));
+
+  const underFair = Math.max(10, underBarrier * 10);
+  const underEdge = underPct - underFair;
+  const underScore = Number(Math.min(93.8, Math.max(45.0, underPct + Math.max(-5, underEdge * 0.85))).toFixed(2));
+
+  const evenScore = Number(
+    Math.min(90.8, Math.max(46.0, evenPct >= 52 ? 58 + (evenPct - 50) * 1.4 : evenPct)).toFixed(2)
+  );
+  const oddScore = Number(
+    Math.min(90.8, Math.max(46.0, oddPct >= 52 ? 58 + (oddPct - 50) * 1.4 : oddPct)).toFixed(2)
+  );
+
   const isBull = ema5 > ema15 || (ema5 === ema15 && risePct >= fallPct);
   const dirDominance = Math.max(risePct, fallPct);
   const dirProb = Number(
@@ -704,27 +739,163 @@ function selectMinimalLossSetup(
       )
     ).toFixed(2)
   );
+  const riseScore = Number(
+    Math.min(93.4, Math.max(45.0, risePct + (momentum === 'Strong' ? 8 : 3) + (rsi14 - 50) * 0.25)).toFixed(2)
+  );
+  const fallScore = Number(
+    Math.min(93.4, Math.max(45.0, fallPct + (momentum === 'Strong' ? 8 : 3) + (50 - rsi14) * 0.25)).toFixed(2)
+  );
 
+  const exactReq = String(requestedContractType || 'DIGITMATCH').toUpperCase().trim();
+
+  // When an explicit contract is requested, evaluate & return that EXACT contract type (never flip Even<->Odd or Matches<->Differs)
+  if (exactReq !== 'AUTO' && ALLOWED_DIGITAL_OR_BOT_CONTRACTS.has(exactReq)) {
+    if (exactReq === 'DIGITMATCH') {
+      return {
+        contractType: 'DIGITMATCH',
+        predictedCondition: `Exit last digit MATCHES ${matchDigit}`,
+        barrier: String(matchDigit),
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: matchScore,
+        lossRiskScore: Number((100 - matchScore).toFixed(2)),
+        rationale: `Exact Matches scan on ${symbol}: target digit ${matchDigit} appeared ${matchFreq}/${n} recent ticks (${matchPct.toFixed(1)}% vs 10.0% baseline).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'DIGITDIFF') {
+      return {
+        contractType: 'DIGITDIFF',
+        predictedCondition: `Exit last digit DIFFERS from ${diffDigit}`,
+        barrier: String(diffDigit),
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: diffScore,
+        lossRiskScore: Number((100 - diffScore).toFixed(2)),
+        rationale: `Exact Differs scan on ${symbol}: digit ${diffDigit} appeared ${counts[diffDigit] || 0}/${n} recent ticks (${diffPct.toFixed(1)}% non-match rate).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'DIGITEVEN') {
+      return {
+        contractType: 'DIGITEVEN',
+        predictedCondition: 'Exit last digit is EVEN',
+        barrier: '',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: evenScore,
+        lossRiskScore: Number((100 - evenScore).toFixed(2)),
+        rationale: `Exact Even parity scan on ${symbol}: ${evenCount}/${n} recent ticks ended in an even digit (${evenPct.toFixed(1)}%).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'DIGITODD') {
+      return {
+        contractType: 'DIGITODD',
+        predictedCondition: 'Exit last digit is ODD',
+        barrier: '',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: oddScore,
+        lossRiskScore: Number((100 - oddScore).toFixed(2)),
+        rationale: `Exact Odd parity scan on ${symbol}: ${n - evenCount}/${n} recent ticks ended in an odd digit (${oddPct.toFixed(1)}%).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'DIGITOVER') {
+      return {
+        contractType: 'DIGITOVER',
+        predictedCondition: `Exit last digit OVER ${overBarrier}`,
+        barrier: String(overBarrier),
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: overScore,
+        lossRiskScore: Number((100 - overScore).toFixed(2)),
+        rationale: `Exact Over ${overBarrier} scan on ${symbol}: ${overPct.toFixed(1)}% observed vs ${overFair.toFixed(0)}% baseline across ${n} ticks.`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'DIGITUNDER') {
+      return {
+        contractType: 'DIGITUNDER',
+        predictedCondition: `Exit last digit UNDER ${underBarrier}`,
+        barrier: String(underBarrier),
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: underScore,
+        lossRiskScore: Number((100 - underScore).toFixed(2)),
+        rationale: `Exact Under ${underBarrier} scan on ${symbol}: ${underPct.toFixed(1)}% observed vs ${underFair.toFixed(0)}% baseline across ${n} ticks.`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'CALL') {
+      return {
+        contractType: 'CALL',
+        predictedCondition: 'Spot closes HIGHER than entry (Rise)',
+        barrier: '',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: riseScore,
+        lossRiskScore: Number((100 - riseScore).toFixed(2)),
+        rationale: `Exact Rise scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${risePct.toFixed(1)}% rising ticks · RSI ${rsi14.toFixed(1)}).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'PUT') {
+      return {
+        contractType: 'PUT',
+        predictedCondition: 'Spot closes LOWER than entry (Fall)',
+        barrier: '',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: fallScore,
+        lossRiskScore: Number((100 - fallScore).toFixed(2)),
+        rationale: `Exact Fall scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${fallPct.toFixed(1)}% falling ticks · RSI ${rsi14.toFixed(1)}).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'TICKHIGH') {
+      return {
+        contractType: 'TICKHIGH',
+        predictedCondition: 'Selected tick reaches HIGHEST of 5 ticks',
+        barrier: '',
+        duration: 5,
+        durationUnit: 't',
+        probability: riseScore,
+        lossRiskScore: Number((100 - riseScore).toFixed(2)),
+        rationale: `Exact High Tick scan on ${symbol}: bullish impulse (${risePct.toFixed(1)}% up ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)}).`,
+        telemetry,
+      };
+    }
+    if (exactReq === 'TICKLOW') {
+      return {
+        contractType: 'TICKLOW',
+        predictedCondition: 'Selected tick reaches LOWEST of 5 ticks',
+        barrier: '',
+        duration: 5,
+        durationUnit: 't',
+        probability: fallScore,
+        lossRiskScore: Number((100 - fallScore).toFixed(2)),
+        rationale: `Exact Low Tick scan on ${symbol}: bearish pullback (${fallPct.toFixed(1)}% down ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)}).`,
+        telemetry,
+      };
+    }
+    return {
+      contractType: exactReq,
+      predictedCondition: `${exactReq} scan on ${symbol}`,
+      barrier: hasExplicitDigit ? String(chosenDigit) : '',
+      duration: cleanDuration,
+      durationUnit: cleanUnit,
+      probability: dirProb,
+      lossRiskScore: Number((100 - dirProb).toFixed(2)),
+      rationale: `Exact ${exactReq} scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} (${trend}, ${volatility} volatility).`,
+      telemetry,
+    };
+  }
+
+  // AUTO mode fallback — Continuous Volatility / Jump / Daily Reset indices support Deriv digit contracts
+  const supportsDigitContracts = /^(1HZ|R_|JD|RDBULL|RDBEAR)/i.test(symbol);
   if (supportsDigitContracts && analysisMode !== 'directional') {
-    const diffDigit = hasExplicitDigit ? chosenDigit : minDigit;
-    const diffPct = hasExplicitDigit ? diffChosenWinPct : diffObservedWinPct;
-    const diffScore = Number(Math.min(95.2, Math.max(72.0, diffPct * 0.96)).toFixed(2));
-
-    const matchDigit = hasExplicitDigit ? chosenDigit : hotDigit;
-    const matchFreq = counts[matchDigit] || 0;
-    const matchPct = (matchFreq / n) * 100;
-    const matchScore = Number(
-      Math.min(91.5, Math.max(42.0, matchPct >= 14 ? 54 + (matchPct - 10) * 3.0 : 42 + matchPct)).toFixed(2)
-    );
-
-    const overFair = (9 - overBarrier) * 10;
-    const overEdge = overPct - overFair;
-    const overScore = Number(Math.min(93.8, Math.max(55.0, overPct + Math.max(-4, overEdge * 0.85))).toFixed(2));
-
-    const underFair = underBarrier * 10;
-    const underEdge = underPct - underFair;
-    const underScore = Number(Math.min(93.8, Math.max(55.0, underPct + Math.max(-4, underEdge * 0.85))).toFixed(2));
-
     const pickEven = evenPct >= oddPct;
     const parityDominance = Math.max(evenPct, oddPct);
     const parityScore = Number(
@@ -742,11 +913,21 @@ function selectMinimalLossSetup(
       rationale: string;
     }> = [
       {
+        contractType: 'DIGITMATCH',
+        predictedCondition: `Exit last digit MATCHES ${matchDigit}`,
+        barrier: String(matchDigit),
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
+        probability: matchScore,
+        lossRiskScore: Number((100 - matchScore).toFixed(2)),
+        rationale: `Observed digit ${matchDigit} frequency ${matchPct.toFixed(1)}% vs 10% baseline across ${n} ticks on ${symbol}.`,
+      },
+      {
         contractType: 'DIGITDIFF',
         predictedCondition: `Exit last digit DIFFERS from ${diffDigit}`,
         barrier: String(diffDigit),
-        duration: 1,
-        durationUnit: 't',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
         probability: diffScore,
         lossRiskScore: Number((100 - diffScore).toFixed(2)),
         rationale: `Digit ${diffDigit} appeared ${counts[diffDigit] || 0}/${n} recent ticks on ${symbol}. Observed non-match rate ${diffPct.toFixed(1)}%.`,
@@ -755,8 +936,8 @@ function selectMinimalLossSetup(
         contractType: 'DIGITOVER',
         predictedCondition: `Exit last digit OVER ${overBarrier}`,
         barrier: String(overBarrier),
-        duration: 1,
-        durationUnit: 't',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
         probability: overScore,
         lossRiskScore: Number((100 - overScore).toFixed(2)),
         rationale: `Digits OVER ${overBarrier} hit ${overPct.toFixed(1)}% vs ${overFair.toFixed(0)}% baseline over ${n} ticks on ${symbol}.`,
@@ -765,8 +946,8 @@ function selectMinimalLossSetup(
         contractType: 'DIGITUNDER',
         predictedCondition: `Exit last digit UNDER ${underBarrier}`,
         barrier: String(underBarrier),
-        duration: 1,
-        durationUnit: 't',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
         probability: underScore,
         lossRiskScore: Number((100 - underScore).toFixed(2)),
         rationale: `Digits UNDER ${underBarrier} hit ${underPct.toFixed(1)}% vs ${underFair.toFixed(0)}% baseline over ${n} ticks on ${symbol}.`,
@@ -775,34 +956,21 @@ function selectMinimalLossSetup(
         contractType: pickEven ? 'DIGITEVEN' : 'DIGITODD',
         predictedCondition: `Exit last digit is ${pickEven ? 'EVEN' : 'ODD'}`,
         barrier: '',
-        duration: 1,
-        durationUnit: 't',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
         probability: parityScore,
         lossRiskScore: Number((100 - parityScore).toFixed(2)),
         rationale: `${pickEven ? 'Even' : 'Odd'} parity skew at ${parityDominance.toFixed(1)}% over ${n} ticks on ${symbol}.`,
       },
     ];
 
-    if (matchPct >= 14) {
-      candidates.push({
-        contractType: 'DIGITMATCH',
-        predictedCondition: `Exit last digit MATCHES ${matchDigit}`,
-        barrier: String(matchDigit),
-        duration: 1,
-        durationUnit: 't',
-        probability: matchScore,
-        lossRiskScore: Number((100 - matchScore).toFixed(2)),
-        rationale: `Observed digit ${matchDigit} spike ${matchPct.toFixed(1)}% vs 10% baseline across ${n} ticks on ${symbol}.`,
-      });
-    }
-
     if (analysisMode === 'auto' && dirDominance >= 58) {
       candidates.push({
         contractType: isBull ? 'CALL' : 'PUT',
         predictedCondition: isBull ? 'Spot closes HIGHER than entry (Rise)' : 'Spot closes LOWER than entry (Fall)',
         barrier: '',
-        duration: 1,
-        durationUnit: 't',
+        duration: cleanDuration,
+        durationUnit: cleanUnit,
         probability: dirProb,
         lossRiskScore: Number((100 - dirProb).toFixed(2)),
         rationale: `${isBull ? 'Bullish' : 'Bearish'} EMA5/EMA15 + RSI(${rsi14.toFixed(0)}) confluence on ${symbol} (${dirDominance.toFixed(1)}% directional ticks).`,
@@ -846,6 +1014,9 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     req.body?.analysisMode === 'directional' || req.body?.analysisMode === 'digit'
       ? req.body.analysisMode
       : 'auto';
+  const requestedContractType = String(req.body?.contractType || 'DIGITMATCH').toUpperCase().trim();
+  const requestedDuration = Number(req.body?.duration || 1);
+  const requestedDurationUnit = String(req.body?.durationUnit || 't').toLowerCase().trim();
 
   const validInstrument =
     CURATED_DERIV_INSTRUMENTS.find((i) => i.symbol === requestedSymbol)?.symbol || requestedSymbol;
@@ -865,7 +1036,17 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   const spotPrice = latest?.quote ?? prices[prices.length - 1] ?? 1000;
   const pipSize = latest?.pipSize ?? 0.01;
 
-  const setup = selectMinimalLossSetup(validInstrument, prices, pipSize, stake, targetDigit, analysisMode);
+  const setup = selectMinimalLossSetup(
+    validInstrument,
+    prices,
+    pipSize,
+    stake,
+    targetDigit,
+    analysisMode,
+    requestedContractType,
+    requestedDuration,
+    requestedDurationUnit
+  );
   const predictionId = `QP-${randomId(6).toUpperCase()}`;
   const generatedAt = new Date();
   const expiresAt = new Date(generatedAt.getTime() + QUANTUM_VALIDITY_SECONDS * 1000);

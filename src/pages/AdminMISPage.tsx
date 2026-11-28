@@ -4792,15 +4792,24 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       setAnnMsg('');
                       setAnnAttachments([]);
                       if (res?.emailDispatch?.enabled) {
+                        const sent = Number(res.emailDispatch.sentCount || 0);
+                        const queued = Number(res.emailDispatch.queuedCount || 0);
+                        const total = Number(res.emailDispatch.totalRecipients || 0);
                         setAnnLastResult({
-                          totalRecipients: Number(res.emailDispatch.totalRecipients || 0),
-                          sentCount: Number(res.emailDispatch.sentCount || 0),
-                          queuedCount: Number(res.emailDispatch.queuedCount || 0),
+                          totalRecipients: total,
+                          sentCount: sent,
+                          queuedCount: queued,
                           failedCount: Number(res.emailDispatch.failedCount || 0),
                         });
-                        flash(
-                          `Announcement published & emailed to ${res.emailDispatch.sentCount}/${res.emailDispatch.totalRecipients} registered users`
-                        );
+                        if (sent > 0) {
+                          flash(`Announcement published & emailed to ${sent}/${total} registered accounts`);
+                        } else if (queued > 0) {
+                          flash(
+                            `Announcement published & queued for ${queued}/${total} registered accounts (configure BREVO_API_KEY for live email dispatch)`
+                          );
+                        } else {
+                          flash('Announcement published (no eligible active recipient emails found)');
+                        }
                       } else {
                         flash('Announcement published');
                       }
@@ -5107,9 +5116,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </span>
                           )}
                           {a.emailDispatch?.enabled && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 inline-flex items-center gap-1">
+                            <span
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1 ${
+                                Number(a.emailDispatch.sentCount || 0) > 0
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
                               <Mail className="w-3 h-3" />
-                              {a.emailDispatch.sentCount}/{a.emailDispatch.totalRecipients} emailed
+                              {Number(a.emailDispatch.sentCount || 0) > 0
+                                ? `${a.emailDispatch.sentCount}/${a.emailDispatch.totalRecipients} emailed`
+                                : `${a.emailDispatch.queuedCount || 0}/${a.emailDispatch.totalRecipients} queued`}
                             </span>
                           )}
                         </div>
