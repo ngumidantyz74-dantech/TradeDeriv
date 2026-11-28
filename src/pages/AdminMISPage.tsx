@@ -250,6 +250,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   // Create forms
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserName, setNewUserName] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserBal, setNewUserBal] = useState('10000');
 
   const [newStratName, setNewStratName] = useState('');
@@ -2577,11 +2578,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             body: JSON.stringify({
                               email: newUserEmail,
                               full_name: newUserName,
+                              password: newUserPassword,
                               virtual_workspace_balance: Number(newUserBal),
                             }),
                           });
                           setNewUserEmail('');
                           setNewUserName('');
+                          setNewUserPassword('');
                           await loadAllAdminData();
                           flash('Trader user created & bound to active admin/device scope');
                         } catch (err) {
@@ -2594,7 +2597,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <p className="text-xs font-bold text-white">Create Trader Account</p>
                         <span className="text-[11px] text-slate-400">Scoped to active admin &amp; device</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
                         <div>
                           <label className="block text-[11px] font-medium text-slate-400 mb-1">Trader Email</label>
                           <input
@@ -2614,6 +2617,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             placeholder="Full Name"
                             value={newUserName}
                             onChange={(e) => setNewUserName(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-400 mb-1">Login Password</label>
+                          <input
+                            type="password"
+                            required
+                            minLength={6}
+                            placeholder="Min 6 characters"
+                            value={newUserPassword}
+                            onChange={(e) => setNewUserPassword(e.target.value)}
                             className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-white"
                           />
                         </div>

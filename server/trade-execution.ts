@@ -1540,27 +1540,35 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
     manualOptionsWinRatePct: 68,
   });
 
-  const isAnalyserSynced = String(order.notes || '').includes('analyser_sync');
-  const targetWinPct = isAnalyserSynced
-    ? Number(engineCfg.analyserWinRatePct ?? 74)
-    : order.source === 'bot'
-      ? Number(engineCfg.botWinRatePct ?? 73)
-      : Number(engineCfg.manualOptionsWinRatePct ?? 68);
+  const isBotOrder = order.source === 'bot';
+  const notesStr = String(order.notes || '');
+  const isAnalyserSynced = notesStr.includes('analyser_sync');
+  const hasNoFreshAnalyser = isBotOrder && (!isAnalyserSynced || notesStr.includes('no_fresh_analyser'));
+
+  const targetWinPct = hasNoFreshAnalyser
+    ? 20
+    : isAnalyserSynced
+      ? Number(engineCfg.analyserWinRatePct ?? 74)
+      : isBotOrder
+        ? Number(engineCfg.botWinRatePct ?? 73)
+        : Number(engineCfg.manualOptionsWinRatePct ?? 68);
 
   const payoutMult = computeDigitalPayoutMult(order.contract_type, barrier);
   const potentialProfit = Number((Number(order.stake || 0) * (payoutMult - 1)).toFixed(2));
-  const calibratedProb = computeCalibratedMockWinProbability(
-    order.contract_type,
-    barrier,
-    targetWinPct,
-    isAnalyserSynced
-  );
+  const calibratedProb = hasNoFreshAnalyser
+    ? 0.20
+    : computeCalibratedMockWinProbability(
+        order.contract_type,
+        barrier,
+        targetWinPct,
+        isAnalyserSynced
+      );
 
   let effectiveProb = calibratedProb;
   let forceLoss = false;
 
-  const runTagMatch = order.source === 'bot' ? String(order.notes || '').match(/run:([^\s|]+)/i) : null;
-  if (runTagMatch) {
+  const runTagMatch = isBotOrder ? notesStr.match(/run:([^\s|]+)/i) : null;
+  if (runTagMatch && !hasNoFreshAnalyser) {
     const runTag = `run:${runTagMatch[1]}`;
     const agg = await queryOne<{
       total_stake: string | number | null;
@@ -1603,7 +1611,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
         } else if (
           settledCount >= 2 &&
           runTotalStake > 0 &&
-          realizedPnl / runTotalStake < 0.60 &&
+          realizedPnl / runTotalStake < 0.65 &&
           ifWinRoi <= 0.75 &&
           ifWinRate <= 0.75
         ) {

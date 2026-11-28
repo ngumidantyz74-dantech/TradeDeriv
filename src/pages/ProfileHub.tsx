@@ -38,7 +38,6 @@ export const ProfileHub: React.FC = () => {
     unreadCount,
     setActiveTab,
     openAskAmy,
-    theme,
     toggleTheme,
     logout,
     refreshAll,
@@ -49,16 +48,20 @@ export const ProfileHub: React.FC = () => {
   const [derivSettings, setDerivSettings] = useState<Record<string, any>>({});
   const [verification, setVerification] = useState<Record<string, any>>({});
   const [activeSheet, setActiveSheet] = useState<
-    null | 'personal' | 'address' | 'tax' | 'kyc' | 'assessment' | 'language' | 'api' | 'close'
+    null | 'personal' | 'address' | 'tax' | 'kyc' | 'assessment' | 'language' | 'password' | 'api' | 'close'
   >(null);
 
   const [fullName, setFullName] = useState(user?.full_name || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [country, setCountry] = useState(user?.country || 'Kenya');
   const [addressLine, setAddressLine] = useState('');
   const [addressCity, setAddressCity] = useState('');
   const [taxId, setTaxId] = useState('');
   const [language, setLanguage] = useState(user?.preferred_language || 'EN');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [closeReason, setCloseReason] = useState('No longer trading');
   const [saving, setSaving] = useState(false);
 
@@ -80,6 +83,7 @@ export const ProfileHub: React.FC = () => {
   useEffect(() => {
     if (!user) return;
     setFullName(user.full_name || '');
+    setEmail(user.email || '');
     setPhone(user.phone || '');
     setCountry(user.country || 'Kenya');
     setLanguage(user.preferred_language || 'EN');
@@ -100,8 +104,62 @@ export const ProfileHub: React.FC = () => {
     showToast('Client ID copied to clipboard', 'success');
   };
 
-  const handleLockedProfileNotice = () => {
-    showToast('Profile settings are locked. Contact Super Admin or an authorized administrator.', 'info');
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await apiFetch('/api/account/profile-details', {
+        method: 'PUT',
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          country: country.trim(),
+          preferred_language: language,
+          address_line_1: addressLine.trim(),
+          address_city: addressCity.trim(),
+          tax_identification_number: taxId.trim(),
+        }),
+      });
+      await Promise.all([refreshAll(), loadDetails()]);
+      setActiveSheet(null);
+      showToast('Profile details updated', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update profile', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 6) {
+      showToast('New password must be at least 6 characters', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast('New passwords do not match', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiFetch('/api/account/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword,
+          newPassword,
+        }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setActiveSheet(null);
+      showToast('Password changed successfully', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to change password', 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCloseAccount = async (e: React.FormEvent) => {
@@ -162,7 +220,7 @@ export const ProfileHub: React.FC = () => {
 
   return (
     <div className="max-w-3xl mx-auto pb-12">
-      {/* Dark Rounded Profile Header matching Screenshot 102738 */}
+      {/* Dark Rounded Profile Header */}
       <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-3 pb-7 rounded-b-[24px] lg:rounded-3xl lg:mt-4">
         <div className="flex items-center justify-between mb-6">
           <button
@@ -208,7 +266,7 @@ export const ProfileHub: React.FC = () => {
         </div>
       </section>
 
-      {/* Flat Borderless Sections matching Screenshots 102738 & 102750 */}
+      {/* Flat Borderless Sections */}
       <div className="px-4 sm:px-8 mt-6 space-y-6">
         <section>
           <h2 className="font-display text-[16px] font-bold text-slate-900 dark:text-white mb-1">About you</h2>
@@ -233,7 +291,7 @@ export const ProfileHub: React.FC = () => {
             {renderFlatRow({
               icon: HomeIcon,
               label: 'Proof of address',
-              subtext: verification.poa_status === 'pending' ? 'Verified' : 'Verified',
+              subtext: verification.poa_status === 'pending' ? 'Pending' : 'Verified',
               subtextColor: 'text-[#17B978]',
               onClick: () => setActiveSheet('kyc'),
             })}
@@ -257,8 +315,8 @@ export const ProfileHub: React.FC = () => {
             {renderFlatRow({
               icon: Lock,
               label: 'Change password',
-              subtext: 'Managed by administrator',
-              onClick: handleLockedProfileNotice,
+              subtext: 'Update your account password',
+              onClick: () => setActiveSheet('password'),
             })}
             {renderFlatRow({
               icon: AtSign,
@@ -364,55 +422,59 @@ export const ProfileHub: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white dark:bg-[#181B22] rounded-3xl p-6 border border-slate-200 dark:border-white/10">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-display text-lg font-bold capitalize">{activeSheet}</h3>
+              <h3 className="font-display text-lg font-bold capitalize">
+                {activeSheet === 'password' ? 'Change password' : activeSheet}
+              </h3>
               <button
                 type="button"
                 onClick={() => setActiveSheet(null)}
-                className="p-2 rounded-full hover:bg-white/10 cursor-pointer"
+                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {(activeSheet === 'personal' || activeSheet === 'address' || activeSheet === 'tax' || activeSheet === 'language') && (
-              <div className="space-y-3.5">
-                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-700 dark:text-amber-300">
-                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    Profile editing is locked. Only the Super Admin or an authorized administrator can update your profile details.
-                  </span>
-                </div>
-
+              <form onSubmit={handleSaveProfile} className="space-y-3.5">
                 {activeSheet === 'personal' && (
                   <>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">Full Name</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Full Name</label>
                       <input
                         type="text"
+                        required
                         value={fullName}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        onChange={(e) => setFullName(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">Email Address</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Email Address</label>
                       <input
-                        type="text"
-                        value={user?.email || ''}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">Phone Number</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Phone Number</label>
                       <input
-                        type="text"
+                        type="tel"
                         value={phone}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        placeholder="+254700000000"
+                        onChange={(e) => setPhone(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Country</label>
+                      <input
+                        type="text"
+                        value={country}
+                        onChange={(e) => setCountry(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                   </>
@@ -421,33 +483,30 @@ export const ProfileHub: React.FC = () => {
                 {activeSheet === 'address' && (
                   <>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">Street Address</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Street Address</label>
                       <input
                         type="text"
                         value={addressLine}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        onChange={(e) => setAddressLine(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">City</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">City</label>
                       <input
                         type="text"
                         value={addressCity}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        onChange={(e) => setAddressCity(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-1">Country</label>
+                      <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Country</label>
                       <input
                         type="text"
                         value={country}
-                        readOnly
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                        onChange={(e) => setCountry(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                       />
                     </div>
                   </>
@@ -455,24 +514,23 @@ export const ProfileHub: React.FC = () => {
 
                 {activeSheet === 'tax' && (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1">Tax Identification Number</label>
+                    <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Tax Identification Number</label>
                     <input
                       type="text"
                       value={taxId}
-                      readOnly
-                      disabled
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                      onChange={(e) => setTaxId(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                     />
                   </div>
                 )}
 
                 {activeSheet === 'language' && (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1">Preferred Language</label>
+                    <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Preferred Language</label>
                     <select
                       value={language}
-                      disabled
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm opacity-80 cursor-not-allowed"
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
                     >
                       <option value="EN">English (EN)</option>
                       <option value="SW">Kiswahili (SW)</option>
@@ -482,14 +540,76 @@ export const ProfileHub: React.FC = () => {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet(null)}
-                  className="w-full py-3 rounded-full bg-slate-800 dark:bg-[#242833] text-white font-semibold text-sm cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="flex-1 py-3 rounded-full bg-slate-200 dark:bg-[#242833] text-slate-800 dark:text-white font-semibold text-sm cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="flex-1 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+                  >
+                    {saving ? 'Saving...' : 'Save changes'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {activeSheet === 'password' && (
+              <form onSubmit={handleChangePassword} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
+                  />
+                </div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="flex-1 py-3 rounded-full bg-slate-200 dark:bg-[#242833] text-slate-800 dark:text-white font-semibold text-sm cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="flex-1 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+                  >
+                    {saving ? 'Updating...' : 'Update password'}
+                  </button>
+                </div>
+              </form>
             )}
 
             {activeSheet === 'kyc' && (

@@ -1,5 +1,5 @@
 <svg viewBox="0 0 120 120" role="img" aria-label="Red rising arrow above teal horizontal baseline with dark red lower-left accent" xmlns="http://www.w3.org/2000/svg" width="240" height="240">
-          <path d="M31 61 L83 13 M57 13 H83 V39" fill="none" stroke="#ed465b" stroke-width="9" stroke-linecap="square" stroke-linejoin="miter"></path>
-          <path d="M8 78 H108" fill="none" stroke="#86acad" stroke-width="9" stroke-linecap="square"></path>
-          <path d="M19 88 Q25 83 31 86 L26 92 Q21 94 17 91 Z" fill="#ed465b" opacity=".82"></path>
-        </svg>
+  <path d="M31 61 L83 13 M57 13 H83 V39" fill="none" stroke="#ed465b" stroke-width="9" stroke-linecap="square" stroke-linejoin="miter"></path>
+  <path d="M8 78 H108" fill="none" stroke="#86acad" stroke-width="9" stroke-linecap="square"></path>
+  <path d="M19 88 Q25 83 31 86 L26 92 Q21 94 17 91 Z" fill="#ed465b" opacity=".82"></path>
+</svg>

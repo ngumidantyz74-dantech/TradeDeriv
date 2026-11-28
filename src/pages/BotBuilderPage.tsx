@@ -1743,39 +1743,63 @@ export const BotBuilderPage: React.FC = () => {
                                   ? 'text-[#374151] dark:text-slate-200'
                                   : 'text-[#111319] dark:text-white';
 
+                      const hasTradeIcon =
+                        entry.type === 'bought' ||
+                        entry.type === 'stake' ||
+                        entry.type === 'profit' ||
+                        entry.type === 'loss' ||
+                        Boolean(entry.contractType);
+                      const entrySymbol = entry.symbol || symbol;
+                      const entryCt = entry.contractType || contractType;
+
                       return (
                         <div key={entry.id} className={`px-3.5 py-2.5 ${stripeBg}`}>
-                          <p className="text-[12px] leading-snug break-words">
-                            {entry.type === 'error' ? (
-                              <span className="text-[#FF444F]">{entry.text}</span>
-                            ) : entry.type === 'warning' ? (
-                              <span className="text-[#D99B26] font-medium">{entry.text}</span>
-                            ) : entry.type === 'session_profit' ? (
-                              <span className="text-[#2A9D8F] font-medium">{entry.text}</span>
-                            ) : entry.type === 'stake' ? (
-                              <span className="text-[#2563EB] dark:text-[#60A5FA]">{entry.text}</span>
-                            ) : prefix ? (
-                              <>
-                                <span className={`${prefixColor} font-medium`}>{prefix}</span>
-                                <span
-                                  className={
-                                    entry.type === 'loss'
-                                      ? 'text-[#FF444F] font-medium'
-                                      : entry.type === 'profit'
-                                        ? 'text-[#2A9D8F] font-medium'
-                                        : 'text-[#111319] dark:text-slate-200'
-                                  }
-                                >
-                                  {rest}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="text-[#111319] dark:text-slate-200">{entry.text}</span>
+                          <div className="flex items-start gap-2.5">
+                            {hasTradeIcon && (
+                              <div className="inline-flex items-center gap-1.5 shrink-0 pt-0.5">
+                                <BotInstrumentIcon symbol={entrySymbol} size="sm" />
+                                <BotContractTypeIcon
+                                  contractType={entryCt}
+                                  side={entry.side}
+                                  barrier={entry.barrier}
+                                  className="w-4 h-4 shrink-0"
+                                />
+                              </div>
                             )}
-                          </p>
-                          <p className="text-[10px] text-[#8E95A2] mt-1 font-mono-num">
-                            {formatJournalTime(entry.time)}
-                          </p>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12px] leading-snug break-words">
+                                {entry.type === 'error' ? (
+                                  <span className="text-[#FF444F]">{entry.text}</span>
+                                ) : entry.type === 'warning' ? (
+                                  <span className="text-[#D99B26] font-medium">{entry.text}</span>
+                                ) : entry.type === 'session_profit' ? (
+                                  <span className="text-[#2A9D8F] font-medium">{entry.text}</span>
+                                ) : entry.type === 'stake' ? (
+                                  <span className="text-[#2563EB] dark:text-[#60A5FA]">{entry.text}</span>
+                                ) : prefix ? (
+                                  <>
+                                    <span className={`${prefixColor} font-medium`}>{prefix}</span>
+                                    <span
+                                      className={
+                                        entry.type === 'loss'
+                                          ? 'text-[#FF444F] font-medium'
+                                          : entry.type === 'profit'
+                                            ? 'text-[#2A9D8F] font-medium'
+                                            : 'text-[#111319] dark:text-slate-200'
+                                      }
+                                    >
+                                      {rest}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-[#111319] dark:text-slate-200">{entry.text}</span>
+                                )}
+                              </p>
+                              <p className="text-[10px] text-[#8E95A2] mt-1 font-mono-num">
+                                {formatJournalTime(entry.time)}
+                              </p>
+                            </div>
+                          </div>
                         </div>
                       );
                     })}

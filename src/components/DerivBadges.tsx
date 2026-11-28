@@ -618,83 +618,24 @@ export const DxnCandlesGraphic: React.FC = () => (
 
 type ContractSvgRenderer = (className: string) => React.ReactNode;
 
-const renderMatchesDiffersSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M52 57 L34 39 M48 60 L20 60 M52 63 L34 81 M68 63 L86 81 M72 60 L100 60 M68 57 L86 39"
-      stroke="#ed465b"
-      strokeWidth="10"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path d="M60 8 V22 M60 98 V112" stroke="#86acad" strokeWidth="8" strokeLinecap="round" />
-  </svg>
+const renderPublicContractImg = (src: string, alt: string, extraClass = '') => (
+  className: string
+): React.ReactNode => (
+  <img
+    src={src}
+    alt={alt}
+    className={`${className} ${extraClass} object-contain select-none pointer-events-none`.trim()}
+  />
 );
 
-const renderEvenOddSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <rect x="17" y="17" width="34" height="34" rx="1.5" fill="#ed465b" />
-    <rect x="69" y="17" width="34" height="34" rx="1.5" fill="#86acad" />
-    <rect x="17" y="69" width="34" height="34" rx="1.5" fill="#86acad" />
-    <rect x="69" y="69" width="34" height="34" rx="1.5" fill="#ed465b" />
-  </svg>
-);
-
-const renderOverSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M31 61 L83 13 M57 13 H83 V39"
-      stroke="#ed465b"
-      strokeWidth="9"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M8 78 H108" stroke="#86acad" strokeWidth="9" strokeLinecap="square" />
-    <path d="M19 88 Q25 83 31 86 L26 92 Q21 94 17 91 Z" fill="#ed465b" opacity="0.82" />
-  </svg>
-);
-
-const renderUnderSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path d="M8 42 H108" stroke="#86acad" strokeWidth="9" strokeLinecap="square" />
-    <path
-      d="M31 59 L83 107 M57 107 H83 V81"
-      stroke="#ed465b"
-      strokeWidth="9"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M19 32 Q25 37 31 34 L26 28 Q21 26 17 29 Z" fill="#ed465b" opacity="0.82" />
-  </svg>
-);
-
-const renderHigherSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M31 61 L83 13 M57 13 H83 V39"
-      stroke="#ed465b"
-      strokeWidth="9"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M8 78 H108" stroke="#86acad" strokeWidth="9" strokeLinecap="square" />
-    <path d="M19 88 Q25 83 31 86 L26 92 Q21 94 17 91 Z" fill="#ed465b" opacity="0.82" />
-  </svg>
-);
-
-const renderLowerSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path d="M8 42 H108" stroke="#86acad" strokeWidth="9" strokeLinecap="square" />
-    <path
-      d="M31 59 L83 107 M57 107 H83 V81"
-      stroke="#ed465b"
-      strokeWidth="9"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M19 32 Q25 37 31 34 L26 28 Q21 26 17 29 Z" fill="#ed465b" opacity="0.82" />
-  </svg>
-);
+const renderMatchesDiffersSvg: ContractSvgRenderer = renderPublicContractImg('/matches.svg', 'Matches/Differs');
+const renderEvenOddSvg: ContractSvgRenderer = renderPublicContractImg('/even_odd.svg', 'Even/Odd');
+const renderOverSvg: ContractSvgRenderer = renderPublicContractImg('/over_under.svg', 'Over');
+const renderUnderSvg: ContractSvgRenderer = renderPublicContractImg('/over_under.svg', 'Under', 'scale-y-[-1]');
+const renderHigherSvg: ContractSvgRenderer = renderPublicContractImg('/over_under.svg', 'Higher');
+const renderLowerSvg: ContractSvgRenderer = renderPublicContractImg('/over_under.svg', 'Lower', 'scale-y-[-1]');
+const renderRiseSvg: ContractSvgRenderer = renderPublicContractImg('/rising.svg', 'Rise');
+const renderFallSvg: ContractSvgRenderer = renderPublicContractImg('/falling.svg', 'Fall');
 
 const renderTouchSvg: ContractSvgRenderer = (className) => (
   <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
@@ -708,32 +649,6 @@ const renderNoTouchSvg: ContractSvgRenderer = (className) => (
   <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
     <path d="M12 36 H108" stroke="#86acad" strokeWidth="8" strokeLinecap="round" />
     <path d="M22 92 L58 62 L98 84" stroke="#ed465b" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
-const renderRiseSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M22 91 L91 22 M59 22 H91 V54"
-      stroke="#ed465b"
-      strokeWidth="10"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M9 99 L20 94 L17 106 Z" fill="#8d9695" />
-  </svg>
-);
-
-const renderFallSvg: ContractSvgRenderer = (className) => (
-  <svg viewBox="0 0 120 120" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M22 22 L91 91 M59 91 H91 V59"
-      stroke="#ed465b"
-      strokeWidth="10"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-    />
-    <path d="M9 11 L20 16 L17 4 Z" fill="#8d9695" />
   </svg>
 );
 

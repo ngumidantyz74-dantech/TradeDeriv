@@ -644,74 +644,146 @@ router.get('/account/profile-details', requireDb, requireAuth, async (req: AuthR
 });
 
 router.put('/account/profile-details', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const callerRole = String(req.user?.role || '').toLowerCase();
-  if (!['owner', 'admin'].includes(callerRole)) {
-    res.status(403).json({
-      error: 'Profile settings are locked. Contact Super Admin or an authorized administrator to update profile details.',
-      code: 'PROFILE_LOCKED',
-    });
-    return;
-  }
+  try {
+    const {
+      full_name,
+      email,
+      phone,
+      country,
+      preferred_currency,
+      preferred_language,
+      display_theme,
+      address_line_1,
+      address_city,
+      tax_identification_number,
+    } = req.body || {};
 
-  const {
-    full_name,
-    phone,
-    country,
-    preferred_currency,
-    preferred_language,
-    display_theme,
-    address_line_1,
-    address_city,
-    tax_identification_number,
-  } = req.body || {};
-
-  const updated = await queryOne<any>(
-    `UPDATE users SET
-      full_name = COALESCE($1, full_name),
-      phone = COALESCE($2, phone),
-      country = COALESCE($3, country),
-      preferred_currency = COALESCE($4, preferred_currency),
-      preferred_language = COALESCE($5, preferred_language),
-      display_theme = COALESCE($6, display_theme),
-      updated_at = NOW()
-     WHERE id = $7
-     RETURNING ${USER_PUBLIC_COLS}`,
-    [
-      full_name ?? null,
-      phone ?? null,
-      country ?? null,
-      preferred_currency ?? null,
-      preferred_language ?? null,
-      display_theme ?? null,
-      req.user!.id,
-    ]
-  );
-
-  const derivToken = await getPrimaryTokenForUser(req.user!.id);
-  if (
-    derivToken &&
-    !derivToken.startsWith('ory_at_') &&
-    (address_line_1 || address_city || tax_identification_number || phone)
-  ) {
-    try {
-      await derivWs.requestWithToken(
-        derivToken,
-        {
-          set_settings: 1,
-          ...(phone ? { phone } : {}),
-          ...(address_line_1 ? { address_line_1 } : {}),
-          ...(address_city ? { address_city } : {}),
-          ...(tax_identification_number ? { tax_identification_number } : {}),
-        },
-        4500
+    let cleanEmail: string | null = null;
+    if (email !== undefined && String(email).trim() !== '') {
+      cleanEmail = String(email).trim().toLowerCase();
+      if (!EMAIL_RE.test(cleanEmail)) {
+        res.status(400).json({ error: 'Enter a valid email address' });
+        return;
+      }
+      const existing = await queryOne<{ id: number }>(
+        'SELECT id FROM users WHERE email = $1 AND id <> $2',
+        [cleanEmail, req.user!.id]
       );
-    } catch {
-      // ignore if demo or restricted scope
+      if (existing) {
+        res.status(409).json({ error: 'Another account already uses this email address' });
+        return;
+      }
     }
-  }
 
-  derivWs.emitUserEvent(req.user!.id, 'account_updated', { userId: req.user!.id });
-  res.json({ user: formatPublicUser(updated) });
+    const cleanName =
+      full_name !== undefined ? String(full_name).trim().slice(0, 120) : null;
+    if (full_name !== undefined && !cleanName) {
+      res.status(400).json({ error: 'Full name cannot be empty' });
+      return;
+    }
+
+    const cleanPhone =
+      phone !== undefined ? String(phone).trim().slice(0, 40) : null;
+    const cleanCountry =
+      country !== undefined ? String(country).trim().slice(0, 80) : null;
+
+    const updated = await queryOne<any>(
+      `UPDATE users SET
+        full_name = COALESCE($1, full_name),
+        email = COALESCE($2, email),
+        phone = COALESCE($3, phone),
+        country = COALESCE($4, country),
+        preferred_currency = COALESCE($5, preferred_currency),
+        preferred_language = COALESCE($6, preferred_language),
+        display_theme = COALESCE($7, display_theme),
+        updated_at = NOW()
+       WHERE id = $8
+       RETURNING ${USER_PUBLIC_COLS}`,
+      [
+        cleanName,
+        cleanEmail,
+        cleanPhone,
+        cleanCountry,
+        preferred_currency ?? null,
+        preferred_language ?? null,
+        display_theme ?? null,
+        req.user!.id,
+      ]
+    );
+
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    invalidateAuthUserCache(req.user!.id);
+
+    const derivToken = await getPrimaryTokenForUser(req.user!.id);
+    if (
+      derivToken &&
+      !derivToken.startsWith('ory_at_') &&
+      (address_line_1 || address_city || tax_identification_number || cleanPhone)
+    ) {
+      try {
+        await derivWs.requestWithToken(
+          derivToken,
+          {
+            set_settings: 1,
+            ...(cleanPhone ? { phone: cleanPhone } : {}),
+            ...(address_line_1 ? { address_line_1 } : {}),
+            ...(address_city ? { address_city } : {}),
+            ...(tax_identification_number ? { tax_identification_number } : {}),
+          },
+          4500
+        );
+      } catch {
+        // ignore if demo or restricted scope
+      }
+    }
+
+    derivWs.emitUserEvent(req.user!.id, 'account_updated', { userId: req.user!.id });
+    res.json({ user: formatPublicUser(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update profile' });
+  }
+});
+
+router.post('/account/change-password', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: 'Current password and new password are required' });
+      return;
+    }
+    const cleanNew = String(newPassword);
+    if (cleanNew.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters' });
+      return;
+    }
+    const userRow = await queryOne<{ id: number; password_hash: string }>(
+      'SELECT id, password_hash FROM users WHERE id = $1',
+      [req.user!.id]
+    );
+    if (!userRow) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const { valid } = await verifyPasswordHash(String(currentPassword), userRow.password_hash);
+    if (!valid) {
+      res.status(401).json({ error: 'Current password is incorrect' });
+      return;
+    }
+    const nextHash = await hashPasswordArgon2id(cleanNew);
+    await execute('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [
+      nextHash,
+      req.user!.id,
+    ]);
+    invalidateAuthUserCache(req.user!.id);
+    await logSecurityEvent(req.user!.id, 'password_changed', req.ip);
+    res.json({ ok: true, message: 'Password updated successfully' });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to change password' });
+  }
 });
 
 router.post('/account/create-trading-account', requireDb, requireAuth, async (req: AuthRequest, res) => {

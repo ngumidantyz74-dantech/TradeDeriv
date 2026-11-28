@@ -1,0 +1,14 @@
+<svg viewBox="0 0 120 120" role="img" aria-label="Red radial six-arm symbol with teal top and bottom accents" xmlns="http://www.w3.org/2000/svg" width="240" height="240">
+          <g fill="none" stroke="#ed465b" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M52 57 L34 39"></path>
+            <path d="M48 60 L20 60"></path>
+            <path d="M52 63 L34 81"></path>
+            <path d="M68 63 L86 81"></path>
+            <path d="M72 60 L100 60"></path>
+            <path d="M68 57 L86 39"></path>
+          </g>
+          <g fill="none" stroke="#86acad" stroke-width="8" stroke-linecap="round">
+            <path d="M60 8 V22"></path>
+            <path d="M60 98 V112"></path>
+          </g>
+        </svg>

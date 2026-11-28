@@ -238,6 +238,10 @@ export interface BotJournalEntry {
   time: string;
   type: 'info' | 'stake' | 'bought' | 'profit' | 'loss' | 'warning' | 'session_profit' | 'error';
   text: string;
+  symbol?: string;
+  contractType?: string;
+  side?: string;
+  barrier?: string;
 }
 
 export interface BotTelemetry {

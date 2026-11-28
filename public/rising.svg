@@ -1,4 +1,4 @@
 <svg viewBox="0 0 120 120" role="img" aria-label="Red arrow pointing diagonally up and right with grey tail marker" xmlns="http://www.w3.org/2000/svg" width="240" height="240">
-          <path d="M22 91 L91 22 M59 22 H91 V54" fill="none" stroke="#ed465b" stroke-width="10" stroke-linecap="square" stroke-linejoin="miter"></path>
-          <path d="M9 99 L20 94 L17 106 Z" fill="#8d9695"></path>
-        </svg>
+  <path d="M22 91 L91 22 M59 22 H91 V54" fill="none" stroke="#ed465b" stroke-width="10" stroke-linecap="square" stroke-linejoin="miter"></path>
+  <path d="M9 99 L20 94 L17 106 Z" fill="#8d9695"></path>
+</svg>

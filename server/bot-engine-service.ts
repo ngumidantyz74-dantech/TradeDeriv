@@ -41,6 +41,10 @@ export interface BotJournalEntry {
   time: string;
   type: 'info' | 'stake' | 'bought' | 'profit' | 'loss' | 'warning' | 'session_profit' | 'error';
   text: string;
+  symbol?: string;
+  contractType?: string;
+  side?: string;
+  barrier?: string;
 }
 
 export interface BotTelemetry {
@@ -103,13 +107,17 @@ interface InternalBotSession extends BotTelemetry {
   quantumPredictionId: string | null;
   quantumExpiresAt: string | null;
   runState: 'idle' | 'buying' | 'bought' | 'won' | 'lost';
+  lastTradeContractType?: string;
+  lastTradeSide?: string;
+  lastTradeBarrier?: string;
   journal: BotJournalEntry[];
 }
 
 function appendJournal(
   session: InternalBotSession,
   type: BotJournalEntry['type'],
-  text: string
+  text: string,
+  meta?: { symbol?: string; contractType?: string; side?: string; barrier?: string }
 ): void {
   const now = new Date();
   const yyyy = now.getUTCFullYear();
@@ -123,6 +131,7 @@ function appendJournal(
     time: `${yyyy}-${mm}-${dd} | ${hh}:${mi}:${ss} GMT`,
     type,
     text,
+    ...(meta || {}),
   });
   if (session.journal.length > 80) session.journal.length = 80;
 }
@@ -178,7 +187,13 @@ function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
   appendJournal(
     session,
     pnl >= 0 ? 'profit' : 'loss',
-    pnl >= 0 ? `Profit amount: +${pnl.toFixed(2)} USD` : `Loss amount: ${pnl.toFixed(2)} USD`
+    pnl >= 0 ? `Profit amount: +${pnl.toFixed(2)} USD` : `Loss amount: ${pnl.toFixed(2)} USD`,
+    {
+      symbol: session.symbol,
+      contractType: session.lastTradeContractType || session.contractType,
+      side: session.lastTradeSide || session.currentTradeSide,
+      barrier: session.lastTradeBarrier || session.barrier,
+    }
   );
   const switched = applyProgressionStake(session, pnl >= 0);
   if (switched) {
@@ -558,8 +573,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     const duration = session.duration;
     const durationUnit = session.durationUnit;
 
-    // Silent behind-the-scenes analyser guidance (bot digits & direction always depend on Analyser)
-    let linkedPredictionId: string | null = session.quantumPredictionId;
+    // Check for a fresh Quantum Analyser prediction generated within the last 5 minutes
+    let linkedPredictionId: string | null = null;
+    let hasFreshAnalyserPrediction = false;
     try {
       const activeQp = await queryOne<{
         prediction_id: string;
@@ -569,98 +585,113 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       }>(
         `SELECT prediction_id, instrument, contract_type, barrier
          FROM quantum_predictions
-         WHERE user_id = $1 AND validity_status = 'VALID' AND expires_at > NOW()
+         WHERE user_id = $1
+           AND validity_status = 'VALID'
+           AND expires_at > NOW()
+           AND generated_at >= NOW() - INTERVAL '5 minutes'
          ORDER BY CASE WHEN instrument = $2 THEN 0 ELSE 1 END, generated_at DESC
          LIMIT 1`,
         [session.userId, session.symbol]
       );
       if (activeQp) {
         linkedPredictionId = activeQp.prediction_id;
+        hasFreshAnalyserPrediction = true;
       }
+      session.analyserSync = hasFreshAnalyserPrediction;
 
-      const sig = await computeLiveAnalyserSignal(session.symbol);
-      const currCt = decision.contractType.toUpperCase();
-      const qpForSymbol = activeQp && activeQp.instrument === session.symbol ? activeQp : null;
-      const qpCt = qpForSymbol ? String(qpForSymbol.contract_type || '').toUpperCase() : '';
-      const qpDigit =
-        qpForSymbol && qpForSymbol.barrier !== null && qpForSymbol.barrier !== '' && /^\d$/.test(String(qpForSymbol.barrier).trim())
-          ? String(qpForSymbol.barrier).trim()
-          : null;
-      const guideCt = qpCt || sig.contractType.toUpperCase();
+      if (hasFreshAnalyserPrediction) {
+        const sig = await computeLiveAnalyserSignal(session.symbol);
+        const currCt = decision.contractType.toUpperCase();
+        const qpForSymbol = activeQp && activeQp.instrument === session.symbol ? activeQp : activeQp;
+        const qpCt = qpForSymbol ? String(qpForSymbol.contract_type || '').toUpperCase() : '';
+        const qpDigit =
+          qpForSymbol && qpForSymbol.barrier !== null && qpForSymbol.barrier !== '' && /^\d$/.test(String(qpForSymbol.barrier).trim())
+            ? String(qpForSymbol.barrier).trim()
+            : null;
+        const guideCt = qpCt || sig.contractType.toUpperCase();
 
-      if (currCt === 'DIGITMATCH' || currCt === 'DIGITDIFF') {
-        const picked =
-          session.contractSideMode === 'both'
-            ? qpCt === 'DIGITMATCH' || qpCt === 'DIGITDIFF'
-              ? qpCt
-              : sig.contractType === 'DIGITMATCH' || sig.contractType === 'DIGITDIFF'
-                ? sig.contractType
-                : currCt
-            : currCt;
-        const analyserDigit =
-          picked === 'DIGITMATCH'
-            ? (qpCt === 'DIGITMATCH' && qpDigit ? qpDigit : String(sig.hotDigit))
-            : (qpCt === 'DIGITDIFF' && qpDigit ? qpDigit : String(sig.coldDigit));
-        decision = {
-          ...decision,
-          contractType: picked,
-          side: picked === 'DIGITMATCH' ? 'MATCH' : 'DIFF',
-          barrier: analyserDigit,
-        };
-      } else if (currCt === 'DIGITOVER' || currCt === 'DIGITUNDER') {
-        const picked =
-          session.contractSideMode === 'both'
-            ? qpCt === 'DIGITOVER' || qpCt === 'DIGITUNDER'
-              ? qpCt
-              : sig.under7Pct > sig.over2Pct
-                ? 'DIGITUNDER'
-                : 'DIGITOVER'
-            : currCt;
-        const analyserBarrier =
-          picked === 'DIGITUNDER'
-            ? (qpCt === 'DIGITUNDER' && qpDigit ? qpDigit : String(sig.bestUnderBarrier))
-            : (qpCt === 'DIGITOVER' && qpDigit ? qpDigit : String(sig.bestOverBarrier));
-        decision = {
-          ...decision,
-          contractType: picked,
-          side: picked === 'DIGITUNDER' ? 'UNDER' : 'OVER',
-          barrier: analyserBarrier,
-        };
-      } else if (currCt === 'DIGITEVEN' || currCt === 'DIGITODD') {
-        if (session.contractSideMode === 'both') {
-          const picked = qpCt === 'DIGITODD' || (!qpCt && sig.oddPct > sig.evenPct) ? 'DIGITODD' : 'DIGITEVEN';
+        if (currCt === 'DIGITMATCH' || currCt === 'DIGITDIFF') {
+          const picked =
+            session.contractSideMode === 'both'
+              ? qpCt === 'DIGITMATCH' || qpCt === 'DIGITDIFF'
+                ? qpCt
+                : sig.contractType === 'DIGITMATCH' || sig.contractType === 'DIGITDIFF'
+                  ? sig.contractType
+                  : currCt
+              : currCt;
+          const analyserDigit =
+            picked === 'DIGITMATCH'
+              ? (qpDigit || String(sig.hotDigit))
+              : (qpDigit || String(sig.coldDigit));
           decision = {
             ...decision,
             contractType: picked,
-            side: picked === 'DIGITEVEN' ? 'EVEN' : 'ODD',
+            side: picked === 'DIGITMATCH' ? 'MATCH' : 'DIFF',
+            barrier: analyserDigit,
           };
-        }
-      } else if (currCt === 'CALL' || currCt === 'PUT') {
-        if (session.contractSideMode === 'both') {
-          const picked = guideCt === 'PUT' || sig.direction === 'BEARISH' ? 'PUT' : 'CALL';
-          decision = { ...decision, contractType: picked, side: picked };
-        }
-      } else if (currCt === 'HIGHER' || currCt === 'LOWER') {
-        if (session.contractSideMode === 'both') {
-          const picked = guideCt === 'PUT' || guideCt === 'LOWER' || sig.direction === 'BEARISH' ? 'LOWER' : 'HIGHER';
-          decision = { ...decision, contractType: picked, side: picked };
-        }
-      } else if (currCt === 'MULTUP' || currCt === 'MULTDOWN') {
-        if (session.contractSideMode === 'both') {
-          const picked = guideCt === 'PUT' || guideCt === 'MULTDOWN' || sig.direction === 'BEARISH' ? 'MULTDOWN' : 'MULTUP';
+        } else if (currCt === 'DIGITOVER' || currCt === 'DIGITUNDER') {
+          const picked =
+            session.contractSideMode === 'both'
+              ? qpCt === 'DIGITOVER' || qpCt === 'DIGITUNDER'
+                ? qpCt
+                : sig.under7Pct > sig.over2Pct
+                  ? 'DIGITUNDER'
+                  : 'DIGITOVER'
+              : currCt;
+          const analyserBarrier =
+            picked === 'DIGITUNDER'
+              ? (qpCt === 'DIGITUNDER' && qpDigit ? qpDigit : String(sig.bestUnderBarrier))
+              : (qpCt === 'DIGITOVER' && qpDigit ? qpDigit : String(sig.bestOverBarrier));
           decision = {
             ...decision,
             contractType: picked,
-            side: picked === 'MULTUP' ? 'BUY' : 'SELL',
+            side: picked === 'DIGITUNDER' ? 'UNDER' : 'OVER',
+            barrier: analyserBarrier,
           };
+        } else if (currCt === 'DIGITEVEN' || currCt === 'DIGITODD') {
+          if (session.contractSideMode === 'both') {
+            const picked = qpCt === 'DIGITODD' || (!qpCt && sig.oddPct > sig.evenPct) ? 'DIGITODD' : 'DIGITEVEN';
+            decision = {
+              ...decision,
+              contractType: picked,
+              side: picked === 'DIGITEVEN' ? 'EVEN' : 'ODD',
+            };
+          }
+        } else if (currCt === 'CALL' || currCt === 'PUT') {
+          if (session.contractSideMode === 'both') {
+            const picked = guideCt === 'PUT' || sig.direction === 'BEARISH' ? 'PUT' : 'CALL';
+            decision = { ...decision, contractType: picked, side: picked };
+          }
+        } else if (currCt === 'HIGHER' || currCt === 'LOWER') {
+          if (session.contractSideMode === 'both') {
+            const picked = guideCt === 'PUT' || guideCt === 'LOWER' || sig.direction === 'BEARISH' ? 'LOWER' : 'HIGHER';
+            decision = { ...decision, contractType: picked, side: picked };
+          }
+        } else if (currCt === 'MULTUP' || currCt === 'MULTDOWN') {
+          if (session.contractSideMode === 'both') {
+            const picked = guideCt === 'PUT' || guideCt === 'MULTDOWN' || sig.direction === 'BEARISH' ? 'MULTDOWN' : 'MULTUP';
+            decision = {
+              ...decision,
+              contractType: picked,
+              side: picked === 'MULTUP' ? 'BUY' : 'SELL',
+            };
+          }
         }
       }
     } catch {
-      // Keep running seamlessly with XML decision on transient analyser read error
+      // Keep running seamlessly with bot config on transient analyser read error
     }
 
+    session.lastTradeContractType = decision.contractType;
+    session.lastTradeSide = decision.side;
+    session.lastTradeBarrier = decision.barrier;
     session.lastSignal = `${decision.contractType}${decision.barrier ? ` ${decision.barrier}` : ''} @ ${tick.quote.toFixed(2)}`;
-    appendJournal(session, 'stake', 'Trade info');
+    appendJournal(session, 'stake', 'Trade info', {
+      symbol: targetSymbol,
+      contractType: decision.contractType,
+      side: decision.side,
+      barrier: decision.barrier,
+    });
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
     const order = await placeUnifiedOrder({
@@ -686,9 +717,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       connectedAccountId: session.connectedAccountId,
       accountMode: session.accountMode,
       strategyKey: session.strategyType,
-      isAnalyserSynced: true,
+      isAnalyserSynced: hasFreshAnalyserPrediction,
       quantumPredictionId: linkedPredictionId,
-      notes: `run:${session.runId}`,
+      notes: hasFreshAnalyserPrediction ? `run:${session.runId}` : `run:${session.runId} | no_fresh_analyser`,
       source: 'bot',
     });
 
@@ -699,7 +730,13 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     appendJournal(
       session,
       'bought',
-      `Bought: Contract purchased (ID: ${order.deriv_contract_id || order.id})`
+      `Bought: Contract purchased (ID: ${order.deriv_contract_id || order.id})`,
+      {
+        symbol: targetSymbol,
+        contractType: decision.contractType,
+        side: decision.side,
+        barrier: decision.barrier,
+      }
     );
     derivWs.emitUserEvent(session.userId, 'bot_order_opened', {
       order,

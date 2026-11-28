@@ -1067,7 +1067,12 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
   }
 
   const cleanEmail = String(email).trim().toLowerCase();
-  const hash = await hashPasswordArgon2id(String(password));
+  const cleanPassword = String(password || '').trim();
+  if (cleanPassword.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters' });
+    return;
+  }
+  const hash = await hashPasswordArgon2id(cleanPassword);
 
   const targetAdminId = ctx.isSuperAdmin
     ? assignedAdminId !== undefined

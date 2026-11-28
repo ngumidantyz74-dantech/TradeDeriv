@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Plus,
   ArrowLeftRight,
@@ -10,6 +10,9 @@ import {
   Shield,
   Wallet,
   Sliders,
+  ChevronLeft,
+  ChevronRight,
+  Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getCanonicalBalances } from '../lib/balances';
@@ -21,39 +24,72 @@ import {
   MoreDotsBadge,
   CrashBoomGraphic,
   AiAnalysisGraphic,
+  DxnCandlesGraphic,
 } from '../components/DerivBadges';
 import { DepositSheet, TransferScreen } from '../components/CashierFlows';
 
-const PROMO_SLIDES = [
+type PromoSlide = {
+  id: string;
+  title: string;
+  desc: string;
+  symbol?: string;
+  tab?: 'mt5-tv' | 'cfds' | 'exchange' | 'options';
+  action?: 'amy';
+  kind: 'crash' | 'dxn' | 'tradingview' | 'amy';
+};
+
+const PROMO_SLIDES: PromoSlide[] = [
   {
+    id: 'crash-boom',
     title: 'New Crash/Boom trades',
     desc: 'Trade the spikes with Rise/Fall. Now in demo.',
     symbol: 'BOOM1000',
-    tab: 'mt5-tv' as const,
-    kind: 'crash' as const,
+    tab: 'mt5-tv',
+    kind: 'crash',
   },
   {
-    title: 'Multi-market analytics',
-    desc: 'Inspect Gold, BTC, Silver, ETH, and Synthetic Indices on live charts.',
-    symbol: 'frxXAUUSD',
-    tab: 'mt5-tv' as const,
-    kind: 'ai' as const,
+    id: 'dxn-exchange',
+    title: 'Deriv Exchange',
+    desc: 'Buy, sell and trade popular crypto pairs on spot and futures 24/7.',
+    tab: 'exchange',
+    kind: 'dxn',
   },
   {
-    title: 'Accumulators Live',
-    desc: 'Compound up to 5% per tick with instant take profit.',
+    id: 'tradingview',
+    title: 'TradingView',
+    desc: 'Advanced charts and tools for 24/7 Derived Indices.',
     symbol: '1HZ100V',
-    tab: 'mt5-tv' as const,
-    kind: 'crash' as const,
+    tab: 'mt5-tv',
+    kind: 'tradingview',
   },
   {
-    title: 'Zero Spread CFDs',
-    desc: 'Institutional execution across Forex, Gold & US Indices.',
-    symbol: 'frxXAUUSD',
-    tab: 'cfds' as const,
-    kind: 'ai' as const,
+    id: 'ask-amy',
+    title: 'Amy has entered the chat',
+    desc: 'Ask Amy for live market insights, account guidance, and trading tips.',
+    action: 'amy',
+    kind: 'amy',
   },
 ];
+
+const DxnSquareBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
+  <div
+    className={`${
+      size === 'sm' ? 'w-7 h-7 rounded-lg text-[8px]' : 'w-9 h-9 rounded-xl text-[10px]'
+    } bg-[#FF444F] text-white font-display font-black tracking-tighter flex items-center justify-center shrink-0 shadow-xs`}
+    aria-hidden="true"
+  >
+    DXN
+  </div>
+);
+
+const P2PSquareBadge: React.FC = () => (
+  <div
+    className="w-8 h-8 rounded-lg bg-[#FF444F] text-white font-display font-black text-[9px] flex items-center justify-center shrink-0 shadow-xs"
+    aria-hidden="true"
+  >
+    P2P
+  </div>
+);
 
 export const HomeHub: React.FC = () => {
   const {
@@ -61,6 +97,7 @@ export const HomeHub: React.FC = () => {
     accounts,
     setActiveTab,
     setSelectedSymbol,
+    openAskAmy,
     hideBalances,
     currencyDisplay,
     kesRate,
@@ -70,18 +107,31 @@ export const HomeHub: React.FC = () => {
   const appName = publicSettings.branding?.appName || 'DERIV';
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [promoIdx, setPromoIdx] = useState(0);
+  const [promoPaused, setPromoPaused] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const highlightsRef = useRef<HTMLDivElement | null>(null);
+
+  // Auto-advance promo slides automatically
+  useEffect(() => {
+    if (promoDismissed || promoPaused) return;
+    const id = setInterval(() => {
+      setPromoIdx((prev) => (prev + 1) % PROMO_SLIDES.length);
+    }, 4200);
+    return () => clearInterval(id);
+  }, [promoDismissed, promoPaused]);
 
   // Home balance & trading accounts ALWAYS display Real accounts separated from Demo
   const {
+    optionsBal,
     mt5StdBal,
     mt5GoldBal,
+    exchangeUsdt,
     totalPortfolioUsd,
   } = getCanonicalBalances(user, accounts, 'real', null);
 
-  const renderSplitMoney = (usdAmount: number, size: 'hero' | 'card' = 'card') => {
+  const renderSplitMoney = (usdAmount: number, size: 'hero' | 'card' = 'card', customUnit?: string) => {
     if (hideBalances) {
       return (
         <span
@@ -93,10 +143,10 @@ export const HomeHub: React.FC = () => {
         </span>
       );
     }
-    const isKsh = currencyDisplay === 'KSH';
+    const isKsh = currencyDisplay === 'KSH' && !customUnit;
     const val = isKsh ? usdAmount * kesRate : usdAmount;
     const formatted = val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const unit = isKsh ? 'KSH' : 'USD';
+    const unit = customUnit || (isKsh ? 'KSH' : 'USD');
 
     if (size === 'hero') {
       return (
@@ -118,41 +168,83 @@ export const HomeHub: React.FC = () => {
     (a) => (a.platform?.includes('mt5') || a.platform === 'ctrader') && !a.is_virtual
   );
 
-  const accountCards =
-    cfdRealAccounts.length >= 2
+  const cfdCards =
+    cfdRealAccounts.length >= 1
       ? cfdRealAccounts.map((acc, idx) => {
           const t = String(acc.account_type || 'CFDs | Standard');
           const lower = t.toLowerCase();
           const isCTrader = acc.platform === 'ctrader' || lower.includes('ctrader');
           const isSwf = lower.includes('swap');
           const isGold = lower.includes('gold');
-          const variant: 'STD' | 'SWF' | 'GOLD' | 'CT' = isCTrader
-            ? 'CT'
-            : isSwf
-              ? 'SWF'
-              : isGold
-                ? 'GOLD'
-                : 'STD';
+          const mt5Variant: 'STD' | 'SWF' | 'GOLD' = isSwf
+            ? 'SWF'
+            : isGold
+              ? 'GOLD'
+              : 'STD';
           return {
             key: `${acc.id}-${idx}`,
             title: t,
             bal: Number(acc.balance || 0),
-            variant,
+            unit: undefined as string | undefined,
+            badgeType: isCTrader ? ('CT' as const) : ('MT5' as const),
+            variant: mt5Variant,
             tab: 'cfds' as const,
           };
         })
       : [
-          { key: 'std2', title: 'CFDs | Standard 2', bal: 0, variant: 'STD' as const, tab: 'cfds' as const },
-          { key: 'std3', title: 'CFDs | Standard 3', bal: mt5StdBal, variant: 'STD' as const, tab: 'cfds' as const },
-          { key: 'swf', title: 'Swap-Free', bal: mt5GoldBal, variant: 'SWF' as const, tab: 'cfds' as const },
-          { key: 'ct', title: 'cTrader', bal: 0, variant: 'CT' as const, tab: 'cfds' as const },
+          {
+            key: 'std1',
+            title: 'CFDs | Standard',
+            bal: mt5StdBal,
+            unit: undefined as string | undefined,
+            badgeType: 'MT5' as const,
+            variant: 'STD' as const,
+            tab: 'cfds' as const,
+          },
+          {
+            key: 'swf',
+            title: 'Swap-Free',
+            bal: mt5GoldBal,
+            unit: undefined as string | undefined,
+            badgeType: 'MT5' as const,
+            variant: 'SWF' as const,
+            tab: 'cfds' as const,
+          },
         ];
+
+  const accountCards = [
+    {
+      key: 'options-real',
+      title: 'Options',
+      bal: optionsBal,
+      unit: undefined as string | undefined,
+      badgeType: 'OPTIONS' as const,
+      variant: 'STD' as const,
+      tab: 'options' as const,
+    },
+    ...cfdCards.slice(0, 1),
+    {
+      key: 'dxn-exchange-real',
+      title: 'Deriv Exchange',
+      bal: exchangeUsdt,
+      unit: 'USDT',
+      badgeType: 'DXN' as const,
+      variant: 'STD' as const,
+      tab: 'exchange' as const,
+    },
+    ...cfdCards.slice(1),
+  ];
 
   const activePromo = PROMO_SLIDES[promoIdx] || PROMO_SLIDES[0];
 
+  const scrollHighlights = (dir: -1 | 1) => {
+    if (!highlightsRef.current) return;
+    highlightsRef.current.scrollBy({ left: dir * 240, behavior: 'smooth' });
+  };
+
   return (
     <div className="max-w-7xl mx-auto">
-      {/* Upper Dark Hero Block matching Screenshots 105127 & 105252 */}
+      {/* Upper Dark Hero Block */}
       <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
         <p className="text-[13px] text-[#9BA3B0]">Total value</p>
         <div className="mt-0.5">{renderSplitMoney(totalPortfolioUsd, 'hero')}</div>
@@ -183,7 +275,7 @@ export const HomeHub: React.FC = () => {
         </div>
       </section>
 
-      {/* My trading accounts horizontal scroller (Real accounts only) */}
+      {/* My trading accounts horizontal scroller */}
       <section className="px-4 sm:px-8 mt-6">
         <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
           My trading accounts
@@ -197,32 +289,84 @@ export const HomeHub: React.FC = () => {
               className="min-w-[164px] text-left p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0"
             >
               <div className="mb-3">
-                {card.variant === 'CT' ? <CTraderBadge /> : <Mt5Badge variant={card.variant} />}
+                {card.badgeType === 'DXN' ? (
+                  <DxnSquareBadge />
+                ) : card.badgeType === 'OPTIONS' ? (
+                  <OptionsSquareBadge />
+                ) : card.badgeType === 'CT' ? (
+                  <CTraderBadge />
+                ) : (
+                  <Mt5Badge variant={card.variant} />
+                )}
               </div>
               <p className="text-[13px] font-medium text-[#374151] dark:text-[#E2E6ED] truncate">{card.title}</p>
-              <div className="mt-1">{renderSplitMoney(card.bal, 'card')}</div>
+              <div className="mt-1">{renderSplitMoney(card.bal, 'card', card.unit)}</div>
             </button>
           ))}
         </div>
       </section>
 
-      {/* Promo Carousel matching 105127 & 105252 */}
+      {/* Auto-sliding Promo Carousel matching Screenshots */}
       {!promoDismissed && (
-        <section className="px-4 sm:px-8 mt-5">
-          <div className="bg-[#181B22] text-white rounded-2xl p-4 border border-white/[0.06] relative flex items-center justify-between gap-3">
+        <section
+          className="px-4 sm:px-8 mt-5"
+          onMouseEnter={() => setPromoPaused(true)}
+          onMouseLeave={() => setPromoPaused(false)}
+        >
+          <div
+            className={`text-white rounded-2xl p-4 border border-white/[0.06] relative flex items-center justify-between gap-3 transition-colors ${
+              activePromo.kind === 'dxn'
+                ? 'bg-gradient-to-r from-[#2A1015] via-[#1C141A] to-[#171A21]'
+                : activePromo.kind === 'amy'
+                  ? 'bg-gradient-to-r from-[#1A1C2A] via-[#211E30] to-[#181B22]'
+                  : 'bg-[#181B22]'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
-                setSelectedSymbol(activePromo.symbol);
-                setActiveTab(activePromo.tab);
+                if (activePromo.action === 'amy') {
+                  openAskAmy();
+                  return;
+                }
+                if (activePromo.symbol) setSelectedSymbol(activePromo.symbol);
+                if (activePromo.tab) setActiveTab(activePromo.tab);
               }}
               className="flex-1 text-left flex items-center justify-between gap-3 cursor-pointer"
             >
-              <div className="min-w-0 pr-2">
-                <h3 className="font-display text-[15px] font-bold text-white leading-snug">{activePromo.title}</h3>
+              <div className="min-w-0 pr-4">
+                <div className="flex items-center gap-2">
+                  {activePromo.kind === 'dxn' && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight">
+                      DXN
+                    </span>
+                  )}
+                  <h3 className="font-display text-[15px] font-bold text-white leading-snug">{activePromo.title}</h3>
+                </div>
                 <p className="text-[12px] text-[#9BA3B0] mt-0.5 leading-snug">{activePromo.desc}</p>
               </div>
-              {activePromo.kind === 'ai' ? <AiAnalysisGraphic /> : <CrashBoomGraphic />}
+
+              {activePromo.kind === 'dxn' ? (
+                <div className="relative w-24 h-14 shrink-0 flex items-center justify-end gap-1" aria-hidden="true">
+                  <span className="w-7 h-7 rounded-full bg-[#F7931A] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                    ₿
+                  </span>
+                  <span className="w-7 h-7 rounded-full bg-[#627EEA] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                    ♦
+                  </span>
+                  <span className="w-7 h-7 rounded-full bg-[#26A17B] text-white text-xs font-black flex items-center justify-center border border-white/20 shadow">
+                    ₮
+                  </span>
+                </div>
+              ) : activePromo.kind === 'tradingview' ? (
+                <AiAnalysisGraphic />
+              ) : activePromo.kind === 'amy' ? (
+                <div className="w-16 h-14 rounded-xl bg-gradient-to-br from-[#6366F1]/30 to-[#FF444F]/25 border border-white/15 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-6 h-6 text-[#A49BFF]" />
+                </div>
+              ) : (
+                <CrashBoomGraphic />
+              )}
             </button>
 
             <button
@@ -239,7 +383,7 @@ export const HomeHub: React.FC = () => {
           <div className="flex items-center justify-center gap-1.5 mt-2.5">
             {PROMO_SLIDES.map((s, idx) => (
               <button
-                key={s.title}
+                key={s.id}
                 type="button"
                 aria-label={`Promo slide ${idx + 1}`}
                 onClick={() => setPromoIdx(idx)}
@@ -260,9 +404,10 @@ export const HomeHub: React.FC = () => {
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-y-5 gap-x-4">
           {[
             {
-              label: 'CFDs | Standard',
-              badge: <Mt5Badge variant="STD" size="sm" />,
-              action: () => setActiveTab('cfds'),
+              label: 'Exchange',
+              isNew: true,
+              badge: <DxnSquareBadge size="sm" />,
+              action: () => setActiveTab('exchange'),
             },
             {
               label: 'Options',
@@ -280,12 +425,9 @@ export const HomeHub: React.FC = () => {
               action: () => setActiveTab('cfds'),
             },
             {
-              label: 'Gold',
-              badge: <Mt5Badge variant="GOLD" size="sm" />,
-              action: () => {
-                setSelectedSymbol('frxXAUUSD');
-                setActiveTab('mt5-tv');
-              },
+              label: 'P2P',
+              badge: <P2PSquareBadge />,
+              action: () => setDepositOpen(true),
             },
             {
               label: 'More',
@@ -297,10 +439,15 @@ export const HomeHub: React.FC = () => {
               key={tile.label}
               type="button"
               onClick={tile.action}
-              className="flex flex-col items-center gap-2 group cursor-pointer"
+              className="flex flex-col items-center gap-2 group cursor-pointer relative"
             >
-              <div className="w-[58px] h-[58px] rounded-full bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] flex items-center justify-center group-hover:border-[#FF444F]/60 transition-colors">
+              <div className="relative w-[58px] h-[58px] rounded-full bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] flex items-center justify-center group-hover:border-[#FF444F]/60 transition-colors">
                 {tile.badge}
+                {tile.isNew && (
+                  <span className="absolute -top-1.5 -right-2 px-1.5 py-0.5 rounded-full bg-[#17B978] text-white text-[9px] font-bold leading-none shadow-xs">
+                    New
+                  </span>
+                )}
               </div>
               <span className="text-[12px] font-medium text-[#374151] dark:text-[#C7CDD6] text-center whitespace-nowrap">
                 {tile.label}
@@ -312,16 +459,71 @@ export const HomeHub: React.FC = () => {
 
       {/* Highlights horizontal graphic cards */}
       <section className="px-4 sm:px-8 mt-7 pb-6">
-        <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">Highlights</h2>
-        <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1 lg:grid lg:grid-cols-3">
-          {/* Card 1: Metals */}
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white">Highlights</h2>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => scrollHighlights(-1)}
+              aria-label="Scroll highlights left"
+              className="w-7 h-7 rounded-lg bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/10 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollHighlights(1)}
+              aria-label="Scroll highlights right"
+              className="w-7 h-7 rounded-lg bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/10 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+        <div
+          ref={highlightsRef}
+          className="flex gap-3 overflow-x-auto no-scrollbar pb-1 lg:grid lg:grid-cols-4"
+        >
+          {/* Card 1: DXN Futures */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('exchange')}
+            className="min-w-[205px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
+          >
+            <div className="h-28 w-full bg-gradient-to-br from-[#2A0E14] via-[#150D11] to-[#090B0E] relative overflow-hidden flex items-center justify-center">
+              <span className="absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight">
+                DXN
+              </span>
+              <DxnCandlesGraphic />
+            </div>
+            <div className="p-3.5 flex-1 flex flex-col justify-between">
+              <div>
+                <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">DXN Futures</h3>
+                <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
+                  Go long or short on top pairs, with up to 50x leverage.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1 mt-2.5">
+                {['DXN', 'BTC', 'ETH', 'SOL'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </button>
+
+          {/* Card 2: Metals */}
           <button
             type="button"
             onClick={() => {
               setSelectedSymbol('frxXAUUSD');
               setActiveTab('mt5-tv');
             }}
-            className="min-w-[168px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
+            className="min-w-[205px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
           >
             <div className="h-28 w-full bg-[#090B0E] relative overflow-hidden flex items-center justify-center">
               <svg viewBox="0 0 180 100" className="w-full h-full" aria-hidden="true">
@@ -334,22 +536,34 @@ export const HomeHub: React.FC = () => {
                 <rect x="140" y="33" width="22" height="10" rx="2" transform="rotate(-12 140 33)" fill="#FACC15" />
               </svg>
             </div>
-            <div className="p-3.5">
-              <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">Metals</h3>
-              <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
-                Key metals. Tight spreads. Up to 1:1000 leverage.
-              </p>
+            <div className="p-3.5 flex-1 flex flex-col justify-between">
+              <div>
+                <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">Metals</h3>
+                <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
+                  Key metals. Tight spreads. Up to 1:1000 leverage.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1 mt-2.5">
+                {['MT5', 'Gold', 'Silver', 'Copper'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
             </div>
           </button>
 
-          {/* Card 2: US Indices */}
+          {/* Card 3: US Indices */}
           <button
             type="button"
             onClick={() => {
               setSelectedSymbol('1HZ100V');
               setActiveTab('mt5-tv');
             }}
-            className="min-w-[168px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
+            className="min-w-[205px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
           >
             <div className="h-28 w-full bg-[#0E1320] relative overflow-hidden p-2.5 flex items-center justify-center">
               <div className="absolute inset-0 bg-gradient-to-br from-[#1D2D50] via-[#7F1D1D]/55 to-[#090B0E]" />
@@ -368,19 +582,31 @@ export const HomeHub: React.FC = () => {
                 </div>
               </div>
             </div>
-            <div className="p-3.5">
-              <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">US Indices</h3>
-              <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
-                1:400 leverage and record-low spreads on America&apos;s top indices.
-              </p>
+            <div className="p-3.5 flex-1 flex flex-col justify-between">
+              <div>
+                <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">US Indices</h3>
+                <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
+                  1:400 leverage and record-low spreads on America&apos;s top indices.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1 mt-2.5">
+                {['US Tech', 'US 500'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
             </div>
           </button>
 
-          {/* Card 3: Zero Spread */}
+          {/* Card 4: Zero Spread */}
           <button
             type="button"
             onClick={() => setActiveTab('cfds')}
-            className="min-w-[168px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
+            className="min-w-[205px] text-left rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] overflow-hidden hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0 flex flex-col"
           >
             <div className="h-28 w-full bg-[#090B0E] relative overflow-hidden flex items-center justify-center">
               <svg viewBox="0 0 180 100" className="w-full h-full" aria-hidden="true">
@@ -393,11 +619,23 @@ export const HomeHub: React.FC = () => {
                 </text>
               </svg>
             </div>
-            <div className="p-3.5">
-              <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">Zero Spread</h3>
-              <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
-                Keep more profits with tight zero-pip spreads.
-              </p>
+            <div className="p-3.5 flex-1 flex flex-col justify-between">
+              <div>
+                <h3 className="font-display text-[15px] font-bold text-[#111319] dark:text-white">Zero Spread</h3>
+                <p className="text-[12px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug line-clamp-2">
+                  Keep more profits with tight zero-pip spreads.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1 mt-2.5">
+                {['MT5', 'Zero Pip'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
             </div>
           </button>
         </div>
@@ -419,6 +657,7 @@ export const HomeHub: React.FC = () => {
             </div>
             <div className="grid grid-cols-2 gap-3">
               {[
+                { id: 'exchange', label: 'Deriv Exchange', icon: ArrowLeftRight },
                 { id: 'mt5-tv', label: 'Deriv Trader', icon: CandlestickChart },
                 { id: 'bot-builder', label: 'Deriv Bot', icon: Bot },
                 { id: 'smart-trader', label: 'SmartTrader', icon: Sliders },
