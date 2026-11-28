@@ -40,6 +40,10 @@ import {
   Ban,
   UserCheck,
   Clock,
+  Paperclip,
+  Mail,
+  Send,
+  Upload,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 
@@ -260,6 +264,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
   const [annTitle, setAnnTitle] = useState('');
   const [annMsg, setAnnMsg] = useState('');
+  const [annSeverity, setAnnSeverity] = useState<'info' | 'important' | 'warning'>('info');
+  const [annSendEmail, setAnnSendEmail] = useState(true);
+  const [annPreviewOpen, setAnnPreviewOpen] = useState(false);
+  const [annPublishing, setAnnPublishing] = useState(false);
+  const [annDragOver, setAnnDragOver] = useState(false);
+  const [annAttachments, setAnnAttachments] = useState<
+    Array<{ id: string; name: string; mimeType: string; sizeBytes: number; ext: string; contentBase64: string }>
+  >([]);
+  const [annLastResult, setAnnLastResult] = useState<{
+    totalRecipients: number;
+    sentCount: number;
+    queuedCount: number;
+    failedCount: number;
+  } | null>(null);
 
   // Inline balance & display name edit maps
   const [userBalances, setUserBalances] = useState<Record<number, string>>({});
@@ -4681,65 +4699,453 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           )}
 
           {/* 9. Announcements */}
-          {activeTab === 'announcements' && hasPerm('settings.manage') && (
-            <div className="space-y-4">
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  await adminFetch('/api/admin/announcements', {
-                    method: 'POST',
-                    body: JSON.stringify({ title: annTitle, message: annMsg }),
-                  });
-                  setAnnTitle('');
-                  setAnnMsg('');
-                  loadAllAdminData();
-                  flash('Announcement broadcasted');
-                }}
-                className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 flex flex-wrap gap-3"
-              >
-                <input
-                  type="text"
-                  required
-                  placeholder="Announcement Title"
-                  value={annTitle}
-                  onChange={(e) => setAnnTitle(e.target.value)}
-                  className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Broadcast Message"
-                  value={annMsg}
-                  onChange={(e) => setAnnMsg(e.target.value)}
-                  className="flex-[2] min-w-[240px] px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
-                />
-                <button type="submit" className="px-5 py-2 rounded-full bg-[#FF444F] text-xs font-bold cursor-pointer">
-                  Publish
-                </button>
-              </form>
+          {activeTab === 'announcements' && hasPerm('settings.manage') && (() => {
+            const MAX_ANN_BYTES = 10 * 1024 * 1024;
+            const totalAnnBytes = annAttachments.reduce((acc, a) => acc + a.sizeBytes, 0);
+            const formatSize = (bytes: number) =>
+              bytes < 1024
+                ? `${bytes} B`
+                : bytes < 1024 * 1024
+                  ? `${(bytes / 1024).toFixed(1)} KB`
+                  : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 
-              <div className="space-y-2">
-                {(overview?.announcements || []).map((a: any) => (
-                  <div key={a.id} className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex items-center justify-between">
-                    <div>
-                      <p className="text-sm font-bold">{a.title}</p>
-                      <p className="text-xs text-slate-400">{a.message}</p>
+            const handlePickAnnouncementFiles = async (fileList: FileList | null) => {
+              if (!fileList || fileList.length === 0) return;
+              const files = Array.from(fileList);
+              let runningBytes = totalAnnBytes;
+              const nextItems: typeof annAttachments = [];
+
+              for (const file of files) {
+                if (runningBytes + file.size > MAX_ANN_BYTES) {
+                  flash(
+                    `Cannot attach "${file.name}": combined attachments cannot exceed 10 MB.`,
+                    'err'
+                  );
+                  continue;
+                }
+                try {
+                  const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('Failed to read file'));
+                    reader.readAsDataURL(file);
+                  });
+                  const commaIdx = dataUrl.indexOf(',');
+                  const contentBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+                  if (!contentBase64) continue;
+                  const parts = file.name.split('.');
+                  const ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase().slice(0, 8) : 'FILE';
+                  runningBytes += file.size;
+                  nextItems.push({
+                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    name: file.name,
+                    mimeType: file.type || 'application/octet-stream',
+                    sizeBytes: file.size,
+                    ext,
+                    contentBase64,
+                  });
+                } catch {
+                  flash(`Could not read "${file.name}"`, 'err');
+                }
+              }
+
+              if (nextItems.length > 0) {
+                setAnnAttachments((prev) => [...prev, ...nextItems].slice(0, 15));
+              }
+            };
+
+            const previewBadge =
+              annSeverity === 'warning'
+                ? { label: 'URGENT NOTICE', cls: 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]' }
+                : annSeverity === 'important'
+                  ? { label: 'PLATFORM UPDATE', cls: 'bg-[#FFF7ED] border-[#FED7AA] text-[#C2410C]' }
+                  : { label: 'OFFICIAL ANNOUNCEMENT', cls: 'bg-[#F1F5F9] border-[#CBD5E1] text-[#334155]' };
+
+            return (
+              <div className="space-y-4">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (totalAnnBytes > MAX_ANN_BYTES) {
+                      flash('Total attachment size exceeds 10 MB limit.', 'err');
+                      return;
+                    }
+                    setAnnPublishing(true);
+                    setAnnLastResult(null);
+                    try {
+                      const res = await adminFetch<{ emailDispatch?: any }>('/api/admin/announcements', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          title: annTitle,
+                          message: annMsg,
+                          severity: annSeverity,
+                          sendEmail: annSendEmail,
+                          attachments: annAttachments.map(({ name, mimeType, sizeBytes, contentBase64 }) => ({
+                            name,
+                            mimeType,
+                            sizeBytes,
+                            contentBase64,
+                          })),
+                        }),
+                      });
+                      setAnnTitle('');
+                      setAnnMsg('');
+                      setAnnAttachments([]);
+                      if (res?.emailDispatch?.enabled) {
+                        setAnnLastResult({
+                          totalRecipients: Number(res.emailDispatch.totalRecipients || 0),
+                          sentCount: Number(res.emailDispatch.sentCount || 0),
+                          queuedCount: Number(res.emailDispatch.queuedCount || 0),
+                          failedCount: Number(res.emailDispatch.failedCount || 0),
+                        });
+                        flash(
+                          `Announcement published & emailed to ${res.emailDispatch.sentCount}/${res.emailDispatch.totalRecipients} registered users`
+                        );
+                      } else {
+                        flash('Announcement published');
+                      }
+                      loadAllAdminData();
+                    } catch (err) {
+                      flash(err instanceof Error ? err.message : 'Failed to publish announcement', 'err');
+                    } finally {
+                      setAnnPublishing(false);
+                    }
+                  }}
+                  className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 sm:p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 h-8 rounded-xl bg-[#FF444F]/15 text-[#FF444F] flex items-center justify-center">
+                        <Mail className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <h3 className="text-sm font-bold text-white">Broadcast Announcement &amp; Deriv Email</h3>
+                        <p className="text-[11px] text-slate-400">
+                          Publishes in-app and sends a branded Deriv notice to all registered emails with up to 10 MB attachments (all formats).
+                        </p>
+                      </div>
                     </div>
+
                     <button
                       type="button"
-                      onClick={async () => {
-                        await adminFetch(`/api/admin/announcements/${a.id}`, { method: 'DELETE' });
-                        loadAllAdminData();
-                      }}
-                      className="p-2 text-[#FF444F] cursor-pointer"
+                      onClick={() => setAnnPreviewOpen((v) => !v)}
+                      className="px-3 py-1.5 rounded-full bg-[#111319] border border-[#2A2F3D] hover:border-[#FF444F]/60 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Eye className="w-3.5 h-3.5 text-[#FF444F]" />
+                      <span>{annPreviewOpen ? 'Hide Email Preview' : 'Preview Deriv Email'}</span>
                     </button>
                   </div>
-                ))}
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Announcement Title"
+                      value={annTitle}
+                      onChange={(e) => setAnnTitle(e.target.value)}
+                      className="md:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white"
+                    />
+                    <select
+                      aria-label="Announcement category"
+                      value={annSeverity}
+                      onChange={(e) => setAnnSeverity(e.target.value as 'info' | 'important' | 'warning')}
+                      className="px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white cursor-pointer"
+                    >
+                      <option value="info">Official Announcement</option>
+                      <option value="important">Platform Update</option>
+                      <option value="warning">Urgent / Security Notice</option>
+                    </select>
+                  </div>
+
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder="Broadcast Message (supports paragraphs & line breaks in the Deriv email)..."
+                    value={annMsg}
+                    onChange={(e) => setAnnMsg(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white resize-y"
+                  />
+
+                  {/* All-Formats <= 10MB Attachment Picker */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setAnnDragOver(true);
+                    }}
+                    onDragLeave={() => setAnnDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setAnnDragOver(false);
+                      handlePickAnnouncementFiles(e.dataTransfer.files);
+                    }}
+                    className={`rounded-xl border border-dashed p-3.5 transition-colors ${
+                      annDragOver
+                        ? 'border-[#FF444F] bg-[#FF444F]/10'
+                        : 'border-[#2A2F3D] bg-[#111319]/80'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer hover:text-white">
+                        <span className="px-3 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] inline-flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5 text-[#FF444F]" />
+                          <span>Attach Files</span>
+                        </span>
+                        <input
+                          type="file"
+                          multiple
+                          accept="*/*"
+                          onChange={(e) => {
+                            handlePickAnnouncementFiles(e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                        <span className="text-[11px] font-normal text-slate-400">
+                          All formats accepted (PDF, images, XML, docs, archives) · Max 10 MB total
+                        </span>
+                      </label>
+
+                      <span
+                        className={`text-[11px] font-mono font-semibold ${
+                          totalAnnBytes > MAX_ANN_BYTES ? 'text-[#FF444F]' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatSize(totalAnnBytes)} / 10.00 MB
+                      </span>
+                    </div>
+
+                    {annAttachments.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {annAttachments.map((att) => (
+                          <div
+                            key={att.id}
+                            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] text-xs"
+                          >
+                            <span className="px-1.5 py-0.5 rounded bg-[#FF444F]/20 text-[#FF444F] text-[10px] font-bold">
+                              {att.ext}
+                            </span>
+                            <span className="text-slate-200 font-medium max-w-[180px] truncate">{att.name}</span>
+                            <span className="text-[10px] text-slate-400">{formatSize(att.sizeBytes)}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${att.name}`}
+                              onClick={() =>
+                                setAnnAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                              }
+                              className="text-slate-400 hover:text-[#FF444F] cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={annSendEmail}
+                        onChange={(e) => setAnnSendEmail(e.target.checked)}
+                        className="rounded border-[#2A2F3D] accent-[#FF444F]"
+                      />
+                      <span>Send Deriv email broadcast to all registered accounts</span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={annPublishing || totalAnnBytes > MAX_ANN_BYTES}
+                      className="px-5 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#e33b46] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>
+                        {annPublishing
+                          ? 'Publishing & Sending...'
+                          : annSendEmail
+                            ? 'Publish & Email All Users'
+                            : 'Publish Only'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {annLastResult && (
+                    <div className="rounded-xl bg-[#111319] border border-[#2A2F3D] px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-200 font-semibold">
+                        Registered Recipients: {annLastResult.totalRecipients} · Delivered: {annLastResult.sentCount}
+                        {annLastResult.queuedCount > 0 ? ` · Queued (SMTP/Brevo key pending): ${annLastResult.queuedCount}` : ''}
+                        {annLastResult.failedCount > 0 ? ` · Failed: ${annLastResult.failedCount}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAnnLastResult(null)}
+                        className="text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+                </form>
+
+                {/* Live Realistic Deriv Email View Preview */}
+                {annPreviewOpen && (
+                  <div className="rounded-2xl bg-[#EAECEF] p-4 sm:p-6 border border-[#2A2F3D]">
+                    <div className="max-w-[600px] mx-auto bg-white rounded-xl overflow-hidden border border-[#E5E7EB] shadow-lg text-[#181C25]">
+                      {/* Top Official Deriv Black Header */}
+                      <div className="bg-[#0E0E0E] px-6 py-5 flex items-center justify-between">
+                        <div className="flex items-baseline">
+                          <span className="text-[28px] font-black italic text-[#FF444F] tracking-tighter leading-none">
+                            deriv
+                          </span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#FF444F] ml-1 mb-3 inline-block" />
+                        </div>
+                        <span className="px-2.5 py-1 rounded bg-[#1F232D] border border-[#333845] text-[10px] font-bold tracking-widest text-slate-200 uppercase">
+                          Client Notice
+                        </span>
+                      </div>
+                      <div className="h-1 bg-[#FF444F]" />
+
+                      <div className="p-6 sm:p-7 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-2.5 py-1 rounded-full border text-[10px] font-bold tracking-wider uppercase ${previewBadge.cls}`}
+                          >
+                            {previewBadge.label}
+                          </span>
+                          <span className="text-[11px] text-[#64748B]">Ref: ann-preview</span>
+                        </div>
+
+                        <div>
+                          <h4 className="text-xl sm:text-2xl font-extrabold text-[#0E0E0E] leading-snug">
+                            {annTitle.trim() || 'Official Deriv Platform Announcement'}
+                          </h4>
+                          <p className="text-[11px] text-[#64748B] mt-1">
+                            Issued {new Date().toUTCString().replace('GMT', 'UTC')}
+                          </p>
+                        </div>
+
+                        <p className="text-sm font-semibold text-[#111827]">Dear Valued Trader,</p>
+
+                        <p className="text-sm leading-relaxed text-[#333333] whitespace-pre-line">
+                          {annMsg.trim() ||
+                            'Your announcement message will appear here with crisp Deriv formatting for every registered client email.'}
+                        </p>
+
+                        {annAttachments.length > 0 && (
+                          <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] overflow-hidden">
+                            <div className="px-4 py-2.5 border-b border-[#E2E8F0] text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                              Included Attachments ({annAttachments.length})
+                            </div>
+                            <div className="divide-y divide-[#F1F5F9]">
+                              {annAttachments.map((att) => (
+                                <div key={att.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-[#0E0E0E] text-white text-[10px] font-bold">
+                                      {att.ext}
+                                    </span>
+                                    <span className="text-xs font-semibold text-[#0F172A] truncate">
+                                      {att.name}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-[#64748B] shrink-0">
+                                    {formatSize(att.sizeBytes)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="pt-2">
+                          <span className="inline-block px-6 py-3 rounded-md bg-[#FF444F] text-white text-sm font-bold">
+                            Open Deriv Platform
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 rounded-lg bg-[#FAFAFA] border border-[#EAECEF] divide-x divide-[#EAECEF] text-center">
+                          <div className="p-2.5">
+                            <p className="text-xs font-bold text-[#0E0E0E]">Deriv Trader</p>
+                            <p className="text-[10px] text-[#64748B]">Options &amp; Multipliers</p>
+                          </div>
+                          <div className="p-2.5">
+                            <p className="text-xs font-bold text-[#0E0E0E]">Deriv Bot</p>
+                            <p className="text-[10px] text-[#64748B]">Automated Strategies</p>
+                          </div>
+                          <div className="p-2.5">
+                            <p className="text-xs font-bold text-[#0E0E0E]">Deriv MT5</p>
+                            <p className="text-[10px] text-[#64748B]">CFDs &amp; Synthetics</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="bg-[#F6F7F8] border-t border-[#E5E7EB] px-6 py-4 space-y-2">
+                        <p className="text-[10px] leading-relaxed text-[#64748B]">
+                          <strong className="text-[#334155]">Risk Warning:</strong> Deriv offers complex derivatives,
+                          such as options and contracts for difference (&ldquo;CFDs&rdquo;). These products may not be
+                          suitable for all clients, and trading them puts you at risk.
+                        </p>
+                        <p className="text-[10px] text-[#94A3B8]">
+                          &copy; {new Date().getUTCFullYear()} Deriv. All rights reserved.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {(overview?.announcements || []).map((a: any) => (
+                    <div
+                      key={a.id}
+                      className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-white">{a.title}</p>
+                          {a.severity && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#111319] border border-[#2A2F3D] text-[10px] font-semibold uppercase text-slate-300">
+                              {a.severity}
+                            </span>
+                          )}
+                          {a.emailDispatch?.enabled && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 inline-flex items-center gap-1">
+                              <Mail className="w-3 h-3" />
+                              {a.emailDispatch.sentCount}/{a.emailDispatch.totalRecipients} emailed
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-400 whitespace-pre-line">{a.message}</p>
+                        {Array.isArray(a.attachments) && a.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {a.attachments.map((att: any, idx: number) => (
+                              <span
+                                key={`${a.id}-att-${idx}`}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#111319] border border-[#2A2F3D] text-[10px] text-slate-300"
+                              >
+                                <Paperclip className="w-3 h-3 text-[#FF444F]" />
+                                <span className="font-semibold">{att.name}</span>
+                                <span className="text-slate-500">({formatSize(Number(att.sizeBytes || 0))})</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminFetch(`/api/admin/announcements/${a.id}`, { method: 'DELETE' });
+                          loadAllAdminData();
+                        }}
+                        className="p-2 text-[#FF444F] hover:bg-[#FF444F]/10 rounded-lg cursor-pointer shrink-0"
+                        aria-label="Delete announcement"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 10. Audit & Email Logs */}
           {activeTab === 'logs' && hasPerm('audit_logs.view') && (

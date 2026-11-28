@@ -32,6 +32,10 @@ import { invalidateInstrumentsCache } from './market.ts';
 import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
 import {
+  validateAndParseAnnouncementAttachments,
+  broadcastAnnouncementEmailsToRegisteredUsers,
+} from '../announcement-email.ts';
+import {
   ALL_PERMISSION_KEYS,
   assertAdminCanAccessClient,
   buildScopedClientCondition,
@@ -3555,19 +3559,84 @@ router.get('/admin/cashier-logs', requireDb, requireAdmin, requirePermission('tr
   res.json({ transactions: rows });
 });
 
-// Announcements CRUD
+// Announcements CRUD + All-Registered Email Broadcast (<= 10 MB attachments, all formats, realistic Deriv email view)
 router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
-  const { title, message, severity = 'info' } = req.body || {};
-  if (!title || !message) {
+  const { title, message, severity = 'info', sendEmail = true, attachments = [] } = req.body || {};
+  const cleanTitle = String(title || '').trim();
+  const cleanMessage = String(message || '').trim();
+  if (!cleanTitle || !cleanMessage) {
     res.status(400).json({ error: 'Title and message are required' });
     return;
   }
+
+  let parsedAttachments;
+  try {
+    parsedAttachments = validateAndParseAnnouncementAttachments(attachments);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid attachment payload' });
+    return;
+  }
+
+  const allowedSeverities = new Set(['info', 'important', 'warning']);
+  const cleanSeverity = allowedSeverities.has(String(severity).toLowerCase())
+    ? String(severity).toLowerCase()
+    : 'info';
+
+  const id = `ann-${randomId(4)}`;
+  const createdAt = new Date().toISOString();
+
+  let emailDispatch: {
+    enabled: boolean;
+    totalRecipients: number;
+    sentCount: number;
+    queuedCount: number;
+    failedCount: number;
+    dispatchedAt: string | null;
+  } = {
+    enabled: Boolean(sendEmail),
+    totalRecipients: 0,
+    sentCount: 0,
+    queuedCount: 0,
+    failedCount: 0,
+    dispatchedAt: null,
+  };
+
+  if (sendEmail !== false) {
+    const stats = await broadcastAnnouncementEmailsToRegisteredUsers({
+      req,
+      announcementId: id,
+      title: cleanTitle,
+      message: cleanMessage,
+      severity: cleanSeverity,
+      issuedAtIso: createdAt,
+      attachments: parsedAttachments.attachments,
+    });
+    emailDispatch = {
+      enabled: true,
+      ...stats,
+      dispatchedAt: new Date().toISOString(),
+    };
+  }
+
   const current = await getSetting<{ items: any[] }>('announcements', { items: [] });
-  const item = { id: `ann-${randomId(4)}`, title, message, severity, createdAt: new Date().toISOString() };
+  const item = {
+    id,
+    title: cleanTitle,
+    message: cleanMessage,
+    severity: cleanSeverity,
+    createdAt,
+    attachments: parsedAttachments.meta,
+    totalAttachmentBytes: parsedAttachments.totalBytes,
+    emailDispatch,
+  };
   const updated = { items: [item, ...(current.items || [])].slice(0, 20) };
   await setSetting('announcements', updated);
-  await logAdminAction(req.user!.id, 'create_announcement', 'application_settings', item.id);
-  res.status(201).json({ announcement: item, announcements: updated.items });
+  await logAdminAction(req.user!.id, 'create_announcement', 'application_settings', item.id, {
+    emailDispatch,
+    attachmentCount: parsedAttachments.meta.length,
+    totalAttachmentBytes: parsedAttachments.totalBytes,
+  });
+  res.status(201).json({ announcement: item, announcements: updated.items, emailDispatch });
 });
 
 router.delete('/admin/announcements/:id', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
