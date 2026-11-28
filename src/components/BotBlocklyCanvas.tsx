@@ -729,7 +729,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                       className="pointer-events-none absolute left-[24px] -bottom-[7px] w-[34px] h-[9px] bg-[#07516b] rounded-b-[12px] z-10"
                     />
                   </div>
-                  <div className="border-l-[10px] border-[#07516b] space-y-[3px] pb-1 pt-[2px]">
+                  <div className={`border-l-[10px] border-[#07516b] ${state.assignments.length === 0 ? 'min-h-[22px]' : 'space-y-[3px] pb-1 pt-[2px]'}`}>
                     {state.assignments.map((row) => (
                       <div
                         key={row.id}
@@ -802,11 +802,14 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                       )}
                       <span>Stake: USD</span>
                       {renderValuePill(
-                        state.assignments.find((a) => a.variable === 'initialStake')?.value || '1',
+                        state.assignments.find((a) => a.variable === 'initialStake')?.value || state.stake || '1',
                         (nextStake) =>
                           onChange((prev) => ({
                             ...prev,
-                            assignments: setAssignmentVal(prev.assignments, 'initialStake', nextStake),
+                            stake: nextStake,
+                            assignments: prev.assignments.some((a) => a.variable === 'initialStake')
+                              ? setAssignmentVal(prev.assignments, 'initialStake', nextStake)
+                              : prev.assignments,
                           }))
                       )}
                       {activeSubtypeDef.usesPrediction && (
@@ -858,11 +861,11 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
               )}
             </div>
 
-            {/* BLOCK 2: 2. Purchase conditions (with exact #D99B26 gold top highlight) */}
+            {/* BLOCK 2: 2. Purchase conditions */}
             <div className="relative" style={getGroupTransform('group-before-purchase')}>
               <div
                 onPointerDown={(e) => startGroupDrag(e, 'group-before-purchase')}
-                className={`relative bg-[#07516b] border-t-[3px] border-t-[#D99B26] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
+                className={`relative bg-[#07516b] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
                   previewOnly ? '' : 'cursor-grab active:cursor-grabbing'
                 } select-none ${
                   !previewOnly && selectedBlockId === 'group-before-purchase' ? 'ring-[3px] ring-[#f3c54e]' : ''
@@ -900,6 +903,8 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
               {!collapsedGroups['group-before-purchase'] && (
                 <>
                   <div className="border-l-[10px] border-[#07516b] space-y-[3px] pt-[2px]">
+                {state.hasNotifyBlocks && (
+                  <>
                 {/* set [msgInfo ▾] to create text with (+) */}
                 <div
                   onClick={(e) => {
@@ -1026,8 +1031,10 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                     (v) => onChange((prev) => ({ ...prev, notifyVar: v }))
                   )}
                 </div>
+                  </>
+                )}
 
-                {state.beforeHasIf === false ? (
+                {state.beforeHasIf !== true ? (
                   <div
                     onClick={(e) => {
                       if (previewOnly) return;
@@ -1147,11 +1154,11 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
             </div>
 
             {/* BLOCK 3: 3. Sell conditions (during_purchase) */}
-            {(state.hasSellConditions || activeSubtypeDef.isAccu) && (
+            {(state.hasSellConditions !== false || activeSubtypeDef.isAccu) && (
               <div className="relative" style={getGroupTransform('group-during-purchase')}>
                 <div
                   onPointerDown={(e) => startGroupDrag(e, 'group-during-purchase')}
-                  className={`relative bg-[#07516b] border-t-[3px] border-t-[#D99B26] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
+                  className={`relative bg-[#07516b] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
                     previewOnly ? '' : 'cursor-grab active:cursor-grabbing'
                   } select-none ${
                     !previewOnly && selectedBlockId === 'group-during-purchase' ? 'ring-[3px] ring-[#f3c54e]' : ''
@@ -1188,46 +1195,77 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                 {!collapsedGroups['group-during-purchase'] && (
                   <>
                     <div className="border-l-[10px] border-[#07516b] space-y-[3px] pt-[2px]">
-                      <div
-                        onClick={(e) => {
-                          if (previewOnly) return;
-                          e.stopPropagation();
-                          setSelectedBlockId('sellCond');
-                        }}
-                        className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] text-[12px] text-[#374151] dark:text-slate-200 w-fit space-y-2 cursor-pointer ${selOutline('sellCond')}`}
-                      >
-                        <div className="flex items-center gap-1.5 whitespace-nowrap">
-                          <span>if</span>
-                          <span className="px-2.5 py-[3px] rounded-full bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15">
-                            Sell is available
-                          </span>
-                          <span>&amp;</span>
-                          {renderPillBtn(
-                            'sellMode',
-                            state.sellByCountdown ? 'Count Down' : 'Take Profit',
-                            state.sellByCountdown ? 'countdown' : 'tp',
-                            [
-                              { value: 'tp', label: 'Take Profit' },
-                              { value: 'countdown', label: 'Count Down' },
-                            ],
-                            (v) => onChange((prev) => ({ ...prev, sellByCountdown: v === 'countdown' }))
-                          )}
-                          {state.sellByCountdown && (
-                            <>
-                              <span>Tick Count &gt;</span>
-                              {renderValuePill(state.sellTickCount || '0', (nextTicks) =>
-                                onChange((prev) => ({ ...prev, sellTickCount: nextTicks }))
-                              )}
-                            </>
-                          )}
-                          <span>then</span>
+                      {!(state.sellHasMarketAction || activeSubtypeDef.isAccu) ? (
+                        <div
+                          onClick={(e) => {
+                            if (previewOnly) return;
+                            e.stopPropagation();
+                            setSelectedBlockId('sellCond');
+                          }}
+                          className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] text-[12px] text-[#374151] dark:text-slate-200 w-[238px] space-y-2 cursor-pointer ${selOutline('sellCond')}`}
+                        >
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <span>if</span>
+                            <span className="px-2.5 py-[3px] rounded-full bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15">
+                              Sell is available
+                            </span>
+                            <span>then</span>
+                          </div>
+                          <div className="h-[18px] pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15" />
+                          <button
+                            type="button"
+                            title="Add Sell at market condition"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onChange((prev) => ({ ...prev, sellHasMarketAction: true }));
+                            }}
+                            className="w-4 h-4 rounded-full bg-[#111319] text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-2.5 h-2.5" />
+                          </button>
                         </div>
-                        <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
-                          <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium">
-                            Sell at market
+                      ) : (
+                        <div
+                          onClick={(e) => {
+                            if (previewOnly) return;
+                            e.stopPropagation();
+                            setSelectedBlockId('sellCond');
+                          }}
+                          className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] text-[12px] text-[#374151] dark:text-slate-200 w-fit space-y-2 cursor-pointer ${selOutline('sellCond')}`}
+                        >
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <span>if</span>
+                            <span className="px-2.5 py-[3px] rounded-full bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15">
+                              Sell is available
+                            </span>
+                            <span>&amp;</span>
+                            {renderPillBtn(
+                              'sellMode',
+                              state.sellByCountdown ? 'Count Down' : 'Take Profit',
+                              state.sellByCountdown ? 'countdown' : 'tp',
+                              [
+                                { value: 'tp', label: 'Take Profit' },
+                                { value: 'countdown', label: 'Count Down' },
+                              ],
+                              (v) => onChange((prev) => ({ ...prev, sellByCountdown: v === 'countdown' }))
+                            )}
+                            {state.sellByCountdown && (
+                              <>
+                                <span>Tick Count &gt;</span>
+                                {renderValuePill(state.sellTickCount || '0', (nextTicks) =>
+                                  onChange((prev) => ({ ...prev, sellTickCount: nextTicks }))
+                                )}
+                              </>
+                            )}
+                            <span>then</span>
+                          </div>
+                          <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
+                            <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium">
+                              Sell at market
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
                       {renderCustomBlocksForSection('sell')}
                     </div>
                     <div className="bg-[#07516b] h-5 w-[258px] rounded-b-[6px]" />
@@ -1239,7 +1277,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
 
           {/* RIGHT STACK: BLOCK 4 (4. Restart trading conditions) + Any Parsed XML Procedure Cards */}
           <div className="flex flex-col gap-7 items-start pt-3">
-            <div className="relative" style={getGroupTransform('group-after-purchase')}>
+            <div className="relative rounded-[6px] ring-2 ring-[#D99B26]" style={getGroupTransform('group-after-purchase')}>
               <div
                 onPointerDown={(e) => startGroupDrag(e, 'group-after-purchase')}
                 className={`relative bg-[#07516b] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
@@ -1280,100 +1318,115 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
               {!collapsedGroups['group-after-purchase'] && (
                 <>
                   <div className="border-l-[10px] border-[#07516b] space-y-[3px] pt-[2px]">
-                {/* Update Stake And Side On Result with: resultIsWin (Result is [Win ▾]) */}
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedBlockId('restartUpdate');
-                  }}
-                  className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] flex items-center gap-1.5 text-[12px] text-[#374151] dark:text-slate-200 w-fit whitespace-nowrap cursor-pointer ${selOutline('restartUpdate')}`}
-                >
-                  <span>{state.updateProcedureName || 'Update Stake And Side On Result with: resultIsWin'}</span>
-                  <span className="px-2 py-[2px] rounded-full bg-[#EAECEF] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15 inline-flex items-center gap-1">
-                    <span>Result is</span>
-                    {renderPillBtn(
-                      'restartResult',
-                      state.restartResultCheck === 'win' ? 'Win' : 'Loss',
-                      state.restartResultCheck,
-                      [
-                        { value: 'win', label: 'Win' },
-                        { value: 'loss', label: 'Loss' },
-                      ],
-                      (v) => onChange((prev) => ({ ...prev, restartResultCheck: v as 'win' | 'loss' }))
-                    )}
-                  </span>
-                </div>
-
-                {/* if (Evaluate Profit And Loss Limits with: lastProfit Contract Details: [profit ▾]) then */}
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedBlockId('restartIf');
-                  }}
-                  className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] text-[12px] text-[#374151] dark:text-slate-200 w-fit space-y-2 cursor-pointer ${selOutline('restartIf')}`}
-                >
-                  <div className="flex items-center gap-1.5 whitespace-nowrap">
-                    <span>if</span>
-                    <span className="px-2.5 py-[3px] rounded-full bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15 inline-flex items-center gap-1">
-                      <span>Evaluate Profit And Loss Limits with: lastProfit Contract Details:</span>
-                      {renderPillBtn(
-                        'restartDetail',
-                        state.restartDetailField,
-                        state.restartDetailField,
-                        [
-                          { value: 'profit', label: 'profit' },
-                          { value: 'payout', label: 'payout' },
-                          { value: 'buy_price', label: 'buy_price' },
-                        ],
-                        (v) => onChange((prev) => ({ ...prev, restartDetailField: v as any }))
-                      )}
-                    </span>
-                    <span>then</span>
-                  </div>
-
-                  <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
-                    <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium">
-                      Trade again
-                    </div>
-                  </div>
-
-                  {state.restartElseEnabled ? (
-                    <>
-                      <div className="flex items-center gap-1.5">
-                        <span>else</span>
-                        <button
-                          type="button"
+                    {state.hasRestartRules ? (
+                      <>
+                        {/* Update Stake And Side On Result with: resultIsWin (Result is [Win ▾]) */}
+                        <div
                           onClick={(e) => {
                             e.stopPropagation();
-                            onChange((prev) => ({ ...prev, restartElseEnabled: false }));
+                            setSelectedBlockId('restartUpdate');
                           }}
-                          className="w-4 h-4 rounded-full bg-[#111319] text-white flex items-center justify-center cursor-pointer"
+                          className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] flex items-center gap-1.5 text-[12px] text-[#374151] dark:text-slate-200 w-fit whitespace-nowrap cursor-pointer ${selOutline('restartUpdate')}`}
                         >
-                          <Minus className="w-2.5 h-2.5" />
-                        </button>
-                      </div>
-                      <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
-                        <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium text-[#6B7280]">
-                          Stop trading
+                          <span>{state.updateProcedureName || 'Update Stake And Side On Result with: resultIsWin'}</span>
+                          <span className="px-2 py-[2px] rounded-full bg-[#EAECEF] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15 inline-flex items-center gap-1">
+                            <span>Result is</span>
+                            {renderPillBtn(
+                              'restartResult',
+                              state.restartResultCheck === 'win' ? 'Win' : 'Loss',
+                              state.restartResultCheck,
+                              [
+                                { value: 'win', label: 'Win' },
+                                { value: 'loss', label: 'Loss' },
+                              ],
+                              (v) => onChange((prev) => ({ ...prev, restartResultCheck: v as 'win' | 'loss' }))
+                            )}
+                          </span>
                         </div>
-                      </div>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      title="Toggle else"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onChange((prev) => ({ ...prev, restartElseEnabled: true }));
-                      }}
-                      className="w-4 h-4 rounded-full bg-[#111319] text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <Plus className="w-2.5 h-2.5" />
-                    </button>
-                  )}
-                </div>
 
-                {renderCustomBlocksForSection('restart')}
+                        {/* if (Evaluate Profit And Loss Limits with: lastProfit Contract Details: [profit ▾]) then */}
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedBlockId('restartIf');
+                          }}
+                          className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[6px] text-[12px] text-[#374151] dark:text-slate-200 w-fit space-y-2 cursor-pointer ${selOutline('restartIf')}`}
+                        >
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <span>if</span>
+                            <span className="px-2.5 py-[3px] rounded-full bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C6CBD2] dark:border-white/15 inline-flex items-center gap-1">
+                              <span>Evaluate Profit And Loss Limits with: lastProfit Contract Details:</span>
+                              {renderPillBtn(
+                                'restartDetail',
+                                state.restartDetailField,
+                                state.restartDetailField,
+                                [
+                                  { value: 'profit', label: 'profit' },
+                                  { value: 'payout', label: 'payout' },
+                                  { value: 'buy_price', label: 'buy_price' },
+                                ],
+                                (v) => onChange((prev) => ({ ...prev, restartDetailField: v as any }))
+                              )}
+                            </span>
+                            <span>then</span>
+                          </div>
+
+                          <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
+                            <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium">
+                              Trade again
+                            </div>
+                          </div>
+
+                          {state.restartElseEnabled ? (
+                            <>
+                              <div className="flex items-center gap-1.5">
+                                <span>else</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onChange((prev) => ({ ...prev, restartElseEnabled: false }));
+                                  }}
+                                  className="w-4 h-4 rounded-full bg-[#111319] text-white flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                              <div className="pl-3 border-l-4 border-[#C5CAD2] dark:border-white/15">
+                                <div className="bg-[#ECEEF1] dark:bg-[#171C26] border border-[#C5CAD2] dark:border-white/10 rounded-[4px] px-2.5 py-1.5 w-fit font-medium text-[#6B7280]">
+                                  Stop trading
+                                </div>
+                              </div>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Toggle else"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChange((prev) => ({ ...prev, restartElseEnabled: true }));
+                              }}
+                              className="w-4 h-4 rounded-full bg-[#111319] text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div
+                        onClick={(e) => {
+                          if (previewOnly) return;
+                          e.stopPropagation();
+                          setSelectedBlockId('tradeAgain');
+                        }}
+                        className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[8px] text-[12px] font-medium text-[#374151] dark:text-slate-200 w-fit cursor-pointer ${selOutline('tradeAgain')}`}
+                      >
+                        Trade again
+                      </div>
+                    )}
+
+                    {renderCustomBlocksForSection('restart')}
                   </div>
 
                   <div className="bg-[#07516b] h-5 w-[258px] rounded-b-[6px]" />

@@ -258,6 +258,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const [activePrediction, setActivePrediction] = useState<QuantumPrediction | null>(null);
   const [scanTelemetry, setScanTelemetry] = useState<ScanTelemetry | null>(null);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
+  const [predictedPopupOpen, setPredictedPopupOpen] = useState<boolean>(false);
   const [analyzeSnapshot, setAnalyzeSnapshot] = useState<any>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -466,7 +467,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     }
   }, [prices, candles]);
 
-  // 1s live countdown ticker for 5-minute (300s) Quantum signals
+  // 1s live countdown ticker for 3-minute (180s) Quantum signals
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
@@ -736,6 +737,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             broadcastSignalToDbot(res.prediction);
           }
           if (!silent) {
+            setPredictedPopupOpen(true);
             showToast(
               `${targetSymbol} · Digit ${digitToScan} analysed: ${res.prediction.contract_type} (${Number(res.prediction.probability).toFixed(1)}%)`,
               'success'
@@ -847,7 +849,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       setActiveTab('bot-builder');
       return;
     }
-    showToast(`Signal ${pred.prediction_id} synced to DBOT (valid 5m)`, 'success');
+    showToast(`Signal ${pred.prediction_id} synced to DBOT (valid 3m)`, 'success');
     const url = `/?tab=bot-builder&quantum=${encodeURIComponent(pred.prediction_id)}`;
     window.open(url, '_blank', 'noopener,noreferrer') || (window.location.href = url);
   };
@@ -1030,7 +1032,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       ? 'FALL'
       : 'RISE';
 
-  const predictedDigitDisplay = displayedPred?.barrier ?? String(selectedDigit);
+  const predictedDigitDisplay =
+    displayedPred?.barrier !== undefined && displayedPred.barrier !== ''
+      ? displayedPred.barrier
+      : String(selectedDigit);
   const trendValue = scanTelemetry?.trend || liveAnalytics.trend;
   const momentumValue = scanTelemetry?.momentum || liveAnalytics.momentum;
   const volatilityValue = scanTelemetry?.volatility || liveAnalytics.volatility;
@@ -1327,10 +1332,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             })}
           </nav>
 
-          {/* DBOT 5-Minute Sync Status Card */}
+          {/* DBOT 3-Minute Sync Status Card */}
           <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#0F172A]">DBOT 5m Sync</span>
+              <span className="text-xs font-bold text-[#0F172A]">DBOT 3m Sync</span>
               <button
                 type="button"
                 onClick={() => setAutoBroadcast((v) => !v)}
@@ -1348,7 +1353,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             </div>
             <p className="text-[11px] text-[#64748B] leading-snug">
               {autoBroadcast
-                ? '5-minute (300s) signed predictions stream automatically to DBOT.'
+                ? '3-minute (180s) signed predictions stream automatically to DBOT.'
                 : 'Manual sync enabled for DBOT export.'}
             </p>
             <a
@@ -1717,7 +1722,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                       <p className="text-center text-[11px] font-mono-num text-[#64748B]">
                         {isScanning
                           ? 'Analyzing historical tick data...'
-                          : `${CONTRACT_CARDS.find((c) => c.id === contractFamily)?.title || 'Matches/Differs'} · Click to run 5-minute calibrated analysis`}
+                          : `${CONTRACT_CARDS.find((c) => c.id === contractFamily)?.title || 'Matches/Differs'} · Click to run 3-minute calibrated analysis`}
                       </p>
                     </div>
                   </section>
@@ -1807,14 +1812,19 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                               </p>
 
                               {/* Gold Bordered Square Box with Checkmark Badge */}
-                              <div className="relative w-24 h-24 rounded-2xl border-2 border-[#FACC15] bg-[#1E293B] flex items-center justify-center shadow-lg">
+                              <button
+                                type="button"
+                                onClick={() => setPredictedPopupOpen(true)}
+                                title="Click to expand predicted digit"
+                                className="relative w-24 h-24 rounded-2xl border-2 border-[#FACC15] bg-[#1E293B] flex items-center justify-center shadow-lg hover:scale-[1.03] transition-transform cursor-pointer"
+                              >
                                 <span className="font-mono-num text-5xl font-extrabold text-[#FACC15]">
                                   {predictedDigitDisplay}
                                 </span>
                                 <span className="absolute -top-2.5 -right-2.5 w-7 h-7 rounded-full bg-[#10B981] text-white flex items-center justify-center shadow">
                                   <Check className="w-4 h-4 stroke-[3]" />
                                 </span>
-                              </div>
+                              </button>
 
                               <div className="space-y-1">
                                 <div className="inline-flex items-center gap-2 justify-center">
@@ -1837,7 +1847,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                 {activeInst?.display_name || selectedSymbol} · {botDuration}{' '}
                                 {botDurationUnit === 't' ? 'Ticks' : botDurationUnit} ·{' '}
                                 <span className={isPredValid ? 'text-[#10B981]' : 'text-amber-400'}>
-                                  {isPredValid ? `Valid ${countdownText} / 5:00` : 'Scan to refresh 5m window'}
+                                  {isPredValid ? `Valid ${countdownText} / 3:00` : 'Scan to refresh 3m window'}
                                 </span>
                               </div>
 
@@ -2002,7 +2012,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         <h2 className="font-display text-base font-extrabold text-[#0F172A] leading-tight truncate">
                           Deriv Bot
                         </h2>
-                        <p className="text-xs text-[#64748B] truncate">Synced 5m Analyser Execution</p>
+                        <p className="text-xs text-[#64748B] truncate">Synced 3m Analyser Execution</p>
                       </div>
                     </div>
 
@@ -2042,7 +2052,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         isPredValid ? 'bg-[#ECFDF5] text-[#059669]' : 'bg-[#FFF1F2] text-[#E11D48]'
                       }`}
                     >
-                      {isPredValid ? `5m Valid (${countdownText})` : 'Needs Scan'}
+                      {isPredValid ? `3m Valid (${countdownText})` : 'Needs Scan'}
                     </span>
                   </div>
 
@@ -2617,7 +2627,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               <div>
                 <h2 className="font-display text-base font-extrabold text-[#0F172A]">Analyser &amp; Bot Settings</h2>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Configure instrument sampling, stake sizing, and 5-minute DBOT synchronization.
+                  Configure instrument sampling, stake sizing, and 3-minute DBOT synchronization.
                 </p>
               </div>
 
@@ -2681,7 +2691,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 <div>
                   <p className="text-xs font-bold text-[#0F172A]">Auto-Broadcast Scans to DBOT</p>
                   <p className="text-[11px] text-[#64748B] mt-0.5">
-                    Pushes 5-minute (300s) signed signals automatically to Deriv Bot Builder
+                    Pushes 3-minute (180s) signed signals automatically to Deriv Bot Builder
                   </p>
                 </div>
                 <button
@@ -2708,7 +2718,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               </div>
               <p className="text-xs text-[#334155] leading-relaxed">
                 Quantum Analyser ingests live Deriv WebSocket tick feeds and evaluates 0–9 last-digit frequencies,
-                EMA/RSI directional slope, and volatility to compute 5-minute (300s) HMAC-SHA256 signed signals synced
+                EMA/RSI directional slope, and volatility to compute 3-minute (180s) HMAC-SHA256 signed signals synced
                 with Deriv Bot.
               </p>
               <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 text-xs text-[#475569] space-y-1.5">
@@ -2716,7 +2726,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 <p>
                   Click <strong className="text-[#0F172A]">Scan For Best Volatility</strong> or{' '}
                   <strong className="text-[#0F172A]">Random Market &amp; Digit</strong> to scan a random market and random
-                  target digit (0–9). Bots started within 5 minutes of an active prediction trade with synced analyser
+                  target digit (0–9). Bots started within 3 minutes of an active prediction trade with synced analyser
                   direction; expired runs operate unsynced.
                 </p>
               </div>
@@ -2865,6 +2875,113 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* BIG PREDICTED DIGIT POPUP MODAL (3-MINUTE SIGNAL WINDOW) */}
+      {predictedPopupOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPredictedPopupOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md rounded-3xl bg-[#111827] text-white border-2 border-[#FACC15]/85 p-6 sm:p-8 shadow-2xl space-y-5 text-center"
+          >
+            <button
+              type="button"
+              onClick={() => setPredictedPopupOpen(false)}
+              aria-label="Close predicted digit popup"
+              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex flex-col items-center space-y-3">
+              <span
+                className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider inline-flex items-center gap-1.5 ${
+                  isPredValid
+                    ? 'bg-[#10B981]/15 border border-[#10B981]/40 text-[#10B981]'
+                    : 'bg-amber-500/15 border border-amber-400/40 text-amber-300'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                {isPredValid ? `Expires in ${countdownText} / 3:00` : 'Expired — Scan Again'}
+              </span>
+
+              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#94A3B8]">
+                Predicted Digit
+              </p>
+
+              {/* Huge Predicted Digit Box */}
+              <div className="relative w-40 h-40 sm:w-48 sm:h-48 rounded-3xl border-[3px] border-[#FACC15] bg-[#1E293B] flex items-center justify-center shadow-[0_0_40px_rgba(250,204,21,0.28)]">
+                <span className="font-mono-num text-8xl sm:text-9xl font-black text-[#FACC15] leading-none select-none">
+                  {predictedDigitDisplay}
+                </span>
+                <span className="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-[#10B981] text-white flex items-center justify-center shadow-lg">
+                  <Check className="w-5 h-5 stroke-[3]" />
+                </span>
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <div className="inline-flex items-center gap-2 justify-center">
+                  <BotContractTypeIcon
+                    contractType={displayedPred?.contract_type || 'DIGITDIFF'}
+                    barrier={predictedDigitDisplay}
+                    className="w-6 h-6"
+                  />
+                  <h4 className="font-display text-2xl font-extrabold tracking-wide text-[#10B981]">
+                    {displayedContract}
+                  </h4>
+                </div>
+                <p className="text-xs text-[#CBD5E1] font-mono-num">
+                  {activeInst?.display_name || selectedSymbol} · {botDuration}{' '}
+                  {botDurationUnit === 't' ? 'Ticks' : botDurationUnit} · {displayedPct}% Confidence
+                </p>
+                {displayedPred?.rationale && (
+                  <p className="text-xs text-[#94A3B8] max-w-sm mx-auto leading-relaxed">
+                    {displayedPred.rationale}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              {displayedPred && (
+                <>
+                  <button
+                    type="button"
+                    disabled={executingTrade || !isPredValid}
+                    onClick={() => {
+                      setPredictedPopupOpen(false);
+                      handleQuickExecute(displayedPred);
+                    }}
+                    className="flex-1 py-3 px-4 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold uppercase tracking-wide cursor-pointer disabled:opacity-50"
+                  >
+                    {executingTrade ? 'Executing...' : `Trade Now ($${displayedPred.stake})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPredictedPopupOpen(false);
+                      handleSyncToDbot(displayedPred);
+                    }}
+                    className="flex-1 py-3 px-4 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-extrabold uppercase tracking-wide inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Sync DBOT</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setPredictedPopupOpen(false)}
+                className="py-3 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

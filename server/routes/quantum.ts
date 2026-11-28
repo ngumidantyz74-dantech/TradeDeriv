@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-export const QUANTUM_VALIDITY_SECONDS = 300;
+export const QUANTUM_VALIDITY_SECONDS = 180;
 
 const ALLOWED_DIGITAL_OR_BOT_CONTRACTS = new Set([
   'DIGITOVER',
@@ -507,7 +507,7 @@ export async function verifyAndConsumeQuantumPrediction(
     }
     return {
       valid: false,
-      reason: 'Quantum prediction has expired after its 5-minute (300s) validity window and is now INVALID. Run a new Quantum scan.',
+      reason: 'Quantum prediction has expired after its 3-minute (180s) validity window and is now INVALID. Run a new Quantum scan.',
       prediction: { ...row, validity_status: 'INVALID' },
       remainingSeconds: 0,
     };
@@ -832,7 +832,7 @@ function selectMinimalLossSetup(
   };
 }
 
-// 1. Run Quantum Analyser minimal-loss statistical scan & persist 120s HMAC-signed prediction
+// 1. Run Quantum Analyser minimal-loss statistical scan & persist 180s HMAC-signed prediction
 router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const requestedSymbol = String(req.body?.symbol || '1HZ100V').trim();
@@ -925,7 +925,7 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   });
 });
 
-// 2. List user's Quantum predictions with live server-side 120s validity expiry enforcement
+// 2. List user's Quantum predictions with live server-side 180s validity expiry enforcement
 router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   await expireStaleQuantumPredictions(userId);

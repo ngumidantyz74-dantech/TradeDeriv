@@ -296,12 +296,23 @@ export const BotBuilderPage: React.FC = () => {
 
   // Derived active parameters from XML Workspace
   const symbol = xmlState.symbol;
-  const baseStake = getAssignmentVal(xmlState.assignments, 'initialStake', '1');
+  const baseStake = getAssignmentVal(xmlState.assignments, 'initialStake', xmlState.stake || '1');
   const winStep = getAssignmentVal(xmlState.assignments, 'winStep', '0.5');
   const maxWinSteps = getAssignmentVal(xmlState.assignments, 'maxWinSteps', '3');
-  const takeProfit = getAssignmentVal(xmlState.assignments, 'profitThreshold', '10');
-  const stopLoss = getAssignmentVal(xmlState.assignments, 'lossThreshold', '6');
-  const tradeSide = getAssignmentVal(xmlState.assignments, 'tradeSide', xmlState.thenPurchase || 'CALL');
+  const takeProfit = getAssignmentVal(
+    xmlState.assignments,
+    'profitThreshold',
+    xmlState.hasRestartRules ? '10' : '0'
+  );
+  const stopLoss = getAssignmentVal(
+    xmlState.assignments,
+    'lossThreshold',
+    xmlState.hasRestartRules ? '6' : '0'
+  );
+  const tradeSide =
+    xmlState.beforeHasIf === true
+      ? getAssignmentVal(xmlState.assignments, 'tradeSide', xmlState.thenPurchase || 'CALL')
+      : xmlState.thenPurchase || getAssignmentVal(xmlState.assignments, 'tradeSide', 'CALL');
   const subtypeDef = resolveSubtypeDef(xmlState.tradeCategory, xmlState.tradeSubtype);
   const contractType =
     xmlState.contractTypeSelection !== 'Both'
@@ -410,21 +421,26 @@ export const BotBuilderPage: React.FC = () => {
         const sub = resolveSubtypeDef(infCat.tradeCategory, infCat.tradeSubtype);
         next.tradeCategory = infCat.tradeCategory;
         next.tradeSubtype = infCat.tradeSubtype;
-        next.contractTypeSelection = tradePreset.contractType;
+        next.contractTypeSelection = sub.legs.length > 1 ? 'Both' : tradePreset.contractType;
         next.thenPurchase = tradePreset.contractType;
         next.elsePurchase = sub.legs.find((l) => l.value !== tradePreset.contractType)?.value || tradePreset.contractType;
-        next.assignments = setAssignmentVal(next.assignments, 'tradeSide', tradePreset.contractType);
+        if (next.assignments.some((a) => a.variable === 'tradeSide')) {
+          next.assignments = setAssignmentVal(next.assignments, 'tradeSide', tradePreset.contractType);
+        }
       }
       if (tradePreset.barrier !== undefined) next.prediction = String(tradePreset.barrier);
       if (tradePreset.growthRate) next.growthRate = tradePreset.growthRate;
       if (tradePreset.stake && tradePreset.stake > 0) {
-        next.assignments = setAssignmentVal(next.assignments, 'initialStake', String(tradePreset.stake));
+        next.stake = String(tradePreset.stake);
+        if (next.assignments.some((a) => a.variable === 'initialStake')) {
+          next.assignments = setAssignmentVal(next.assignments, 'initialStake', String(tradePreset.stake));
+        }
       }
       if (tradePreset.duration !== undefined) next.duration = String(tradePreset.duration);
       if (tradePreset.durationUnit) next.durationUnit = tradePreset.durationUnit;
       if (tradePreset.strategyType) next.strategyType = tradePreset.strategyType;
-      next.quantumPredictionId = null;
-      next.quantumExpiresAt = null;
+      next.quantumPredictionId = tradePreset.quantumPredictionId ?? null;
+      next.quantumExpiresAt = tradePreset.quantumExpiresAt ?? null;
       return next;
     });
     setBotView('builder');
@@ -456,7 +472,7 @@ export const BotBuilderPage: React.FC = () => {
 
   useEffect(() => {
     pollStatus();
-    const timer = setInterval(pollStatus, isBotRunning ? 850 : 1800);
+    const timer = setInterval(pollStatus, isBotRunning ? 450 : 1800);
     return () => clearInterval(timer);
   }, [pollStatus, isBotRunning]);
 
@@ -611,6 +627,11 @@ export const BotBuilderPage: React.FC = () => {
         setResetAfterOrderId(modeIds.length > 0 ? Math.max(...modeIds) : 0);
       }
 
+      const resolvedTpRaw = overrides?.takeProfit ?? xmlState.accumulatorTakeProfit ?? takeProfit;
+      const resolvedSlRaw = overrides?.stopLoss ?? stopLoss;
+      const parsedTp = Number(resolvedTpRaw);
+      const parsedSl = Number(resolvedSlRaw);
+
       const payload = {
         strategyName: overrides?.strategyName ?? xmlState.strategyName,
         strategyType: overrides?.strategyType ?? xmlState.strategyType,
@@ -624,16 +645,29 @@ export const BotBuilderPage: React.FC = () => {
         barrier: overrides?.barrier ?? xmlState.prediction,
         duration: Number(overrides?.duration ?? xmlState.duration) || 1,
         durationUnit: overrides?.durationUnit ?? xmlState.durationUnit,
+        candleInterval: overrides?.candleInterval ?? xmlState.candleInterval,
         multiplier: 100,
         martingale: Number(overrides?.martingale ?? xmlState.martingaleFactor) || 2.1,
-        takeProfit: Number(overrides?.takeProfit ?? xmlState.accumulatorTakeProfit ?? takeProfit) || 10,
-        stopLoss: Number(overrides?.stopLoss ?? stopLoss) || 6,
+        takeProfit: Number.isFinite(parsedTp) && parsedTp > 0 ? parsedTp : 0,
+        stopLoss: Number.isFinite(parsedSl) && parsedSl > 0 ? parsedSl : 0,
         maxStake: resolvedMaxStake,
         sellTickCount: resolvedSellTicks,
+        sellByCountdown: overrides?.sellByCountdown ?? Boolean(xmlState.sellByCountdown),
+        beforeHasIf: overrides?.beforeHasIf ?? Boolean(xmlState.beforeHasIf),
+        ifLeftVar: overrides?.ifLeftVar ?? xmlState.ifLeftVar,
+        ifOperator: overrides?.ifOperator ?? xmlState.ifOperator,
+        ifCompareValue: overrides?.ifCompareValue ?? xmlState.ifCompareValue,
+        thenPurchase: overrides?.thenPurchase ?? xmlState.thenPurchase,
+        elseEnabled: overrides?.elseEnabled ?? Boolean(xmlState.elseEnabled),
+        elsePurchase: overrides?.elsePurchase ?? xmlState.elsePurchase,
+        restartBuySellOnError: overrides?.restartBuySellOnError ?? Boolean(xmlState.restartBuySellOnError),
+        restartLastTradeOnError: overrides?.restartLastTradeOnError ?? xmlState.restartLastTradeOnError !== false,
+        hasRestartRules: overrides?.hasRestartRules ?? Boolean(xmlState.hasRestartRules),
         maxLosses: resolvedMaxLosses,
         maxTrades: Number(overrides?.maxTrades ?? xmlState.maxTrades) || 50,
         growthRate: overrides?.growthRate ?? xmlState.growthRate,
-        analyserSync: true,
+        analyserSync: Boolean(overrides?.analyserSync ?? xmlState.quantumPredictionId),
+        quantumPredictionId: overrides?.quantumPredictionId ?? xmlState.quantumPredictionId ?? null,
         accountMode,
         executionSpeed: 'fast',
         executionMode: isLiveDerivUnlocked ? 'deriv' : 'virtual',
@@ -701,7 +735,7 @@ export const BotBuilderPage: React.FC = () => {
           fileName: file.name,
           symbol: validation.summary?.symbol || parsed.symbol,
           contractType: validation.summary?.contractType || parsed.thenPurchase || parsed.contractTypeSelection,
-          stake: validation.summary?.stake ? String(validation.summary.stake) : getAssignmentVal(parsedAssignments, 'initialStake', baseStake),
+          stake: validation.summary?.stake ? String(validation.summary.stake) : getAssignmentVal(parsedAssignments, 'initialStake', parsed.stake || baseStake),
           duration: validation.summary?.duration ? String(validation.summary.duration) : parsed.duration,
           barrier: validation.summary?.barrier ?? parsed.prediction,
           martingale: parsed.martingaleFactor,
@@ -731,7 +765,11 @@ export const BotBuilderPage: React.FC = () => {
       importedGroups: [],
       customBlocks: [],
       blockPositions: {},
-      hasSellConditions: false,
+      hasSellConditions: true,
+      sellHasMarketAction: false,
+      hasNotifyBlocks: false,
+      beforeHasIf: false,
+      hasRestartRules: false,
       sellByCountdown: false,
       ...(p.parsedState || {}),
       quantumPredictionId: null,
@@ -757,7 +795,7 @@ export const BotBuilderPage: React.FC = () => {
         status: 'Local',
         symbol: nextSnapshot.symbol || symbol,
         contractType: resolvedContract,
-        stake: getAssignmentVal(parsedAssignments, 'initialStake', baseStake),
+        stake: getAssignmentVal(parsedAssignments, 'initialStake', nextSnapshot.stake || baseStake),
         duration: nextSnapshot.duration || xmlState.duration,
         durationUnit: nextSnapshot.durationUnit || xmlState.durationUnit,
         barrier: nextSnapshot.prediction || xmlState.prediction,
@@ -843,8 +881,14 @@ export const BotBuilderPage: React.FC = () => {
           duration: b.duration,
           durationUnit: b.durationUnit,
           prediction: b.barrier,
+          stake: b.stake,
           martingaleFactor: b.martingale,
           growthRate: b.growthRate ?? prev.growthRate,
+          hasNotifyBlocks: true,
+          beforeHasIf: b.contractType !== 'ACCU',
+          hasSellConditions: true,
+          sellHasMarketAction: b.contractType === 'ACCU',
+          hasRestartRules: true,
           assignments,
         };
       });
@@ -897,8 +941,14 @@ export const BotBuilderPage: React.FC = () => {
         contractTypeSelection: qsSelected.contractType === 'ACCU' ? 'ACCU' : 'Both',
         thenPurchase: qsSelected.contractType,
         elsePurchase: sub.legs.find((l) => l.value !== qsSelected.contractType)?.value || qsSelected.contractType,
+        stake: qsStep2Stake,
         martingaleFactor: qsStep2Factor,
         growthRate: qsStep2Growth,
+        hasNotifyBlocks: true,
+        beforeHasIf: qsSelected.contractType !== 'ACCU',
+        hasSellConditions: true,
+        sellHasMarketAction: qsSelected.contractType === 'ACCU',
+        hasRestartRules: true,
         assignments,
       };
     });
@@ -919,6 +969,9 @@ export const BotBuilderPage: React.FC = () => {
         takeProfit: Number(qsStep2TP) || 10,
         stopLoss: Number(qsStep2SL) || 6,
         growthRate: qsStep2Growth,
+        beforeHasIf: qsSelected.contractType !== 'ACCU',
+        hasRestartRules: true,
+        sellByCountdown: false,
       });
     } else {
       showToast(`${qsSelected.name} XML blocks loaded into workspace`, 'success');
@@ -2049,7 +2102,11 @@ export const BotBuilderPage: React.FC = () => {
                             importedGroups: [],
                             customBlocks: [],
                             blockPositions: {},
-                            hasSellConditions: false,
+                            hasSellConditions: true,
+                            sellHasMarketAction: false,
+                            hasNotifyBlocks: false,
+                            beforeHasIf: false,
+                            hasRestartRules: false,
                             sellByCountdown: false,
                             ...(pendingXmlImport.parsedState || {}),
                           }}

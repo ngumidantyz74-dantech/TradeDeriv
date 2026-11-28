@@ -24,6 +24,29 @@ function extractDerivOtpWsUrl(otpResp: any): string {
 
 export type WalletBucket = 'options' | 'mt5_standard' | 'mt5_gold';
 
+type BotOrderSettledListener = (closedOrder: any) => void;
+const botOrderSettledListeners = new Set<BotOrderSettledListener>();
+
+export function registerBotOrderSettledListener(cb: BotOrderSettledListener): () => void {
+  botOrderSettledListeners.add(cb);
+  return () => {
+    botOrderSettledListeners.delete(cb);
+  };
+}
+
+function notifyBotOrderSettled(closedOrder: any): void {
+  if (!closedOrder || closedOrder.source !== 'bot' || botOrderSettledListeners.size === 0) return;
+  queueMicrotask(() => {
+    for (const cb of botOrderSettledListeners) {
+      try {
+        cb(closedOrder);
+      } catch {
+        // ignore listener error
+      }
+    }
+  });
+}
+
 export function classifyConnectedAccountBucket(
   acc?: { account_type?: string | null; platform?: string | null } | null
 ): WalletBucket {
@@ -971,12 +994,12 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     const settleDelay =
       input.source === 'bot'
         ? durationUnit.toLowerCase() === 't'
-          ? Math.max(450, Math.min(2500, duration * 550))
-          : Math.max(700, Math.min(2500, durationToSeconds(duration, durationUnit) * 150))
+          ? Math.max(180, Math.min(2000, duration * 350))
+          : Math.max(350, Math.min(2000, durationToSeconds(duration, durationUnit) * 120))
         : durationUnit.toLowerCase() === 't'
-          ? Math.max(600, Math.min(6000, duration * 700))
-          : Math.max(1200, Math.min(30000, durationToSeconds(duration, durationUnit) * 1000));
-    pendingVirtualDigitalSettles.set(Number(created.id), Date.now() + settleDelay + 1200);
+          ? Math.max(500, Math.min(6000, duration * 650))
+          : Math.max(1000, Math.min(30000, durationToSeconds(duration, durationUnit) * 1000));
+    pendingVirtualDigitalSettles.set(Number(created.id), Date.now() + settleDelay + 400);
     setTimeout(() => {
       pendingVirtualDigitalSettles.delete(Number(created.id));
       settleVirtualDigitalOrder(Number(created.id)).catch(() => {});
@@ -1110,6 +1133,7 @@ async function monitorDerivOpenContract(
     untrackOpenMtmOrder(orderId);
     if (closedOrder) {
       derivWs.emitUserEvent(userId, 'order_closed', closedOrder);
+      notifyBotOrderSettled(closedOrder);
     }
   };
 
@@ -1163,7 +1187,7 @@ async function monitorDerivOpenContract(
   let consecutiveFailures = 0;
   let sentSellExpired = false;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    await new Promise((r) => setTimeout(r, attempt === 0 ? 450 : attempt < 5 ? 700 : 1200));
+    await new Promise((r) => setTimeout(r, attempt === 0 ? 150 : attempt < 8 ? 300 : 750));
     try {
       const order = await queryOne<any>(
         `SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`,
@@ -1206,6 +1230,15 @@ async function monitorDerivOpenContract(
         if (Boolean(poc.is_expired) && !sentSellExpired) {
           sentSellExpired = true;
           await sendCredsRequest({ sell_expired: 1 }).catch(() => {});
+          const recheck = await sendCredsRequest({
+            proposal_open_contract: 1,
+            contract_id: Number(derivContractId),
+          }).catch(() => null);
+          const rePoc = recheck?.proposal_open_contract;
+          if (rePoc && isPocSettled(rePoc)) {
+            await finalizeSettlement(order, creds, isOAuth2, rePoc);
+            return;
+          }
         }
         await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
           currentSpot,
@@ -1649,6 +1682,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
 
   untrackOpenMtmOrder(order.id);
   derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+  notifyBotOrderSettled(closedOrder);
   if (pnl < 0) {
     await evaluateConsecutiveLossCooldown(order.user_id);
   }
@@ -1811,6 +1845,7 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
 
   untrackOpenMtmOrder(order.id);
   derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+  notifyBotOrderSettled(closedOrder);
   if (pnl < 0) {
     await evaluateConsecutiveLossCooldown(order.user_id);
   }

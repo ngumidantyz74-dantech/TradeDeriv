@@ -409,6 +409,10 @@ export interface BotXmlWorkspaceState {
   notifySound: 'Silent' | 'Announcement' | 'Earned money' | 'Job done' | 'Severe error';
   notifyParts: TextJoinPart[];
   beforeHasIf?: boolean;
+  hasNotifyBlocks?: boolean;
+  sellHasMarketAction?: boolean;
+  hasRestartRules?: boolean;
+  stake?: string;
   ifLeftVar: string;
   ifOperator: 'EQ' | 'NEQ' | 'GT' | 'LT' | 'GTE' | 'LTE';
   ifCompareValue: string;
@@ -439,23 +443,20 @@ export function createDefaultXmlWorkspaceState(): BotXmlWorkspaceState {
     candleInterval: '1m',
     restartBuySellOnError: false,
     restartLastTradeOnError: true,
-    assignments: [
-      { id: 'a1', variable: 'initialStake', value: '1' },
-      { id: 'a2', variable: 'winStep', value: '0.5' },
-      { id: 'a3', variable: 'maxWinSteps', value: '3' },
-      { id: 'a4', variable: 'profitThreshold', value: '10' },
-      { id: 'a5', variable: 'lossThreshold', value: '6' },
-      { id: 'a6', variable: 'tradeSide', value: 'CALL' },
-      { id: 'a7', variable: 'winStreak', value: '0' },
-      { id: 'a8', variable: 'lossStreak', value: '0' },
-      { id: 'a9', variable: 'totalProfit', value: '0' },
-    ],
+    assignments: [],
+    stake: '1',
     durationUnit: 't',
     duration: '1',
     prediction: '1',
     growthRate: 0.02,
     martingaleFactor: '2.1',
     maxTrades: '50',
+    hasSellConditions: true,
+    sellHasMarketAction: false,
+    sellByCountdown: false,
+    hasNotifyBlocks: false,
+    beforeHasIf: false,
+    hasRestartRules: false,
     notifyVar: 'msgInfo',
     notifyColor: 'blue',
     notifySound: 'Silent',
@@ -741,9 +742,10 @@ export function serializeBotWorkspaceXml(state: BotXmlWorkspaceState): string {
     state.contractTypeSelection.toUpperCase() === 'ACCU' ||
     state.thenPurchase.toUpperCase() === 'ACCU';
 
-  const stakeVal = getAssignmentVal(state.assignments, 'initialStake', '1');
+  const stakeVal = getAssignmentVal(state.assignments, 'initialStake', state.stake || '1');
   const accuTpVal = state.accumulatorTakeProfit || getAssignmentVal(state.assignments, 'profitThreshold', '5');
-  const includeDuring = Boolean(state.hasSellConditions || isAccu);
+  const includeDuring = state.hasSellConditions !== false || isAccu;
+  const includeSellAction = Boolean(state.sellHasMarketAction || isAccu);
 
   const submarketXml = isAccu
     ? `    <statement name="SUBMARKET">
@@ -772,7 +774,8 @@ export function serializeBotWorkspaceXml(state: BotXmlWorkspaceState): string {
     </statement>`;
 
   const duringBlockXml = includeDuring
-    ? `
+    ? includeSellAction
+      ? `
   <block type="during_purchase" id="during_purchase_root" x="40" y="760">
     <statement name="DURING_PURCHASE_STACK">
       <block type="controls_if">
@@ -784,29 +787,66 @@ export function serializeBotWorkspaceXml(state: BotXmlWorkspaceState): string {
       </block>
     </statement>
   </block>`
+      : `
+  <block type="during_purchase" id="during_purchase_root" x="40" y="760">
+    <statement name="DURING_PURCHASE_STACK">
+      <block type="controls_if">
+        <value name="IF0">
+          <block type="check_sell" />
+        </value>
+      </block>
+    </statement>
+  </block>`
     : '';
 
   const allDeclaredVars = Array.from(
     new Set([
-      ...BOT_VARIABLES,
+      ...(state.hasRestartRules || state.hasNotifyBlocks ? BOT_VARIABLES : []),
       ...(state.discoveredVariables || []),
       ...state.assignments.map((a) => a.variable),
     ])
   ).filter(Boolean);
 
+  const beforeNotifyXml = state.hasNotifyBlocks
+    ? `      <block type="variables_set">
+        <field name="VAR">${escapeXml(state.notifyVar)}</field>
+        <mutation items="${state.notifyParts.length}">
+${notifyItemsXml}
+        </mutation>
+      </block>
+      <block type="notify">
+        <field name="NOTIFICATION_TYPE">${escapeXml(state.notifyColor)}</field>
+        <field name="NOTIFICATION_SOUND">${escapeXml(state.notifySound)}</field>
+        <field name="MSG_VAR">${escapeXml(state.notifyVar)}</field>
+      </block>\n`
+    : '';
+
   const beforeActionXml =
-    state.beforeHasIf === false
-      ? `      <block type="purchase">
-        <field name="PURCHASE_LIST">${escapeXml(state.thenPurchase)}</field>
-      </block>`
-      : `      <block type="controls_if">
+    state.beforeHasIf === true
+      ? `      <block type="controls_if">
         <field name="LEFT_VAR">${escapeXml(state.ifLeftVar)}</field>
         <field name="OP">${escapeXml(state.ifOperator)}</field>
         <field name="RIGHT_VAL">${escapeXml(state.ifCompareValue)}</field>
         <field name="THEN_PURCHASE">${escapeXml(state.thenPurchase)}</field>
         <field name="ELSE_ENABLED">${state.elseEnabled ? 'TRUE' : 'FALSE'}</field>
         <field name="ELSE_PURCHASE">${escapeXml(state.elsePurchase)}</field>
+      </block>`
+      : `      <block type="purchase">
+        <field name="PURCHASE_LIST">${escapeXml(state.thenPurchase)}</field>
       </block>`;
+
+  const afterBodyXml = state.hasRestartRules
+    ? `      <block type="update_stake_and_side">
+        <field name="CHECK_RESULT">${escapeXml(state.restartResultCheck)}</field>
+      </block>
+      <block type="controls_if">
+        <field name="CONTRACT_DETAIL">${escapeXml(state.restartDetailField)}</field>
+        <field name="ELSE_ENABLED">${state.restartElseEnabled ? 'TRUE' : 'FALSE'}</field>
+        <statement name="DO0">
+          <block type="trade_again" />
+        </statement>
+      </block>`
+    : `      <block type="trade_again" />`;
 
   return `<xml xmlns="https://developers.google.com/blockly/xml" is_dbot="true">
   <variables>
@@ -831,32 +871,12 @@ ${submarketXml}
   </block>
   <block type="before_purchase" id="before_purchase_root" x="40" y="420">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="variables_set">
-        <field name="VAR">${escapeXml(state.notifyVar)}</field>
-        <mutation items="${state.notifyParts.length}">
-${notifyItemsXml}
-        </mutation>
-      </block>
-      <block type="notify">
-        <field name="NOTIFICATION_TYPE">${escapeXml(state.notifyColor)}</field>
-        <field name="NOTIFICATION_SOUND">${escapeXml(state.notifySound)}</field>
-        <field name="MSG_VAR">${escapeXml(state.notifyVar)}</field>
-      </block>
-${beforeActionXml}
+${beforeNotifyXml}${beforeActionXml}
     </statement>
   </block>${duringBlockXml}
   <block type="after_purchase" id="after_purchase_root" x="520" y="20">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="update_stake_and_side">
-        <field name="CHECK_RESULT">${escapeXml(state.restartResultCheck)}</field>
-      </block>
-      <block type="controls_if">
-        <field name="CONTRACT_DETAIL">${escapeXml(state.restartDetailField)}</field>
-        <field name="ELSE_ENABLED">${state.restartElseEnabled ? 'TRUE' : 'FALSE'}</field>
-        <statement name="DO0">
-          <block type="trade_again" />
-        </statement>
-      </block>
+${afterBodyXml}
     </statement>
   </block>
 </xml>`;
@@ -1060,6 +1080,10 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
     const candle = normalizeCandleInterval(getField('CANDLEINTERVAL_LIST'));
     if (candle) res.candleInterval = candle;
     if (/type=["']during_purchase["']/i.test(xml)) res.hasSellConditions = true;
+    res.sellHasMarketAction = /type=["']sell_at_market["']/i.test(xml);
+    res.hasNotifyBlocks = /type=["'](notify|text_join)["']/i.test(xml);
+    res.beforeHasIf = /type=["']before_purchase["'][\s\S]*?type=["']controls_if["']/i.test(xml);
+    res.hasRestartRules = /type=["']after_purchase["'][\s\S]*?type=["'](procedures_callnoreturn|update_stake_and_side|controls_if)["']/i.test(xml);
     const qPredMatch = xml.match(/<prediction_id[^>]*>([^<]+)<\/prediction_id>/i);
     if (qPredMatch?.[1]?.trim()) res.quantumPredictionId = qPredMatch[1].trim();
     const qExpMatch = xml.match(/<expires_at[^>]*>([^<]+)<\/expires_at>/i);
@@ -1297,7 +1321,7 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
     const maxTr = pickTradeParam('MAX_TRADES');
     if (maxTr && Number.isFinite(Number(maxTr))) out.maxTrades = maxTr;
 
-    // Parse initial variable assignments & initialization blocks
+    // Parse initial variable assignments & initialization blocks (only inject variables_set blocks when present in XML)
     let assignments: RunOnceAssignment[] = [];
     const seenVars = new Set<string>();
     const pushAssign = (variable: string, value: string) => {
@@ -1307,10 +1331,7 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
 
     const amt = tradeValues.get('AMOUNT') || tradeFields.get('AMOUNT') || pickTradeParam('STAKE');
     if (amt && Number.isFinite(Number(amt))) {
-      pushAssign('initialStake', amt);
-    }
-    if (accumulatorTakeProfitVal) {
-      pushAssign('profitThreshold', accumulatorTakeProfitVal);
+      out.stake = amt;
     }
     const tp = pickTradeParam('TAKE_PROFIT');
     if (tp && Number.isFinite(Number(tp))) {
@@ -1478,21 +1499,8 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
       }
     }
 
-    // Backfill defaults from baseState only for core missing assignments when XML omitted them completely
-    if (!seenVars.has('initialStake')) {
-      pushAssign('initialStake', getAssignmentVal(baseState.assignments, 'initialStake', '1'));
-    }
-    if (!seenVars.has('profitThreshold')) {
-      pushAssign('profitThreshold', accumulatorTakeProfitVal || getAssignmentVal(baseState.assignments, 'profitThreshold', '10'));
-    }
-    if (!seenVars.has('lossThreshold')) {
-      pushAssign('lossThreshold', getAssignmentVal(baseState.assignments, 'lossThreshold', '6'));
-    }
-    const explicitSide = assignments.find((a) => a.variable === 'tradeSide')?.value;
-    if (out.thenPurchase && (!explicitSide || explicitSide === baseState.thenPurchase)) {
-      pushAssign('tradeSide', out.thenPurchase);
-    } else if (!explicitSide) {
-      pushAssign('tradeSide', out.thenPurchase || baseState.thenPurchase || 'CALL');
+    if (assignments.some((a) => a.variable === 'initialStake')) {
+      out.stake = getAssignmentVal(assignments, 'initialStake', out.stake || '1');
     }
     out.assignments = assignments;
 
@@ -1557,9 +1565,13 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
     };
 
     if (beforeBlock) {
-      const bpControlsIf = Array.from(beforeBlock.getElementsByTagName('block')).find(
+      const bpBlocks = Array.from(beforeBlock.getElementsByTagName('block'));
+      const bpControlsIf = bpBlocks.find(
         (b) => (b.getAttribute('type') || '').toLowerCase() === 'controls_if'
       );
+      const bpHasTextJoin = bpBlocks.some((b) => (b.getAttribute('type') || '').toLowerCase() === 'text_join');
+      const bpHasNotify = bpBlocks.some((b) => (b.getAttribute('type') || '').toLowerCase() === 'notify');
+      out.hasNotifyBlocks = bpHasTextJoin || bpHasNotify || Boolean(notifyBlock);
       out.beforeHasIf = Boolean(bpControlsIf);
       if (bpControlsIf) {
         const cf = getDirectFields(bpControlsIf);
@@ -1578,7 +1590,6 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
       }
 
       // Dynamically capture any extra blocks in before_purchase beyond the first text_join, first notify, and main controls_if/purchase
-      const bpBlocks = Array.from(beforeBlock.getElementsByTagName('block'));
       let skippedTextJoin = false;
       let skippedNotify = false;
       let skippedMainAction = false;
@@ -1644,17 +1655,22 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
           });
         }
       }
+    } else {
+      out.hasNotifyBlocks = Boolean(notifyBlock);
+      out.beforeHasIf = false;
     }
 
     // Parse during_purchase (3. Sell conditions)
+    out.hasSellConditions = true;
     const duringBlock = blocks.find((b) => (b.getAttribute('type') || '').toLowerCase() === 'during_purchase');
     if (duringBlock) {
-      out.hasSellConditions = true;
       const dpBlocks = Array.from(duringBlock.getElementsByTagName('block'));
+      const hasSellAction = dpBlocks.some((b) => (b.getAttribute('type') || '').toLowerCase() === 'sell_at_market');
+      out.sellHasMarketAction = hasSellAction;
       let skippedFirstSell = false;
       for (const b of dpBlocks) {
         const bt = (b.getAttribute('type') || '').toLowerCase();
-        if (bt === 'sell_at_market' || bt === 'sell_is_available') continue;
+        if (bt === 'sell_at_market' || bt === 'sell_is_available' || bt === 'check_sell') continue;
         if (bt === 'controls_if' && !skippedFirstSell) {
           skippedFirstSell = true;
           continue;
@@ -1670,6 +1686,8 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
           });
         }
       }
+    } else {
+      out.sellHasMarketAction = false;
     }
 
     // Parse after_purchase restart settings & procedure call names + extra restart blocks
@@ -1699,6 +1717,7 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
         if (det === 'profit' || det === 'payout' || det === 'buy_price') out.restartDetailField = det;
         if (af.get('ELSE_ENABLED')) out.restartElseEnabled = af.get('ELSE_ENABLED')!.toUpperCase() === 'TRUE';
       }
+      out.hasRestartRules = Boolean(procNoRet || updBlock || apIf);
 
       const apBlocks = Array.from(afterBlock.getElementsByTagName('block'));
       let skippedUpd = false;
