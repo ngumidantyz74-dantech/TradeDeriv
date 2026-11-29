@@ -60,7 +60,7 @@ async function bootstrapServer() {
     })
   );
   app.use(cors({ origin: true, credentials: true }));
-  app.use(express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // Health & Public Settings
   app.get('/api/health', async (_req, res) => {

@@ -3559,13 +3559,56 @@ router.get('/admin/cashier-logs', requireDb, requireAdmin, requirePermission('tr
   res.json({ transactions: rows });
 });
 
-// Announcements CRUD + All-Registered Email Broadcast (<= 10 MB attachments, all formats, realistic Deriv email view)
+// Announcements CRUD + Selective / Bulk Email Broadcast (<= 10 MB attachments, all formats, realistic Deriv email view)
+router.get('/admin/announcements/recipients', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const params: unknown[] = [];
+  const scopeWhere = buildScopedClientCondition(ctx, 'u', params);
+  const rows = await query(
+    `SELECT u.id, LOWER(TRIM(u.email)) AS email, u.full_name, COALESCE(u.status, 'active') AS status,
+            u.role, u.deriv_client_id, COALESCE(u.email_verified, FALSE) AS email_verified,
+            COALESCE(u.last_login_at, u.updated_at, u.created_at) AS last_login_at
+     FROM users u
+     WHERE (${scopeWhere})
+       AND u.email LIKE '%@%'
+       AND u.email NOT LIKE '%.local'
+     ORDER BY COALESCE(u.last_login_at, u.updated_at, u.created_at) DESC, u.id DESC
+     LIMIT 1000`,
+    params
+  );
+  res.json({ recipients: rows });
+});
+
 router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
-  const { title, message, severity = 'info', sendEmail = true, attachments = [] } = req.body || {};
+  const ctx = getAdminRequestContext(req)!;
+  const {
+    title,
+    message,
+    severity = 'info',
+    sendEmail = true,
+    attachments = [],
+    recipientMode = 'all',
+    recipientUserIds = [],
+  } = req.body || {};
   const cleanTitle = String(title || '').trim();
   const cleanMessage = String(message || '').trim();
   if (!cleanTitle || !cleanMessage) {
     res.status(400).json({ error: 'Title and message are required' });
+    return;
+  }
+
+  const normalizedRecipientMode: 'all' | 'selected' =
+    recipientMode === 'selected' ? 'selected' : 'all';
+  const cleanRecipientIds = Array.from(
+    new Set(
+      (Array.isArray(recipientUserIds) ? recipientUserIds : [])
+        .map((val: unknown) => Number(val))
+        .filter((val: number) => Number.isInteger(val) && val > 0)
+    )
+  ).slice(0, 5000);
+
+  if (sendEmail !== false && normalizedRecipientMode === 'selected' && cleanRecipientIds.length === 0) {
+    res.status(400).json({ error: 'Select at least one recipient email or switch to All Registered Users.' });
     return;
   }
 
@@ -3587,6 +3630,7 @@ router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('
 
   let emailDispatch: {
     enabled: boolean;
+    recipientMode: 'all' | 'selected';
     totalRecipients: number;
     sentCount: number;
     queuedCount: number;
@@ -3594,6 +3638,7 @@ router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('
     dispatchedAt: string | null;
   } = {
     enabled: Boolean(sendEmail),
+    recipientMode: normalizedRecipientMode,
     totalRecipients: 0,
     sentCount: 0,
     queuedCount: 0,
@@ -3602,6 +3647,8 @@ router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('
   };
 
   if (sendEmail !== false) {
+    const scopeParams: unknown[] = [];
+    const scopeWhere = buildScopedClientCondition(ctx, 'u', scopeParams);
     const stats = await broadcastAnnouncementEmailsToRegisteredUsers({
       req,
       announcementId: id,
@@ -3610,9 +3657,14 @@ router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('
       severity: cleanSeverity,
       issuedAtIso: createdAt,
       attachments: parsedAttachments.attachments,
+      recipientMode: normalizedRecipientMode,
+      recipientUserIds: cleanRecipientIds,
+      scopeWhere,
+      scopeParams,
     });
     emailDispatch = {
       enabled: true,
+      recipientMode: normalizedRecipientMode,
       ...stats,
       dispatchedAt: new Date().toISOString(),
     };
@@ -3633,6 +3685,8 @@ router.post('/admin/announcements', requireDb, requireAdmin, requirePermission('
   await setSetting('announcements', updated);
   await logAdminAction(req.user!.id, 'create_announcement', 'application_settings', item.id, {
     emailDispatch,
+    recipientMode: normalizedRecipientMode,
+    selectedRecipientCount: cleanRecipientIds.length,
     attachmentCount: parsedAttachments.meta.length,
     totalAttachmentBytes: parsedAttachments.totalBytes,
   });

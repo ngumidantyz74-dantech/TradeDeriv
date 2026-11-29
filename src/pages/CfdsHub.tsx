@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CandlestickChart,
   X,
@@ -52,8 +52,18 @@ export const CfdsHub: React.FC = () => {
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
   const [featuredSlide, setFeaturedSlide] = useState<0 | 1>(0);
+  const [featuredPaused, setFeaturedPaused] = useState(false);
+  const featuredTouchStartX = useRef<number | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
+
+  useEffect(() => {
+    if (featuredPaused) return;
+    const id = setInterval(() => {
+      setFeaturedSlide((prev) => (prev === 0 ? 1 : 0));
+    }, 4200);
+    return () => clearInterval(id);
+  }, [featuredPaused]);
 
   const cfdAccounts = accounts.filter(
     (a) =>
@@ -621,65 +631,129 @@ export const CfdsHub: React.FC = () => {
         </div>
       </section>
 
-      {/* Featured Gold Stacked Card matching 105311 & 105321 */}
+      {/* Auto-sliding Featured Stacked Carousel matching Home tab */}
       <section className="px-4 sm:px-8 mt-6">
         <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">Featured</h2>
-        <div className="max-w-md mx-auto lg:mx-0 lg:max-w-xl">
+        <div
+          className="max-w-md mx-auto lg:mx-0 lg:max-w-xl"
+          onMouseEnter={() => setFeaturedPaused(true)}
+          onMouseLeave={() => setFeaturedPaused(false)}
+          onTouchStart={(e) => {
+            setFeaturedPaused(true);
+            featuredTouchStartX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startX = featuredTouchStartX.current;
+            const endX = e.changedTouches[0]?.clientX ?? null;
+            if (startX !== null && endX !== null && Math.abs(endX - startX) > 36) {
+              setFeaturedSlide((prev) => (prev === 0 ? 1 : 0));
+            }
+            featuredTouchStartX.current = null;
+            setFeaturedPaused(false);
+          }}
+        >
           <div className="mx-3 h-2 rounded-t-2xl bg-[#E5E7EB] dark:bg-[#1E222B] border-t border-x border-slate-200 dark:border-white/[0.08]" />
           <div className="rounded-2xl overflow-hidden bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.08]">
-            <div className="p-3.5 pb-0">
-              <div className="h-36 sm:h-44 w-full rounded-xl bg-[#07090C] relative overflow-hidden">
-                <img
-                  src="/src/assets/images/mt5_gold_bars_1795009383164.jpg"
-                  alt="Precious metals gold bullion"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
-
-            <div className="p-4">
-              <h3 className="font-display text-[16px] font-bold text-[#111319] dark:text-white">
-                {featuredSlide === 0 ? 'Precious metals' : 'Zero Spread CFDs'}
-              </h3>
-              <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
-                {featuredSlide === 0
-                  ? 'Trade gold, silver, copper, and more with tight spreads.'
-                  : 'Execute major forex pairs from 0.0 pips with deep liquidity.'}
-              </p>
-
-              <div className="mt-4 bg-[#EAECEF] dark:bg-[#232732] rounded-xl p-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <Mt5Badge variant={featuredSlide === 0 ? 'GOLD' : 'ZRS'} size="sm" />
-                  <span className="text-sm font-semibold text-[#111319] dark:text-white">
-                    {featuredSlide === 0 ? 'Gold' : 'Zero Spread'}
-                  </span>
+            <div
+              className="flex transition-transform duration-500 ease-out"
+              style={{ transform: `translateX(-${featuredSlide * 100}%)` }}
+            >
+              {/* Slide 0: Precious metals */}
+              <div className="w-full shrink-0">
+                <div className="p-3.5 pb-0">
+                  <div className="h-36 sm:h-44 w-full rounded-xl bg-[#07090C] relative overflow-hidden">
+                    <img
+                      src="/src/assets/images/mt5_gold_bars_1795009383164.jpg"
+                      alt="Precious metals gold bullion"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={activating === (featuredSlide === 0 ? 'Gold' : 'Zero Spread')}
-                  onClick={() => {
-                    const target = featuredSlide === 0 ? 'Gold' : 'Zero Spread';
-                    handleActivate(target, 'mt5');
-                    setSelectedSymbol(featuredSlide === 0 ? 'frxXAUUSD' : 'frxEURUSD');
-                  }}
-                  className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/70 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
-                >
-                  {activating === (featuredSlide === 0 ? 'Gold' : 'Zero Spread') ? '...' : 'Activate'}
-                </button>
+
+                <div className="p-4">
+                  <h3 className="font-display text-[16px] font-bold text-[#111319] dark:text-white">
+                    Precious metals
+                  </h3>
+                  <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
+                    Trade gold, silver, copper, and more with tight spreads.
+                  </p>
+
+                  <div className="mt-4 bg-[#EAECEF] dark:bg-[#232732] rounded-xl p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Mt5Badge variant="GOLD" size="sm" />
+                      <span className="text-sm font-semibold text-[#111319] dark:text-white">Gold</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={activating === 'Gold'}
+                      onClick={() => {
+                        handleActivate('Gold', 'mt5');
+                        setSelectedSymbol('frxXAUUSD');
+                      }}
+                      className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/70 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
+                    >
+                      {activating === 'Gold' ? '...' : 'Activate'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Slide 1: Zero Spread CFDs */}
+              <div className="w-full shrink-0">
+                <div className="p-3.5 pb-0">
+                  <div className="h-36 sm:h-44 w-full rounded-xl bg-[#090B0E] relative overflow-hidden flex items-center justify-center">
+                    <svg viewBox="0 0 180 100" className="w-full h-full" aria-hidden="true">
+                      <ellipse cx="90" cy="50" rx="74" ry="30" fill="none" stroke="#B91C1C" strokeWidth="1.2" opacity="0.6" />
+                      <ellipse cx="90" cy="50" rx="54" ry="22" fill="none" stroke="#FF444F" strokeWidth="1.4" opacity="0.8" />
+                      <ellipse cx="90" cy="50" rx="34" ry="14" fill="none" stroke="#FF444F" strokeWidth="1.5" />
+                      <circle cx="90" cy="50" r="20" fill="#FFFFFF" />
+                      <text x="90" y="56" textAnchor="middle" fill="#0E1117" fontSize="18" fontWeight="800">
+                        0
+                      </text>
+                    </svg>
+                  </div>
+                </div>
+
+                <div className="p-4">
+                  <h3 className="font-display text-[16px] font-bold text-[#111319] dark:text-white">
+                    Zero Spread CFDs
+                  </h3>
+                  <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
+                    Execute major forex pairs from 0.0 pips with deep liquidity.
+                  </p>
+
+                  <div className="mt-4 bg-[#EAECEF] dark:bg-[#232732] rounded-xl p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Mt5Badge variant="ZRS" size="sm" />
+                      <span className="text-sm font-semibold text-[#111319] dark:text-white">Zero Spread</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={activating === 'Zero Spread'}
+                      onClick={() => {
+                        handleActivate('Zero Spread', 'mt5');
+                        setSelectedSymbol('frxEURUSD');
+                      }}
+                      className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/70 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
+                    >
+                      {activating === 'Zero Spread' ? '...' : 'Activate'}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-center gap-1.5 mt-3">
+          <div className="flex items-center justify-center gap-1.5 mt-2.5">
             {([0, 1] as const).map((idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() => setFeaturedSlide(idx)}
                 aria-label={`Featured slide ${idx + 1}`}
-                className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
-                  featuredSlide === idx ? 'bg-[#111319] dark:bg-white' : 'bg-[#D1D5DB] dark:bg-white/25'
+                className={`h-1 rounded-full transition-all cursor-pointer ${
+                  featuredSlide === idx ? 'w-5 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
                 }`}
               />
             ))}

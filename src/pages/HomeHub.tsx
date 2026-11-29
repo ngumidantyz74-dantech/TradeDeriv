@@ -112,6 +112,7 @@ export const HomeHub: React.FC = () => {
   const [depositOpen, setDepositOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const highlightsRef = useRef<HTMLDivElement | null>(null);
+  const promoTouchStartX = useRef<number | null>(null);
 
   // Auto-advance promo slides automatically
   useEffect(() => {
@@ -235,8 +236,6 @@ export const HomeHub: React.FC = () => {
     ...cfdCards.slice(1),
   ];
 
-  const activePromo = PROMO_SLIDES[promoIdx] || PROMO_SLIDES[0];
-
   const scrollHighlights = (dir: -1 | 1) => {
     if (!highlightsRef.current) return;
     highlightsRef.current.scrollBy({ left: dir * 240, behavior: 'smooth' });
@@ -312,68 +311,94 @@ export const HomeHub: React.FC = () => {
           className="px-4 sm:px-8 mt-5"
           onMouseEnter={() => setPromoPaused(true)}
           onMouseLeave={() => setPromoPaused(false)}
+          onTouchStart={(e) => {
+            setPromoPaused(true);
+            promoTouchStartX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startX = promoTouchStartX.current;
+            const endX = e.changedTouches[0]?.clientX ?? null;
+            if (startX !== null && endX !== null) {
+              const delta = endX - startX;
+              if (Math.abs(delta) > 36) {
+                setPromoIdx((prev) =>
+                  delta < 0
+                    ? (prev + 1) % PROMO_SLIDES.length
+                    : (prev - 1 + PROMO_SLIDES.length) % PROMO_SLIDES.length
+                );
+              }
+            }
+            promoTouchStartX.current = null;
+            setPromoPaused(false);
+          }}
         >
-          <div
-            className={`text-white rounded-2xl p-4 border border-white/[0.06] relative flex items-center justify-between gap-3 transition-colors ${
-              activePromo.kind === 'dxn'
-                ? 'bg-gradient-to-r from-[#2A1015] via-[#1C141A] to-[#171A21]'
-                : activePromo.kind === 'amy'
-                  ? 'bg-gradient-to-r from-[#1A1C2A] via-[#211E30] to-[#181B22]'
-                  : 'bg-[#181B22]'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (activePromo.action === 'amy') {
-                  openAskAmy();
-                  return;
-                }
-                if (activePromo.symbol) setSelectedSymbol(activePromo.symbol);
-                if (activePromo.tab) setActiveTab(activePromo.tab);
-              }}
-              className="flex-1 text-left flex items-center justify-between gap-3 cursor-pointer"
+          <div className="relative rounded-2xl overflow-hidden border border-white/[0.06]">
+            <div
+              className="flex transition-transform duration-500 ease-out"
+              style={{ transform: `translateX(-${promoIdx * 100}%)` }}
             >
-              <div className="min-w-0 pr-4">
-                <div className="flex items-center gap-2">
-                  {activePromo.kind === 'dxn' && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight">
-                      DXN
-                    </span>
-                  )}
-                  <h3 className="font-display text-[15px] font-bold text-white leading-snug">{activePromo.title}</h3>
-                </div>
-                <p className="text-[12px] text-[#9BA3B0] mt-0.5 leading-snug">{activePromo.desc}</p>
-              </div>
+              {PROMO_SLIDES.map((slide) => (
+                <button
+                  key={slide.id}
+                  type="button"
+                  onClick={() => {
+                    if (slide.action === 'amy') {
+                      openAskAmy();
+                      return;
+                    }
+                    if (slide.symbol) setSelectedSymbol(slide.symbol);
+                    if (slide.tab) setActiveTab(slide.tab);
+                  }}
+                  className={`w-full shrink-0 text-white p-4 pr-10 text-left flex items-center justify-between gap-3 cursor-pointer ${
+                    slide.kind === 'dxn'
+                      ? 'bg-gradient-to-r from-[#2A1015] via-[#1C141A] to-[#171A21]'
+                      : slide.kind === 'amy'
+                        ? 'bg-gradient-to-r from-[#1A1C2A] via-[#211E30] to-[#181B22]'
+                        : 'bg-[#181B22]'
+                  }`}
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="flex items-center gap-2">
+                      {slide.kind === 'dxn' && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight">
+                          DXN
+                        </span>
+                      )}
+                      <h3 className="font-display text-[15px] font-bold text-white leading-snug">{slide.title}</h3>
+                    </div>
+                    <p className="text-[12px] text-[#9BA3B0] mt-0.5 leading-snug">{slide.desc}</p>
+                  </div>
 
-              {activePromo.kind === 'dxn' ? (
-                <div className="relative w-24 h-14 shrink-0 flex items-center justify-end gap-1" aria-hidden="true">
-                  <span className="w-7 h-7 rounded-full bg-[#F7931A] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
-                    ₿
-                  </span>
-                  <span className="w-7 h-7 rounded-full bg-[#627EEA] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
-                    ♦
-                  </span>
-                  <span className="w-7 h-7 rounded-full bg-[#26A17B] text-white text-xs font-black flex items-center justify-center border border-white/20 shadow">
-                    ₮
-                  </span>
-                </div>
-              ) : activePromo.kind === 'tradingview' ? (
-                <AiAnalysisGraphic />
-              ) : activePromo.kind === 'amy' ? (
-                <div className="w-16 h-14 rounded-xl bg-gradient-to-br from-[#6366F1]/30 to-[#FF444F]/25 border border-white/15 flex items-center justify-center shrink-0">
-                  <Sparkles className="w-6 h-6 text-[#A49BFF]" />
-                </div>
-              ) : (
-                <CrashBoomGraphic />
-              )}
-            </button>
+                  {slide.kind === 'dxn' ? (
+                    <div className="relative w-24 h-14 shrink-0 flex items-center justify-end gap-1" aria-hidden="true">
+                      <span className="w-7 h-7 rounded-full bg-[#F7931A] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                        ₿
+                      </span>
+                      <span className="w-7 h-7 rounded-full bg-[#627EEA] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                        ♦
+                      </span>
+                      <span className="w-7 h-7 rounded-full bg-[#26A17B] text-white text-xs font-black flex items-center justify-center border border-white/20 shadow">
+                        ₮
+                      </span>
+                    </div>
+                  ) : slide.kind === 'tradingview' ? (
+                    <AiAnalysisGraphic />
+                  ) : slide.kind === 'amy' ? (
+                    <div className="w-16 h-14 rounded-xl bg-gradient-to-br from-[#6366F1]/30 to-[#FF444F]/25 border border-white/15 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-6 h-6 text-[#A49BFF]" />
+                    </div>
+                  ) : (
+                    <CrashBoomGraphic />
+                  )}
+                </button>
+              ))}
+            </div>
 
             <button
               type="button"
               onClick={() => setPromoDismissed(true)}
               aria-label="Dismiss promo"
-              className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-[#2B303D] hover:bg-[#383E4F] text-white/80 flex items-center justify-center cursor-pointer"
+              className="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full bg-[#2B303D] hover:bg-[#383E4F] text-white/80 flex items-center justify-center cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

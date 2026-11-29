@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   RefreshCw,
   Plus,
@@ -14,7 +14,7 @@ import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
 import { SparklineSvg } from '../components/SparklineSvg';
-import { CryptoCircleBadge, DxnCandlesGraphic } from '../components/DerivBadges';
+import { CryptoCircleBadge, DxnCandlesGraphic, AiAnalysisGraphic } from '../components/DerivBadges';
 import { TransferScreen, DepositSheet } from '../components/CashierFlows';
 import type { ExchangePair } from '../types';
 
@@ -119,6 +119,17 @@ export const ExchangeHub: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [dxnSlide, setDxnSlide] = useState(0);
+  const [dxnPaused, setDxnPaused] = useState(false);
+  const dxnTouchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (dxnPaused) return;
+    const id = setInterval(() => {
+      setDxnSlide((prev) => (prev + 1) % 3);
+    }, 4200);
+    return () => clearInterval(id);
+  }, [dxnPaused]);
 
   const spotBalances = useMemo(() => {
     const raw =
@@ -733,30 +744,131 @@ export const ExchangeHub: React.FC = () => {
                 </button>
               </div>
 
-              {/* DXN Banner Card matching screenshots */}
-              <button
-                type="button"
-                onClick={() => {
-                  setLimitPrice(String(activePairObj.price));
-                  setAdvancedOpen(true);
+              {/* Auto-sliding DXN Promo Carousel matching Home tab */}
+              <div
+                className="mt-4"
+                onMouseEnter={() => setDxnPaused(true)}
+                onMouseLeave={() => setDxnPaused(false)}
+                onTouchStart={(e) => {
+                  setDxnPaused(true);
+                  dxnTouchStartX.current = e.touches[0]?.clientX ?? null;
                 }}
-                className="w-full mt-4 rounded-2xl bg-gradient-to-r from-[#2D0D13] via-[#1C0E13] to-[#121318] text-white p-4 border border-[#3A1E24] flex items-center justify-between gap-3 text-left cursor-pointer hover:border-[#FF444F]/40 transition-colors"
+                onTouchEnd={(e) => {
+                  const startX = dxnTouchStartX.current;
+                  const endX = e.changedTouches[0]?.clientX ?? null;
+                  if (startX !== null && endX !== null && Math.abs(endX - startX) > 36) {
+                    setDxnSlide((prev) => (endX - startX < 0 ? (prev + 1) % 3 : (prev - 1 + 3) % 3));
+                  }
+                  dxnTouchStartX.current = null;
+                  setDxnPaused(false);
+                }}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9.5px] font-black tracking-tight leading-none">
-                      DXN
-                    </span>
-                    <h3 className="font-display text-[14.5px] font-bold text-white truncate">
-                      Trade bigger, hold longer
-                    </h3>
+                <div className="rounded-2xl overflow-hidden border border-[#3A1E24]">
+                  <div
+                    className="flex transition-transform duration-500 ease-out"
+                    style={{ transform: `translateX(-${dxnSlide * 100}%)` }}
+                  >
+                    {/* Slide 0: DXN Futures */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLimitPrice(String(activePairObj.price));
+                        setAdvancedOpen(true);
+                      }}
+                      className="w-full shrink-0 bg-gradient-to-r from-[#2D0D13] via-[#1C0E13] to-[#121318] text-white p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9.5px] font-black tracking-tight leading-none">
+                            DXN
+                          </span>
+                          <h3 className="font-display text-[14.5px] font-bold text-white truncate">
+                            Trade bigger, hold longer
+                          </h3>
+                        </div>
+                        <p className="text-[11.5px] text-white/80 leading-snug mt-1.5">
+                          Open positions worth up to 50x your balance, long or short. Hold as long as you like - no expiry.
+                        </p>
+                      </div>
+                      <DxnCandlesGraphic />
+                    </button>
+
+                    {/* Slide 1: Spot Crypto Swaps */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSheetQuote(quoteFilter);
+                        setPairSheetOpen(true);
+                      }}
+                      className="w-full shrink-0 bg-gradient-to-r from-[#2A1015] via-[#1C141A] to-[#171A21] text-white p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9.5px] font-black tracking-tight leading-none">
+                            SPOT
+                          </span>
+                          <h3 className="font-display text-[14.5px] font-bold text-white truncate">
+                            Swap 38+ crypto pairs 24/7
+                          </h3>
+                        </div>
+                        <p className="text-[11.5px] text-white/80 leading-snug mt-1.5">
+                          Buy and sell BTC, ETH, SOL, and USDT instantly with real-time pricing and zero expiry.
+                        </p>
+                      </div>
+                      <div className="relative w-20 h-14 shrink-0 flex items-center justify-end gap-1" aria-hidden="true">
+                        <span className="w-7 h-7 rounded-full bg-[#F7931A] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                          ₿
+                        </span>
+                        <span className="w-7 h-7 rounded-full bg-[#627EEA] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
+                          ♦
+                        </span>
+                        <span className="w-7 h-7 rounded-full bg-[#26A17B] text-white text-xs font-black flex items-center justify-center border border-white/20 shadow">
+                          ₮
+                        </span>
+                      </div>
+                    </button>
+
+                    {/* Slide 2: Limit Orders & Pro Order Book */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLimitPrice(String(activePairObj.price));
+                        setAdvancedOpen(true);
+                      }}
+                      className="w-full shrink-0 bg-gradient-to-r from-[#1A1C2A] via-[#211E30] to-[#181B22] text-white p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-[#00A878] text-white text-[9.5px] font-black tracking-tight leading-none">
+                            PRO
+                          </span>
+                          <h3 className="font-display text-[14.5px] font-bold text-white truncate">
+                            Limit orders &amp; live order book
+                          </h3>
+                        </div>
+                        <p className="text-[11.5px] text-white/80 leading-snug mt-1.5">
+                          Set your exact target price and track depth charts across all spot pairs.
+                        </p>
+                      </div>
+                      <AiAnalysisGraphic />
+                    </button>
                   </div>
-                  <p className="text-[11.5px] text-white/80 leading-snug mt-1.5">
-                    Open positions worth up to 50x your balance, long or short. Hold as long as you like - no expiry.
-                  </p>
                 </div>
-                <DxnCandlesGraphic />
-              </button>
+
+                <div className="flex items-center justify-center gap-1.5 mt-2.5">
+                  {[0, 1, 2].map((idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      aria-label={`Exchange promo slide ${idx + 1}`}
+                      onClick={() => setDxnSlide(idx)}
+                      className={`h-1 rounded-full transition-all cursor-pointer ${
+                        dxnSlide === idx ? 'w-5 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
             </section>
 
             {/* Right Column: Markets Preview + View More */}

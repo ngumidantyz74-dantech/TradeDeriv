@@ -331,21 +331,59 @@ export async function broadcastAnnouncementEmailsToRegisteredUsers(params: {
   severity: string;
   issuedAtIso: string;
   attachments: ParsedAnnouncementAttachment[];
+  recipientMode?: 'all' | 'selected';
+  recipientUserIds?: number[];
+  scopeWhere?: string;
+  scopeParams?: unknown[];
 }): Promise<{
   totalRecipients: number;
   sentCount: number;
   queuedCount: number;
   failedCount: number;
 }> {
-  const { req, announcementId, title, message, severity, issuedAtIso, attachments } = params;
+  const {
+    req,
+    announcementId,
+    title,
+    message,
+    severity,
+    issuedAtIso,
+    attachments,
+    recipientMode = 'all',
+    recipientUserIds = [],
+    scopeWhere = '1=1',
+    scopeParams = [],
+  } = params;
+
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(recipientUserIds) ? recipientUserIds : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(0, 5000);
+
+  if (recipientMode === 'selected' && cleanIds.length === 0) {
+    return { totalRecipients: 0, sentCount: 0, queuedCount: 0, failedCount: 0 };
+  }
+
+  const sqlParams: unknown[] = [...scopeParams];
+  let idFilterClause = '';
+  if (recipientMode === 'selected') {
+    sqlParams.push(cleanIds);
+    idFilterClause = `AND u.id = ANY($${sqlParams.length}::int[])`;
+  }
 
   const rows = await query<{ email: string; full_name: string }>(
-    `SELECT DISTINCT ON (LOWER(TRIM(email))) LOWER(TRIM(email)) AS email, full_name
-     FROM users
-     WHERE COALESCE(status, 'active') = 'active'
-       AND email LIKE '%@%'
-       AND email NOT LIKE '%.local'
-     ORDER BY LOWER(TRIM(email)), id ASC`
+    `SELECT DISTINCT ON (LOWER(TRIM(u.email))) LOWER(TRIM(u.email)) AS email, u.full_name
+     FROM users u
+     WHERE (${scopeWhere})
+       AND COALESCE(u.status, 'active') = 'active'
+       AND u.email LIKE '%@%'
+       AND u.email NOT LIKE '%.local'
+       ${idFilterClause}
+     ORDER BY LOWER(TRIM(u.email)), u.id ASC`,
+    sqlParams
   );
 
   if (rows.length === 0) {

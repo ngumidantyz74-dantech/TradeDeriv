@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   LayoutDashboard,
   DollarSign,
@@ -266,9 +266,24 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [annMsg, setAnnMsg] = useState('');
   const [annSeverity, setAnnSeverity] = useState<'info' | 'important' | 'warning'>('info');
   const [annSendEmail, setAnnSendEmail] = useState(true);
+  const [annRecipientMode, setAnnRecipientMode] = useState<'all' | 'selected'>('all');
+  const [annSelectedUserIds, setAnnSelectedUserIds] = useState<number[]>([]);
+  const [annRecipientSearch, setAnnRecipientSearch] = useState('');
+  const [annRecipientsList, setAnnRecipientsList] = useState<
+    Array<{
+      id: number;
+      email: string;
+      full_name?: string;
+      status?: string;
+      role?: string;
+      deriv_client_id?: string | null;
+      email_verified?: boolean;
+    }>
+  >([]);
   const [annPreviewOpen, setAnnPreviewOpen] = useState(false);
   const [annPublishing, setAnnPublishing] = useState(false);
   const [annDragOver, setAnnDragOver] = useState(false);
+  const annFileInputRef = useRef<HTMLInputElement | null>(null);
   const [annAttachments, setAnnAttachments] = useState<
     Array<{ id: string; name: string; mimeType: string; sizeBytes: number; ext: string; contentBase64: string }>
   >([]);
@@ -347,8 +362,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       const canDash = superFlag || permissions.includes('dashboard.view');
       const canCashier = superFlag || permissions.includes('transactions.view');
       const canDevices = superFlag || permissions.includes('devices.view');
+      const canSettings = superFlag || permissions.includes('settings.manage');
 
-      const [ov, cash, comm, adminsRes, rolesRes, devRes, sessRes, ownRes] = await Promise.all([
+      const [ov, cash, comm, adminsRes, rolesRes, devRes, sessRes, ownRes, annRecRes] = await Promise.all([
         canDash ? adminFetch('/api/admin/overview') : Promise.resolve(null),
         canCashier ? adminFetch('/api/admin/cashier-logs').catch(() => ({ transactions: [] })) : Promise.resolve({ transactions: [] }),
         superFlag
@@ -363,6 +379,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
         superFlag
           ? adminFetch<{ clients: any[] }>('/api/admin/ownership/clients').catch(() => ({ clients: [] }))
           : Promise.resolve({ clients: [] }),
+        canSettings
+          ? adminFetch<{ recipients: any[] }>('/api/admin/announcements/recipients').catch(() => ({ recipients: [] }))
+          : Promise.resolve({ recipients: [] }),
       ]);
 
       setOverview(ov);
@@ -384,6 +403,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       setDevicesList(devRes.devices || []);
       setSessionsList(sessRes.sessions || []);
       setOwnershipClients(ownRes.clients || []);
+      setAnnRecipientsList(annRecRes.recipients || []);
       setServerTrades(null);
 
       const uMap: Record<number, string> = {};
@@ -4709,13 +4729,45 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   ? `${(bytes / 1024).toFixed(1)} KB`
                   : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 
-            const handlePickAnnouncementFiles = async (fileList: FileList | null) => {
-              if (!fileList || fileList.length === 0) return;
-              const files = Array.from(fileList);
+            const readFileToBase64 = async (file: File): Promise<string> => {
+              if (typeof file.arrayBuffer === 'function') {
+                const buf = await file.arrayBuffer();
+                const bytes = new Uint8Array(buf);
+                if (bytes.byteLength === 0) return '';
+                const chunkSize = 0x8000;
+                let binary = '';
+                for (let i = 0; i < bytes.length; i += chunkSize) {
+                  binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+                }
+                return btoa(binary);
+              }
+              const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => reject(new Error('Failed to read file'));
+                reader.readAsDataURL(file);
+              });
+              const commaIdx = dataUrl.indexOf(',');
+              return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            };
+
+            const handlePickAnnouncementFiles = async (inputFiles: FileList | File[] | null) => {
+              const files = inputFiles ? Array.from(inputFiles) : [];
+              if (files.length === 0) return;
+
               let runningBytes = totalAnnBytes;
+              let currentCount = annAttachments.length;
               const nextItems: typeof annAttachments = [];
 
               for (const file of files) {
+                if (currentCount + nextItems.length >= 15) {
+                  flash('Maximum of 15 attachments per announcement reached.', 'err');
+                  break;
+                }
+                if (file.size <= 0) {
+                  flash(`Cannot attach "${file.name}": file is empty (0 B).`, 'err');
+                  continue;
+                }
                 if (runningBytes + file.size > MAX_ANN_BYTES) {
                   flash(
                     `Cannot attach "${file.name}": combined attachments cannot exceed 10 MB.`,
@@ -4724,15 +4776,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   continue;
                 }
                 try {
-                  const dataUrl = await new Promise<string>((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(String(reader.result || ''));
-                    reader.onerror = () => reject(new Error('Failed to read file'));
-                    reader.readAsDataURL(file);
-                  });
-                  const commaIdx = dataUrl.indexOf(',');
-                  const contentBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-                  if (!contentBase64) continue;
+                  const contentBase64 = await readFileToBase64(file);
+                  if (!contentBase64) {
+                    flash(`Cannot attach "${file.name}": file content is empty.`, 'err');
+                    continue;
+                  }
                   const parts = file.name.split('.');
                   const ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase().slice(0, 8) : 'FILE';
                   runningBytes += file.size;
@@ -4751,7 +4799,63 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
               if (nextItems.length > 0) {
                 setAnnAttachments((prev) => [...prev, ...nextItems].slice(0, 15));
+                flash(`Attached ${nextItems.length} file${nextItems.length === 1 ? '' : 's'}`);
               }
+            };
+
+            const rawRecipientsSource =
+              annRecipientsList.length > 0
+                ? annRecipientsList
+                : (overview?.users || []).filter(
+                    (u: any) =>
+                      typeof u.email === 'string' &&
+                      u.email.includes('@') &&
+                      !u.email.toLowerCase().endsWith('.local')
+                  );
+
+            const deliverableRecipients = rawRecipientsSource.filter(
+              (u: any) => (u.status || 'active') === 'active'
+            );
+
+            const qRec = annRecipientSearch.trim().toLowerCase();
+            const filteredRecipients = deliverableRecipients.filter((u: any) => {
+              if (!qRec) return true;
+              return (
+                String(u.full_name || '').toLowerCase().includes(qRec) ||
+                String(u.email || '').toLowerCase().includes(qRec) ||
+                String(u.deriv_client_id || '').toLowerCase().includes(qRec)
+              );
+            });
+
+            const selectedSet = new Set(annSelectedUserIds);
+            const activeSelectedCount = deliverableRecipients.filter((u: any) => selectedSet.has(Number(u.id))).length;
+
+            const toggleRecipientOneByOne = (uid: number) => {
+              setAnnRecipientMode('selected');
+              setAnnSelectedUserIds((prev) =>
+                prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+              );
+            };
+
+            const selectAllRecipientsBulk = () => {
+              setAnnRecipientMode('selected');
+              setAnnSelectedUserIds(deliverableRecipients.map((u: any) => Number(u.id)));
+            };
+
+            const selectFilteredRecipientsBulk = () => {
+              setAnnRecipientMode('selected');
+              setAnnSelectedUserIds((prev) => {
+                const next = new Set(prev);
+                for (const u of filteredRecipients) {
+                  next.add(Number(u.id));
+                }
+                return Array.from(next);
+              });
+            };
+
+            const clearSelectedRecipients = () => {
+              setAnnRecipientMode('selected');
+              setAnnSelectedUserIds([]);
             };
 
             const previewBadge =
@@ -4770,6 +4874,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       flash('Total attachment size exceeds 10 MB limit.', 'err');
                       return;
                     }
+                    if (annSendEmail && annRecipientMode === 'selected' && activeSelectedCount === 0) {
+                      flash('Select at least one recipient email or switch to All Active Users.', 'err');
+                      return;
+                    }
                     setAnnPublishing(true);
                     setAnnLastResult(null);
                     try {
@@ -4780,6 +4888,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           message: annMsg,
                           severity: annSeverity,
                           sendEmail: annSendEmail,
+                          recipientMode: annRecipientMode,
+                          recipientUserIds:
+                            annSendEmail && annRecipientMode === 'selected' ? annSelectedUserIds : [],
                           attachments: annAttachments.map(({ name, mimeType, sizeBytes, contentBase64 }) => ({
                             name,
                             mimeType,
@@ -4802,10 +4913,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           failedCount: Number(res.emailDispatch.failedCount || 0),
                         });
                         if (sent > 0) {
-                          flash(`Announcement published & emailed to ${sent}/${total} registered accounts`);
+                          flash(`Announcement published & emailed to ${sent}/${total} selected account(s)`);
                         } else if (queued > 0) {
                           flash(
-                            `Announcement published & queued for ${queued}/${total} registered accounts (configure BREVO_API_KEY for live email dispatch)`
+                            `Announcement published & queued for ${queued}/${total} account(s) (configure BREVO_API_KEY for live email dispatch)`
                           );
                         } else {
                           flash('Announcement published (no eligible active recipient emails found)');
@@ -4830,7 +4941,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <div>
                         <h3 className="text-sm font-bold text-white">Broadcast Announcement &amp; Deriv Email</h3>
                         <p className="text-[11px] text-slate-400">
-                          Publishes in-app and sends a branded Deriv notice to all registered emails with up to 10 MB attachments (all formats).
+                          Publishes in-app and emails selected or all registered accounts with up to 10 MB attachments (all formats).
                         </p>
                       </div>
                     </div>
@@ -4875,7 +4986,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white resize-y"
                   />
 
-                  {/* All-Formats <= 10MB Attachment Picker */}
+                  {/* All-Formats <= 10MB Attachment Picker (explicit button + accessible file input + drag-drop) */}
                   <div
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -4885,7 +4996,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     onDrop={(e) => {
                       e.preventDefault();
                       setAnnDragOver(false);
-                      handlePickAnnouncementFiles(e.dataTransfer.files);
+                      void handlePickAnnouncementFiles(e.dataTransfer.files);
                     }}
                     className={`rounded-xl border border-dashed p-3.5 transition-colors ${
                       annDragOver
@@ -4893,26 +5004,32 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         : 'border-[#2A2F3D] bg-[#111319]/80'
                     }`}
                   >
+                    <input
+                      ref={annFileInputRef}
+                      type="file"
+                      multiple
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        void handlePickAnnouncementFiles(picked);
+                      }}
+                      className="sr-only"
+                      aria-label="Upload announcement attachments"
+                    />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer hover:text-white">
-                        <span className="px-3 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] inline-flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => annFileInputRef.current?.click()}
+                          className="px-3.5 py-2 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] hover:border-[#FF444F]/60 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
                           <Upload className="w-3.5 h-3.5 text-[#FF444F]" />
-                          <span>Attach Files</span>
-                        </span>
-                        <input
-                          type="file"
-                          multiple
-                          accept="*/*"
-                          onChange={(e) => {
-                            handlePickAnnouncementFiles(e.target.files);
-                            e.target.value = '';
-                          }}
-                          className="hidden"
-                        />
-                        <span className="text-[11px] font-normal text-slate-400">
+                          <span>Upload / Attach Files</span>
+                        </button>
+                        <span className="text-[11px] text-slate-400">
                           All formats accepted (PDF, images, XML, docs, archives) · Max 10 MB total
                         </span>
-                      </label>
+                      </div>
 
                       <span
                         className={`text-[11px] font-mono font-semibold ${
@@ -4951,6 +5068,163 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     )}
                   </div>
 
+                  {/* Recipient Selection Pane (One-by-One and/or Bulk) */}
+                  {annSendEmail && (
+                    <div className="rounded-xl border border-[#2A2F3D] bg-[#111319]/90 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Users className="w-4 h-4 text-[#FF444F]" />
+                          <div>
+                            <p className="text-xs font-bold text-white">Email Recipients</p>
+                            <p className="text-[11px] text-slate-400">
+                              Send in bulk to all registered clients or choose individual recipients one by one.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex items-center rounded-lg bg-[#181C25] border border-[#2A2F3D] p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setAnnRecipientMode('all')}
+                            className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                              annRecipientMode === 'all'
+                                ? 'bg-[#FF444F] text-white'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            All Users (Bulk · {deliverableRecipients.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAnnRecipientMode('selected')}
+                            className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                              annRecipientMode === 'selected'
+                                ? 'bg-[#FF444F] text-white'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            Select Recipients ({activeSelectedCount})
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="relative flex-1 min-w-[200px]">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                          <input
+                            type="text"
+                            value={annRecipientSearch}
+                            onChange={(e) => setAnnRecipientSearch(e.target.value)}
+                            placeholder="Search recipient by name, email, or client ID..."
+                            className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#181C25] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={selectAllRecipientsBulk}
+                            disabled={deliverableRecipients.length === 0}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
+                          >
+                            Select All ({deliverableRecipients.length})
+                          </button>
+                          {qRec && (
+                            <button
+                              type="button"
+                              onClick={selectFilteredRecipientsBulk}
+                              disabled={filteredRecipients.length === 0}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
+                            >
+                              Add Filtered ({filteredRecipients.length})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={clearSelectedRecipients}
+                            disabled={activeSelectedCount === 0 && annRecipientMode !== 'selected'}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-300 font-semibold disabled:opacity-40 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-56 overflow-y-auto rounded-lg border border-[#2A2F3D] bg-[#181C25] divide-y divide-[#2A2F3D]/70">
+                        {filteredRecipients.length === 0 ? (
+                          <div className="px-3.5 py-5 text-center text-xs text-slate-400">
+                            {deliverableRecipients.length === 0
+                              ? 'No active registered users with deliverable email addresses found.'
+                              : 'No recipients match your search.'}
+                          </div>
+                        ) : (
+                          filteredRecipients.map((u: any) => {
+                            const uid = Number(u.id);
+                            const isChecked = annRecipientMode === 'all' || selectedSet.has(uid);
+                            return (
+                              <label
+                                key={uid}
+                                className={`flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                                  isChecked ? 'bg-[#FF444F]/[0.06] hover:bg-[#FF444F]/10' : 'hover:bg-white/[0.03]'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2.5 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {
+                                      if (annRecipientMode === 'all') {
+                                        // Clicking a row from All mode switches to Selected with everyone except this row, or selects this row
+                                        setAnnRecipientMode('selected');
+                                        setAnnSelectedUserIds(
+                                          deliverableRecipients
+                                            .map((r: any) => Number(r.id))
+                                            .filter((id: number) => id !== uid)
+                                        );
+                                      } else {
+                                        toggleRecipientOneByOne(uid);
+                                      }
+                                    }}
+                                    className="rounded border-[#2A2F3D] accent-[#FF444F] shrink-0"
+                                  />
+                                  <span className="min-w-0">
+                                    <span className="block font-semibold text-white truncate">
+                                      {u.full_name || u.email}
+                                    </span>
+                                    <span className="block text-[11px] text-slate-400 truncate">
+                                      {u.email}
+                                      {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span className="flex items-center gap-1.5 shrink-0">
+                                  {u.role && u.role !== 'user' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#111319] border border-[#2A2F3D] text-[10px] uppercase text-slate-300">
+                                      {u.role}
+                                    </span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                                    active
+                                  </span>
+                                </span>
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <span>
+                          {annRecipientMode === 'all'
+                            ? `Bulk broadcast active: all ${deliverableRecipients.length} active registered recipient(s) will receive this email.`
+                            : activeSelectedCount > 0
+                              ? `${activeSelectedCount} of ${deliverableRecipients.length} recipient(s) selected.`
+                              : 'No recipients selected yet — click checkboxes above or use Select All.'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
                       <input
@@ -4959,21 +5233,27 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         onChange={(e) => setAnnSendEmail(e.target.checked)}
                         className="rounded border-[#2A2F3D] accent-[#FF444F]"
                       />
-                      <span>Send Deriv email broadcast to all registered accounts</span>
+                      <span>Send Deriv email via Brevo</span>
                     </label>
 
                     <button
                       type="submit"
-                      disabled={annPublishing || totalAnnBytes > MAX_ANN_BYTES}
+                      disabled={
+                        annPublishing ||
+                        totalAnnBytes > MAX_ANN_BYTES ||
+                        (annSendEmail && annRecipientMode === 'selected' && activeSelectedCount === 0)
+                      }
                       className="px-5 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#e33b46] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>
                         {annPublishing
                           ? 'Publishing & Sending...'
-                          : annSendEmail
-                            ? 'Publish & Email All Users'
-                            : 'Publish Only'}
+                          : !annSendEmail
+                            ? 'Publish Only'
+                            : annRecipientMode === 'selected'
+                              ? `Publish & Email ${activeSelectedCount} Selected`
+                              : `Publish & Email All (${deliverableRecipients.length})`}
                       </span>
                     </button>
                   </div>

@@ -43,9 +43,19 @@ export const OptionsHub: React.FC = () => {
   const [tradeFilter, setTradeFilter] = useState<'Deriv Trader' | 'Deriv Bot' | 'SmartTrader'>('Deriv Trader');
   const [resetting, setResetting] = useState(false);
   const [featuredSlide, setFeaturedSlide] = useState<0 | 1>(0);
+  const [featuredPaused, setFeaturedPaused] = useState(false);
+  const featuredTouchStartX = useRef<number | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
   const sparkHistoryRef = useRef<Record<string, number[]>>({});
+
+  useEffect(() => {
+    if (featuredPaused) return;
+    const id = setInterval(() => {
+      setFeaturedSlide((prev) => (prev === 0 ? 1 : 0));
+    }, 4200);
+    return () => clearInterval(id);
+  }, [featuredPaused]);
 
   useEffect(() => {
     for (const spec of MOST_TRADED_SPECS) {
@@ -256,66 +266,125 @@ export const OptionsHub: React.FC = () => {
         </div>
       </section>
 
-      {/* Featured Stacked Carousel matching Screenshot 105341 & 114724 */}
+      {/* Auto-sliding Featured Stacked Carousel matching Home tab */}
       <section className="px-4 sm:px-8 mt-6">
         <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">Featured</h2>
-        <div className="max-w-md mx-auto lg:mx-0 lg:max-w-xl">
+        <div
+          className="max-w-md mx-auto lg:mx-0 lg:max-w-xl"
+          onMouseEnter={() => setFeaturedPaused(true)}
+          onMouseLeave={() => setFeaturedPaused(false)}
+          onTouchStart={(e) => {
+            setFeaturedPaused(true);
+            featuredTouchStartX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startX = featuredTouchStartX.current;
+            const endX = e.changedTouches[0]?.clientX ?? null;
+            if (startX !== null && endX !== null && Math.abs(endX - startX) > 36) {
+              setFeaturedSlide((prev) => (prev === 0 ? 1 : 0));
+            }
+            featuredTouchStartX.current = null;
+            setFeaturedPaused(false);
+          }}
+        >
           <div className="mx-3 h-2 rounded-t-2xl bg-[#E5E7EB] dark:bg-[#1E222B] border-t border-x border-slate-200 dark:border-white/[0.08]" />
           <div className="rounded-2xl overflow-hidden bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.08]">
-            <div className="p-3.5 pb-0">
-              <div className="rounded-xl overflow-hidden">
-                {featuredSlide === 0 ? <TradeOnGoldGraphic /> : <AccumulatorCoinGraphic />}
-              </div>
-            </div>
-
-            <div className="p-4">
-              <h3 className="font-display text-[17px] font-bold text-[#111319] dark:text-white">
-                {featuredSlide === 0 ? 'Trade on Gold' : 'Accumulators'}
-              </h3>
-              <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
-                {featuredSlide === 0
-                  ? "Predict whether gold prices will rise or fall. Trade one of the world's most popular commodities, available 24/5."
-                  : 'Grow your stake up to 5% per tick with instant stop & take profit.'}
-              </p>
-
-              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/[0.06] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
-                    {featuredSlide === 0 ? '24/5 trading' : 'Up to 5%/tick'}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
-                    From 1 USD
-                  </span>
+            <div
+              className="flex transition-transform duration-500 ease-out"
+              style={{ transform: `translateX(-${featuredSlide * 100}%)` }}
+            >
+              {/* Slide 0: Trade on Gold */}
+              <div className="w-full shrink-0">
+                <div className="p-3.5 pb-0">
+                  <div className="rounded-xl overflow-hidden">
+                    <TradeOnGoldGraphic />
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (featuredSlide === 0) {
-                      setSelectedSymbol('frxXAUUSD');
-                      setTradePreset({ symbol: 'frxXAUUSD', contractType: 'CALL' });
-                    } else {
-                      setTradePreset({ symbol: '1HZ100V', contractType: 'ACCU', growthRate: 0.02 });
-                    }
-                    setActiveTab('mt5-tv');
-                  }}
-                  className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/75 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
-                >
-                  Trade now
-                </button>
+                <div className="p-4">
+                  <h3 className="font-display text-[17px] font-bold text-[#111319] dark:text-white">
+                    Trade on Gold
+                  </h3>
+                  <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
+                    Predict whether gold prices will rise or fall. Trade one of the world&apos;s most popular commodities, available 24/5.
+                  </p>
+
+                  <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
+                        24/5 trading
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
+                        From 1 USD
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSymbol('frxXAUUSD');
+                        setTradePreset({ symbol: 'frxXAUUSD', contractType: 'CALL' });
+                        setActiveTab('mt5-tv');
+                      }}
+                      className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/75 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
+                    >
+                      Trade now
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Slide 1: Accumulators */}
+              <div className="w-full shrink-0">
+                <div className="p-3.5 pb-0">
+                  <div className="rounded-xl overflow-hidden">
+                    <AccumulatorCoinGraphic />
+                  </div>
+                </div>
+
+                <div className="p-4">
+                  <h3 className="font-display text-[17px] font-bold text-[#111319] dark:text-white">
+                    Accumulators
+                  </h3>
+                  <p className="text-[13px] text-[#525866] dark:text-[#9BA3B0] mt-1 leading-snug">
+                    Grow your stake up to 5% per tick with instant stop &amp; take profit.
+                  </p>
+
+                  <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
+                        Up to 5%/tick
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]">
+                        From 1 USD
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTradePreset({ symbol: '1HZ100V', contractType: 'ACCU', growthRate: 0.02 });
+                        setActiveTab('mt5-tv');
+                      }}
+                      className="px-4 py-1.5 rounded-full border border-slate-700 dark:border-white/75 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold text-[#111319] dark:text-white cursor-pointer"
+                    >
+                      Trade now
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-center gap-1.5 mt-3">
+          <div className="flex items-center justify-center gap-1.5 mt-2.5">
             {([0, 1] as const).map((idx) => (
               <button
                 key={idx}
                 type="button"
                 aria-label={`Featured option ${idx + 1}`}
                 onClick={() => setFeaturedSlide(idx)}
-                className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
-                  featuredSlide === idx ? 'bg-[#111319] dark:bg-white' : 'bg-[#D1D5DB] dark:bg-white/25'
+                className={`h-1 rounded-full transition-all cursor-pointer ${
+                  featuredSlide === idx ? 'w-5 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
                 }`}
               />
             ))}

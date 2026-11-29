@@ -739,41 +739,6 @@ export const BotContractTypeIcon: React.FC<{
   );
 };
 
-function formatTransactionSymbol(symbol?: string | null): string {
-  const raw = String(symbol || '').trim();
-  if (!raw) return '—';
-  const up = raw.toUpperCase();
-  if (up.startsWith('FRX')) return up.slice(3);
-  if (up.startsWith('CRY')) return up.slice(3);
-  if (up.startsWith('OTC_')) return up.slice(4);
-  return raw;
-}
-
-function formatCompactContractLabel(
-  contractType?: string | null,
-  side?: string | null,
-  barrier?: string | number | null
-): string {
-  const ct = String(contractType || side || '').toUpperCase().trim();
-  const bStr = barrier !== undefined && barrier !== null && String(barrier).trim() !== '' ? String(barrier).trim() : '';
-  if (ct === 'DIGITMATCH' || ct === 'MATCH') return `Matches${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'DIGITDIFF' || ct === 'DIFF') return `Differs${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'DIGITOVER' || ct === 'OVER') return `Over${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'DIGITUNDER' || ct === 'UNDER') return `Under${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'DIGITEVEN' || ct === 'EVEN') return 'Even';
-  if (ct === 'DIGITODD' || ct === 'ODD') return 'Odd';
-  if (ct === 'CALL' || ct === 'CALLE' || ct === 'RISE') return 'Rise';
-  if (ct === 'PUT' || ct === 'PUTE' || ct === 'FALL') return 'Fall';
-  if (ct === 'HIGHER') return `Higher${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'LOWER') return `Lower${bStr ? ` ${bStr}` : ''}`;
-  if (ct === 'TICKHIGH') return 'High Tick';
-  if (ct === 'TICKLOW') return 'Low Tick';
-  if (ct === 'ACCU') return `Accu${bStr ? ` ${(Number(bStr) * 100).toFixed(0)}%` : ''}`;
-  if (ct === 'MULTUP' || ct === 'BUY') return 'Mult Up';
-  if (ct === 'MULTDOWN' || ct === 'SELL') return 'Mult Down';
-  return ct || 'Trade';
-}
-
 export const TradeTypeCell: React.FC<{
   symbol?: string | null;
   contractType?: string | null;
@@ -781,31 +746,17 @@ export const TradeTypeCell: React.FC<{
   barrier?: string | number | null;
   size?: 'sm' | 'md';
   iconClassName?: string;
-}> = ({ symbol, contractType, side, barrier, size = 'sm', iconClassName = 'w-4 h-4 shrink-0' }) => {
-  const displaySym = formatTransactionSymbol(symbol);
-  const displayContract = formatCompactContractLabel(contractType, side, barrier);
-  return (
-    <div className="inline-flex items-center gap-2 min-w-0 max-w-full">
-      <div className="inline-flex items-center gap-1.5 shrink-0">
-        <BotInstrumentIcon symbol={symbol} size={size} />
-        <BotContractTypeIcon
-          contractType={contractType}
-          side={side}
-          barrier={barrier}
-          className={iconClassName}
-        />
-      </div>
-      <div className="min-w-0 leading-tight">
-        <p className="font-mono-num text-[11px] font-bold text-[#111319] dark:text-white truncate">
-          {displaySym}
-        </p>
-        <p className="text-[10px] font-medium text-[#64748B] dark:text-slate-400 truncate">
-          {displayContract}
-        </p>
-      </div>
-    </div>
-  );
-};
+}> = ({ symbol, contractType, side, barrier, size = 'sm', iconClassName = 'w-4 h-4 shrink-0' }) => (
+  <div className="inline-flex items-center gap-2 shrink-0">
+    <BotInstrumentIcon symbol={symbol} size={size} />
+    <BotContractTypeIcon
+      contractType={contractType}
+      side={side}
+      barrier={barrier}
+      className={iconClassName}
+    />
+  </div>
+);
 
 
 
