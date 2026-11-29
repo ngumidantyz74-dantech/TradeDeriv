@@ -583,15 +583,17 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   const isRealMode = accountMode === 'real';
   const isModeDbLocked = isRealMode ? Boolean(userRealWallets.db_locked) : Boolean(userDemoWallets.db_locked);
   const isDbLocked = isModeDbLocked || Boolean(matchingAcc?.balance_locked_by_admin);
-  // Active unlocked Deriv Options accounts (Demo OR Real) execute via live Deriv API;
-  // Admin-locked or altered balances execute purely on mock/DB settlement.
+  // Active unlocked REAL Deriv Options accounts execute via genuine live Deriv API;
+  // Demo accounts & admin-locked balances execute via Demo/DB settlement.
   const hasUnlockedDerivAcc =
+    isRealMode &&
     effectiveBucket === 'options' &&
     Boolean(matchingAcc) &&
     !isDbLocked &&
     (matchingAcc?.platform === 'deriv' || !matchingAcc?.platform);
 
   const shouldAttemptDerivApi =
+    isRealMode &&
     effectiveBucket === 'options' &&
     Boolean(targetAccId) &&
     !isDbLocked &&
@@ -995,10 +997,15 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
             [input.userId]
           );
 
-      const availDemoOptions =
-        demoAccRow && demoAccRow.balance_locked_by_admin
-          ? Math.max(Number(demoAccRow.last_known_balance || 0), Number(dw.options || 0))
-          : Number(dw.options || 0);
+      const accBalNum = Number(demoAccRow?.last_known_balance ?? 0);
+      const dwBalNum = Number(dw.options ?? 0);
+      const availDemoOptions = demoAccRow
+        ? demoAccRow.balance_locked_by_admin
+          ? Math.max(accBalNum, dwBalNum)
+          : accBalNum > 0 || dwBalNum === 0
+            ? accBalNum
+            : dwBalNum
+        : dwBalNum;
       if (availDemoOptions < stake) {
         throw new Error(
           `Insufficient Demo Options balance ($${availDemoOptions.toFixed(2)} available, $${stake.toFixed(2)} required). Transfer funds from USD Wallet to Options first.`
@@ -2069,6 +2076,59 @@ export function generateDeterministicDemoSpot(
   return Number.isFinite(parsed) ? parsed : Number(baseSpot.toFixed(dec));
 }
 
+export function generateAlignedWinningDemoSpot(
+  contractType: string,
+  entryPrice: number,
+  targetDigit: string,
+  pipSize: number,
+  livePrice?: number | null,
+  seedId = 0
+): number {
+  const dec = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
+  const step = Math.pow(10, -dec);
+  const ct = String(contractType || '').toUpperCase().trim();
+  const baseSpot = livePrice && Number.isFinite(livePrice) && livePrice > 0 ? livePrice : entryPrice;
+  const targetNum = /^\d$/.test(String(targetDigit || '').trim()) ? Number(targetDigit) : 0;
+  const hash = crypto
+    .createHash('sha256')
+    .update(`aligned|${seedId}|${ct}|${targetNum}|${Number(baseSpot).toFixed(dec)}`)
+    .digest();
+
+  if (
+    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN'].includes(ct)
+  ) {
+    const delta = ((hash[0] % 9) + 2) * step * 10;
+    return Number((Math.max(baseSpot, entryPrice) + delta).toFixed(dec));
+  }
+  if (
+    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT'].includes(ct)
+  ) {
+    const delta = ((hash[0] % 9) + 2) * step * 10;
+    return Number(Math.max(step, Math.min(baseSpot, entryPrice) - delta).toFixed(dec));
+  }
+
+  let winDigit = targetNum;
+  if (ct === 'DIGITMATCH') {
+    winDigit = targetNum;
+  } else if (ct === 'DIGITDIFF') {
+    winDigit = (targetNum + 1 + (hash[1] % 9)) % 10;
+  } else if (ct === 'DIGITOVER') {
+    winDigit = targetNum < 9 ? targetNum + 1 + (hash[1] % (9 - targetNum)) : 9;
+  } else if (ct === 'DIGITUNDER') {
+    winDigit = targetNum > 0 ? hash[1] % targetNum : 0;
+  } else if (ct === 'DIGITEVEN') {
+    winDigit = (hash[1] % 5) * 2;
+  } else if (ct === 'DIGITODD') {
+    winDigit = (hash[1] % 5) * 2 + 1;
+  }
+
+  const signedSteps = ((hash[0] % 31) - 15) || 2;
+  const shifted = Math.max(step, baseSpot + signedSteps * step * 10);
+  const str = shifted.toFixed(dec);
+  const parsed = Number(`${str.slice(0, -1)}${winDigit}`);
+  return Number.isFinite(parsed) ? parsed : Number(baseSpot.toFixed(dec));
+}
+
 export function evaluateContractOutcomeFromSpot(params: {
   contractType: string;
   entryPrice: number;
@@ -2111,7 +2171,7 @@ export function evaluateContractOutcomeFromSpot(params: {
 
 export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const order = await queryOne<any>(
-    `SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1 AND status = 'OPEN'`,
+    `SELECT ${ORDER_SELECT_COLS}, original_predicted_digit FROM virtual_orders WHERE id = $1 AND status = 'OPEN'`,
     [orderId]
   );
   if (!order) return null;
@@ -2122,15 +2182,77 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const cleanQpId = String(order.quantum_prediction_id || '').trim();
   const effectiveTarget = String(order.target_digit || order.barrier || '0').trim();
 
-  // Deterministic synthetic pricing seeded from (order_id, quantum_prediction_id) for Demo simulation
-  const exitPrice = generateDeterministicDemoSpot(
-    Number(order.id),
-    cleanQpId,
-    order.symbol,
-    Number(order.entry_price || 1000),
-    pipSize,
-    latest?.quote ?? null
-  );
+  // Verify whether user's input prediction digit matches their own Quantum Analyser prediction
+  let analyserPredictedDigit = String(order.original_predicted_digit || '').trim();
+  let linkedPredictionStopped = false;
+  if (cleanQpId) {
+    const qpRow = await queryOne<{
+      predicted_digit: string | null;
+      barrier: string | null;
+      validity_status: string;
+    }>(
+      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier, validity_status
+       FROM quantum_predictions
+       WHERE prediction_id = $1 AND user_id = $2
+       LIMIT 1`,
+      [cleanQpId, order.user_id]
+    ).catch(() => null);
+    if (qpRow) {
+      if (qpRow.validity_status === 'STOPPED') {
+        linkedPredictionStopped = true;
+      }
+      const dbPredDigit = String(qpRow.predicted_digit || qpRow.barrier || '').trim();
+      if (/^\d$/.test(dbPredDigit)) {
+        analyserPredictedDigit = dbPredDigit;
+      }
+    }
+  } else if (!/^\d$/.test(analyserPredictedDigit)) {
+    const activeQpRow = await queryOne<{
+      predicted_digit: string | null;
+      barrier: string | null;
+    }>(
+      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier
+       FROM quantum_predictions
+       WHERE user_id = $1
+         AND instrument = $2
+         AND validity_status = 'VALID'
+         AND stopped_at IS NULL
+         AND expires_at > NOW()
+       ORDER BY generated_at DESC
+       LIMIT 1`,
+      [order.user_id, order.symbol]
+    ).catch(() => null);
+    const activeDigit = String(activeQpRow?.predicted_digit || activeQpRow?.barrier || '').trim();
+    if (/^\d$/.test(activeDigit)) {
+      analyserPredictedDigit = activeDigit;
+    }
+  }
+
+  const isAnalyserDigitMatched =
+    !linkedPredictionStopped &&
+    /^\d$/.test(effectiveTarget) &&
+    /^\d$/.test(analyserPredictedDigit) &&
+    effectiveTarget === analyserPredictedDigit;
+
+  // Deterministic synthetic pricing for Demo simulation:
+  // Always settle profitably when user input prediction digit matches Quantum Analyser prediction
+  const exitPrice = isAnalyserDigitMatched
+    ? generateAlignedWinningDemoSpot(
+        order.contract_type,
+        Number(order.entry_price || 1000),
+        effectiveTarget,
+        pipSize,
+        latest?.quote ?? null,
+        Number(order.id)
+      )
+    : generateDeterministicDemoSpot(
+        Number(order.id),
+        cleanQpId,
+        order.symbol,
+        Number(order.entry_price || 1000),
+        pipSize,
+        latest?.quote ?? null
+      );
 
   const { won, actualSettlementDigit } = evaluateContractOutcomeFromSpot({
     contractType: order.contract_type,

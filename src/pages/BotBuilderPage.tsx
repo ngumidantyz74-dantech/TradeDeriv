@@ -806,8 +806,8 @@ export const BotBuilderPage: React.FC = () => {
     if (e) e.preventDefault();
     setSubmitting(true);
     try {
-      // Trade with REAL Deriv account balances (Demo OR Real) when connected & NOT altered/locked by admin
-      const isLiveDerivUnlocked = Boolean(activeConnectedAccount) && !isDbLocked;
+      // Trade with REAL Deriv account only in Real mode when connected & NOT altered/locked by admin
+      const isLiveDerivUnlocked = accountMode === 'real' && Boolean(activeConnectedAccount) && !isDbLocked;
 
       const resolvedMaxStake = Number(getAssignmentVal(xmlState.assignments, 'maxStake', xmlState.maxStake || '0')) || undefined;
       const resolvedSellTicks = Number(getAssignmentVal(xmlState.assignments, 'Tick Count', xmlState.sellTickCount || '0')) || 0;
@@ -874,8 +874,11 @@ export const BotBuilderPage: React.FC = () => {
         validSameEmailPred?.barrier && /^\d$/.test(String(validSameEmailPred.barrier).trim())
           ? String(validSameEmailPred.barrier).trim()
           : '';
+      const userInputDigit = /^\d$/.test(String(xmlState.prediction || '').trim())
+        ? String(xmlState.prediction).trim()
+        : '';
       const resolvedRunBarrier =
-        overrides?.barrier ?? (resolvedPredictionId && predBarrier ? predBarrier : xmlState.prediction);
+        overrides?.barrier ?? (userInputDigit || predBarrier || xmlState.prediction);
       const resolvedContractType =
         overrides?.contractType ??
         (resolvedPredictionId && validSameEmailPred?.contractType ? validSameEmailPred.contractType : contractType);

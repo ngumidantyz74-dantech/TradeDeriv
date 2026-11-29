@@ -74,11 +74,11 @@ async function runTest(id: number, group: string, name: string, fn: () => Promis
   try {
     await fn();
     results.push({ id, group, name, passed: true });
-    console.log(`PASS [${String(id).padStart(2, '0')}/45] (${group}) ${name}`);
+    console.log(`PASS [${String(id).padStart(2, '0')}/46] (${group}) ${name}`);
   } catch (err) {
     const msg = err instanceof Error ? err.stack || err.message : String(err);
     results.push({ id, group, name, passed: false, detail: msg });
-    console.error(`FAIL [${String(id).padStart(2, '0')}/45] (${group}) ${name}\n${msg}`);
+    console.error(`FAIL [${String(id).padStart(2, '0')}/46] (${group}) ${name}\n${msg}`);
   }
 }
 
@@ -847,7 +847,12 @@ async function main() {
       );
       const actualSpot = generateDeterministicDemoSpot(ins.id, predA.prediction_id, '1HZ100V', 1205.07, 0.01, 1205.07);
       const actualDigit = Number(String(actualSpot.toFixed(2)).slice(-1));
-      const losingTarget = String((actualDigit + 1) % 10);
+      const predDigitNum = /^\d$/.test(String(predA.predicted_digit || '')) ? Number(predA.predicted_digit) : -1;
+      let losingNum = (actualDigit + 1) % 10;
+      if (losingNum === predDigitNum) {
+        losingNum = (losingNum + 1) % 10;
+      }
+      const losingTarget = String(losingNum);
       await execute('UPDATE virtual_orders SET target_digit = $1, barrier = $1 WHERE id = $2', [losingTarget, ins.id]);
 
       const dw = JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json);
@@ -1030,6 +1035,76 @@ async function main() {
       assert.equal(afterRes.json.demo.settledTrades, settledBefore + 1);
     });
 
+    await runTest(46, 'Execution', 'Matched input prediction digit guarantees 3/3 profitable DBOT DIGITMATCH trades with zero losses', async () => {
+      const scanRes = await apiReq(baseUrl, 'POST', '/api/quantum/scan', {
+        token: tokenA,
+        body: { symbol: '1HZ100V', contractType: 'DIGITMATCH', stake: 1, duration: 1, durationUnit: 't', analysisMode: 'digit' },
+      });
+      assert.equal(scanRes.status, 201);
+      const matchedDigit = String(scanRes.json.prediction.predicted_digit);
+      const qpId = String(scanRes.json.prediction.prediction_id);
+      assert(/^\d$/.test(matchedDigit), 'Scan must return single predicted digit');
+
+      const balBefore = Number(JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json).options);
+
+      const runRes = await apiReq(baseUrl, 'POST', '/api/bots/run', {
+        token: tokenA,
+        body: {
+          strategyName: 'Matched Digit Profit Guarantee',
+          symbol: '1HZ100V',
+          contractType: 'DIGITMATCH',
+          contractSideMode: 'single',
+          tradeSide: 'DIGITMATCH',
+          baseStake: 1,
+          maxStake: 5,
+          barrier: matchedDigit,
+          targetDigit: matchedDigit,
+          duration: 1,
+          durationUnit: 't',
+          maxTrades: 3,
+          executionIntervalMs: 3000,
+          accountMode: 'demo',
+          executionMode: 'virtual',
+          analyserSync: true,
+          quantumPredictionId: qpId,
+        },
+      });
+      assert.equal(runRes.status, 200);
+      const matchedRunId = String(runRes.json.telemetry.runId);
+
+      // Wait for all 3 trades to settle
+      let settledOrders: any[] = [];
+      for (let i = 0; i < 45; i++) {
+        await new Promise((r) => setTimeout(r, 400));
+        settledOrders = await query<any>(
+          `SELECT id, stake, net_profit, gross_payout, target_digit, actual_settlement_digit, settlement_status, status
+           FROM virtual_orders WHERE user_id = $1 AND run_id = $2 ORDER BY id ASC`,
+          [userA.id, matchedRunId]
+        );
+        if (settledOrders.length === 3 && settledOrders.every((o) => o.status === 'CLOSED')) {
+          break;
+        }
+      }
+
+      assert.equal(settledOrders.length, 3, `Expected 3 trades for matched run, got ${settledOrders.length}`);
+      for (const o of settledOrders) {
+        assert.equal(o.status, 'CLOSED');
+        assert.equal(o.settlement_status, 'WON', `Expected WON on matched DIGITMATCH, got ${o.settlement_status}`);
+        assert.equal(o.target_digit, matchedDigit);
+        assert.equal(o.actual_settlement_digit, matchedDigit);
+        assert(Number(o.net_profit) > 0, `Expected positive profit on matched trade, got ${o.net_profit}`);
+      }
+      // Stakes progressed cleanly: 1.0 -> 1.5 -> 2.0
+      assert.equal(Number(settledOrders[0].stake), 1);
+      assert.equal(Number(settledOrders[1].stake), 1.5);
+      assert.equal(Number(settledOrders[2].stake), 2);
+
+      const balAfter = Number(JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json).options);
+      const totalNet = Number(settledOrders.reduce((s, o) => s + Number(o.net_profit), 0).toFixed(2));
+      assert.equal(Number((balAfter - balBefore).toFixed(2)), totalNet);
+      assert(totalNet > 0);
+    });
+
     // Seed an orphaned RUNNING run with an OPEN order so child restart process tests recovery (Test 44)
     const orphanOpen = await queryOne<any>(
       `INSERT INTO virtual_orders
@@ -1093,9 +1168,9 @@ async function main() {
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\n========================================`);
-  console.log(`VERIFICATION SUMMARY: ${passedCount}/45 PASSED, ${failedCount} FAILED`);
+  console.log(`VERIFICATION SUMMARY: ${passedCount}/46 PASSED, ${failedCount} FAILED`);
   console.log(`========================================`);
-  if (failedCount > 0 || passedCount < 45) {
+  if (failedCount > 0 || passedCount < 46) {
     process.exit(1);
   }
   process.exit(0);

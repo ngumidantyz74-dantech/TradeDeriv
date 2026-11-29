@@ -1184,7 +1184,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           accountMode,
           isAnalyserSynced: true,
           quantumPredictionId: pred.prediction_id,
-          executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
+          executionMode: accountMode === 'real' && activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
         }),
       });
@@ -1245,7 +1245,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           stopLoss: cleanSl,
           maxTrades: 3,
           executionIntervalMs: 3000,
-          executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
+          executionMode: accountMode === 'real' && activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
           accountMode,
           executionSpeed: 'normal',

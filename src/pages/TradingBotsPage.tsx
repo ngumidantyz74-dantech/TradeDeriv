@@ -225,7 +225,7 @@ export const TradingBotsPage: React.FC = () => {
           stopLoss: s.config?.stopLoss ?? 3,
           maxTrades: s.config?.maxTrades ?? 15,
           accountMode,
-          executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
+          executionMode: accountMode === 'real' && activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
         }),
       });
