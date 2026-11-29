@@ -25,7 +25,24 @@ import { DerivCircleLoader } from './components/DerivLoadingModal';
 import { AskAmyModal } from './components/AskAmyModal';
 import { apiFetch, sanitizeUiError } from './lib/api';
 
+const isIsolatedQuantumHost = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  if ((window as unknown as { __QUANTUM_ISOLATED__?: boolean }).__QUANTUM_ISOLATED__ === true) {
+    return true;
+  }
+  const h = window.location.hostname.toLowerCase();
+  return h === 'dqianalyser.site' || h === 'www.dqianalyser.site';
+};
+
+const isQuantumAllowedBrowserPath = (): boolean => {
+  const p = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  return p === '' || p === 'quantum' || p === 'quantum-analyser';
+};
+
 const isQuantumPath = () => {
+  if (isIsolatedQuantumHost()) {
+    return isQuantumAllowedBrowserPath();
+  }
   const p = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
   const h = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
   return (
@@ -136,10 +153,12 @@ const StandaloneQuantumLogin: React.FC = () => {
 
 const MainRouter: React.FC = () => {
   const { user, loadingAuth, activeTab, publicSettings, toast, adminGateOpen, setAdminGateOpen } = useApp();
+  const quantumHostLocked = isIsolatedQuantumHost() || Boolean(publicSettings.global?.quantumIsolated);
   const envSlug = import.meta.env.VITE_ADMIN_PRIVATE_SLUG || 'pf-ops-9482';
   const privateSlug = publicSettings.global?.adminPrivateSlug || envSlug;
 
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
+    if (isIsolatedQuantumHost()) return false;
     const p = window.location.pathname.replace(/^\/+|\/+$/g, '');
     const h = window.location.hash.replace(/^#\/?|\/+$/g, '');
     return (
@@ -159,6 +178,11 @@ const MainRouter: React.FC = () => {
 
   useEffect(() => {
     const checkRoute = () => {
+      if (quantumHostLocked) {
+        setIsAdminRoute(false);
+        setIsQuantumRoute(isQuantumAllowedBrowserPath());
+        return;
+      }
       const p = window.location.pathname.replace(/^\/+|\/+$/g, '');
       const h = window.location.hash.replace(/^#\/?|\/+$/g, '');
       setIsAdminRoute(
@@ -183,7 +207,7 @@ const MainRouter: React.FC = () => {
       window.removeEventListener('popstate', checkRoute);
       window.removeEventListener('hashchange', checkRoute);
     };
-  }, [privateSlug, envSlug]);
+  }, [privateSlug, envSlug, quantumHostLocked]);
 
   const [minSplashDone, setMinSplashDone] = useState<boolean>(false);
   const [minisiteLoading, setMinisiteLoading] = useState<boolean>(false);
@@ -203,7 +227,7 @@ const MainRouter: React.FC = () => {
     return undefined;
   }, [activeTab]);
 
-  if (isAdminRoute || adminGateOpen) {
+  if (!quantumHostLocked && (isAdminRoute || adminGateOpen)) {
     return (
       <AdminMISPage
         onReturnToSite={() => {
@@ -216,6 +240,18 @@ const MainRouter: React.FC = () => {
   }
 
   if (loadingAuth || !minSplashDone) {
+    if (quantumHostLocked) {
+      return (
+        <div className="min-h-screen w-full bg-[#0B0E14] text-white flex items-center justify-center select-none">
+          <div className="flex items-center gap-3">
+            <span className="w-3 h-3 rounded-full bg-[#FF444F] animate-pulse" />
+            <span className="font-display text-xl font-bold tracking-tight text-white">
+              Quantum Analyser
+            </span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen w-full bg-[#FF444F] text-white flex items-center justify-center select-none">
         <span
@@ -228,7 +264,18 @@ const MainRouter: React.FC = () => {
     );
   }
 
-  if (isQuantumRoute) {
+  if (quantumHostLocked && !isQuantumAllowedBrowserPath()) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] text-white flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <h1 className="font-display text-2xl font-bold text-white">404 — Not Found</h1>
+          <p className="text-sm text-[#94A3B8]">This page is not available on Quantum Analyser.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isQuantumRoute || quantumHostLocked) {
     if (!user) {
       return (
         <>

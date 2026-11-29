@@ -46,7 +46,103 @@ export const config = {
   brevoApiKey: process.env.BREVO_API_KEY || '',
   brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || 'noreply@deriv.app',
   brevoSenderName: process.env.BREVO_SENDER_NAME || 'DERIV',
+
+  quantumDomain: (process.env.QUANTUM_DOMAIN || 'dqianalyser.site')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, ''),
+  corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
 };
+
+const VALID_HOSTNAME_RE =
+  /^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)$/i;
+
+export function parseSingleHostname(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes(',') || /\s/.test(trimmed)) return null;
+  const withoutPort = trimmed.startsWith('[')
+    ? trimmed.replace(/\]:\d+$/, ']').toLowerCase()
+    : trimmed.replace(/:\d+$/, '').replace(/\.+$/, '').toLowerCase();
+  if (!withoutPort || withoutPort.length > 253 || !VALID_HOSTNAME_RE.test(withoutPort)) {
+    return null;
+  }
+  return withoutPort;
+}
+
+export function isLoopbackOrPrivateHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '0.0.0.0' ||
+    h === '[::1]' ||
+    /^10\.\d+\.\d+\.\d+$/.test(h) ||
+    /^192\.168\.\d+\.\d+$/.test(h) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h)
+  );
+}
+
+export function isQuantumHost(hostname?: string | null): boolean {
+  const h = parseSingleHostname(hostname);
+  if (!h || !config.quantumDomain) return false;
+  return h === config.quantumDomain || h === `www.${config.quantumDomain}`;
+}
+
+export type HeaderReadableRequest =
+  | Request
+  | {
+      headers?: Record<string, string | string[] | undefined>;
+      get?: (name: string) => string | undefined;
+    };
+
+function readRequestHeader(req: HeaderReadableRequest, name: string): string | undefined {
+  if (typeof req.get === 'function') {
+    return req.get(name);
+  }
+  const val = req.headers?.[name.toLowerCase()];
+  return Array.isArray(val) ? val.join(',') : val;
+}
+
+export function resolveValidatedRequestHost(req: HeaderReadableRequest): {
+  valid: boolean;
+  host: string | null;
+  reason?: string;
+} {
+  const rawHost = readRequestHeader(req, 'host');
+  const rawXfh = readRequestHeader(req, 'x-forwarded-host');
+
+  if (rawXfh && rawXfh.includes(',')) {
+    return { valid: false, host: null, reason: 'Multiple X-Forwarded-Host headers are not allowed' };
+  }
+
+  const parsedHost = rawHost ? parseSingleHostname(rawHost) : null;
+  const parsedXfh = rawXfh ? parseSingleHostname(rawXfh) : null;
+
+  if (rawHost && !parsedHost) {
+    return { valid: false, host: null, reason: 'Malformed Host header' };
+  }
+  if (rawXfh && !parsedXfh) {
+    return { valid: false, host: null, reason: 'Malformed X-Forwarded-Host header' };
+  }
+
+  // When Host is already a public domain (e.g. Render edge -> app), reject mismatching X-Forwarded-Host spoofing
+  if (parsedHost && !isLoopbackOrPrivateHost(parsedHost)) {
+    if (parsedXfh && parsedXfh !== parsedHost) {
+      return { valid: false, host: null, reason: 'Mismatched X-Forwarded-Host header rejected' };
+    }
+    return { valid: true, host: parsedHost };
+  }
+
+  // Only allow X-Forwarded-Host when Host is loopback/internal proxy
+  const resolved = parsedXfh || parsedHost;
+  return { valid: Boolean(resolved), host: resolved };
+}
 
 function isLocalOrPlaceholderUrl(url: string): boolean {
   const lower = String(url || '').trim().toLowerCase();
@@ -60,14 +156,40 @@ function isLocalOrPlaceholderUrl(url: string): boolean {
   );
 }
 
+export function getMainSitePublicUrl(): string {
+  const candidates = [process.env.RENDER_EXTERNAL_URL, process.env.FRONTEND_URL, process.env.APP_URL];
+  for (const c of candidates) {
+    if (c && !isLocalOrPlaceholderUrl(c)) {
+      try {
+        const u = new URL(c);
+        if (!isQuantumHost(u.hostname)) {
+          return c.replace(/\/+$/, '');
+        }
+      } catch {
+        // ignore invalid url
+      }
+    }
+  }
+  return '';
+}
+
 export function resolvePublicOrigin(req?: Request): string {
+  if (req) {
+    const validated = resolveValidatedRequestHost(req);
+    if (validated.valid && validated.host && isQuantumHost(validated.host)) {
+      const protoHeader = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+      const safeProto = protoHeader === 'http' && isLoopbackOrPrivateHost(validated.host) ? 'http' : 'https';
+      return `${safeProto}://${validated.host}`;
+    }
+  }
   const envOrigin = process.env.RENDER_EXTERNAL_URL || process.env.FRONTEND_URL || process.env.APP_URL || '';
   if (envOrigin && !isLocalOrPlaceholderUrl(envOrigin)) {
     return envOrigin.replace(/\/+$/, '');
   }
   if (req) {
     const protoHeader = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
-    const hostHeader = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const validated = resolveValidatedRequestHost(req);
+    const hostHeader = validated.valid && validated.host ? validated.host : '';
     if (hostHeader) {
       return `${protoHeader}://${hostHeader}`.replace(/\/+$/, '');
     }

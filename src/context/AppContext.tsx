@@ -289,11 +289,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const fetchPublicData = useCallback(async () => {
+    const isQuantumIsolated =
+      typeof window !== 'undefined' &&
+      ((window as unknown as { __QUANTUM_ISOLATED__?: boolean }).__QUANTUM_ISOLATED__ === true ||
+        window.location.hostname.toLowerCase() === 'dqianalyser.site' ||
+        window.location.hostname.toLowerCase() === 'www.dqianalyser.site');
     try {
       const [settingsRes, instRes, exRes] = await Promise.all([
         apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true }),
         apiFetch<{ instruments: MarketInstrument[] }>('/api/market/instruments', { skipAuth: true }),
-        apiFetch<{ pairs: ExchangePair[] }>('/api/exchange/pairs?filter=trending', { skipAuth: true }),
+        isQuantumIsolated
+          ? Promise.resolve({ pairs: [] as ExchangePair[] })
+          : apiFetch<{ pairs: ExchangePair[] }>('/api/exchange/pairs?filter=trending', { skipAuth: true }),
       ]);
       if (settingsRes?.global?.derivAppId) {
         setClientDerivAppId(settingsRes.global.derivAppId);
@@ -438,12 +445,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Consume deep link query params (?tab=bot-builder) cleanly without exposing Quantum UI inside main site
   useEffect(() => {
     if (!user || !token) return;
+    const isQuantumIsolated =
+      typeof window !== 'undefined' &&
+      ((window as unknown as { __QUANTUM_ISOLATED__?: boolean }).__QUANTUM_ISOLATED__ === true ||
+        Boolean(publicSettings.global?.quantumIsolated));
+    if (isQuantumIsolated) return;
     const params = new URLSearchParams(window.location.search || '');
     const tabParam = params.get('tab') as NavTab | null;
     if (!tabParam) return;
     setActiveTab(tabParam);
     window.history.replaceState({}, '', window.location.pathname || '/');
-  }, [user, token, setActiveTab]);
+  }, [user, token, setActiveTab, publicSettings.global?.quantumIsolated]);
 
   // Listen for popup postMessage from /api/deriv/oauth/callback
   useEffect(() => {

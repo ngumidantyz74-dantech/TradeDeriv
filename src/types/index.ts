@@ -375,6 +375,8 @@ export interface PublicSettings {
     defaultVirtualBalance?: number;
     adminPrivateSlug?: string;
     derivAppId?: string;
+    quantumIsolated?: boolean;
+    mainSiteUrl?: string;
   };
   announcements: Array<{
     id: string;

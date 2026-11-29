@@ -275,7 +275,14 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     formatMoney,
     logout,
     showToast,
+    publicSettings,
   } = useApp();
+
+  const isQuantumIsolated =
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __QUANTUM_ISOLATED__?: boolean }).__QUANTUM_ISOLATED__)) ||
+    Boolean(publicSettings.global?.quantumIsolated);
+  const externalDbotBase = publicSettings.global?.mainSiteUrl || '';
 
   const { optionsBal } = getCanonicalBalances(user, accounts, accountMode, activeConnectedAccount);
 
@@ -979,6 +986,15 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     }
   };
 
+  const focusInPageDbotPanel = useCallback(() => {
+    setNavTab('analysis');
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    setTimeout(() => {
+      document.getElementById('quantum-dbot-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }, []);
+
   const handleSyncToDbot = (pred: QuantumPrediction) => {
     broadcastSignalToDbot(pred);
     if (!standalone) {
@@ -996,6 +1012,22 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         quantumExpiresAt: pred.expires_at,
       });
       setActiveTab('bot-builder');
+      return;
+    }
+    if (isQuantumIsolated) {
+      setSelectedSymbol(pred.instrument);
+      const exactCard = SEPARATED_CONTRACTS.find((c) => c.id === pred.contract_type);
+      if (exactCard) {
+        setSelectedExactContract(exactCard.id);
+        setBotContractChoice(exactCard.id);
+      }
+      if (pred.stake) setQuantumStake(String(pred.stake));
+      if (pred.duration) setBotDuration(Number(pred.duration) || 1);
+      if (pred.duration_unit === 't' || pred.duration_unit === 's' || pred.duration_unit === 'm') {
+        setBotDurationUnit(pred.duration_unit);
+      }
+      focusInPageDbotPanel();
+      showToast(`Signal ${pred.prediction_id} loaded into Deriv Bot panel (valid 3m)`, 'success');
       return;
     }
     showToast(`Signal ${pred.prediction_id} synced to DBOT (valid 3m)`, 'success');
@@ -1336,15 +1368,26 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                   Real
                 </button>
               </div>
-              <a
-                href="/?tab=bot-builder"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full px-3 py-2 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between"
-              >
-                <span>Open DBOT Workspace</span>
-                <ExternalLink className="w-3.5 h-3.5 text-[#64748B]" />
-              </a>
+              {!isQuantumIsolated || externalDbotBase ? (
+                <a
+                  href={`${isQuantumIsolated ? externalDbotBase : ''}/?tab=bot-builder`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full px-3 py-2 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between"
+                >
+                  <span>Open DBOT Workspace</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-[#64748B]" />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={focusInPageDbotPanel}
+                  className="w-full px-3 py-2 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between cursor-pointer"
+                >
+                  <span>Open Deriv Bot Panel</span>
+                  <Activity className="w-3.5 h-3.5 text-[#E11D48]" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1430,15 +1473,26 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 })}
               </nav>
 
-              <a
-                href="/?tab=bot-builder"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full px-3 py-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between"
-              >
-                <span>Open DBOT Workspace</span>
-                <ExternalLink className="w-3.5 h-3.5 text-[#64748B]" />
-              </a>
+              {!isQuantumIsolated || externalDbotBase ? (
+                <a
+                  href={`${isQuantumIsolated ? externalDbotBase : ''}/?tab=bot-builder`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between"
+                >
+                  <span>Open DBOT Workspace</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-[#64748B]" />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={focusInPageDbotPanel}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] flex items-center justify-between cursor-pointer"
+                >
+                  <span>Open Deriv Bot Panel</span>
+                  <Activity className="w-3.5 h-3.5 text-[#E11D48]" />
+                </button>
+              )}
             </div>
 
             <button
@@ -1502,15 +1556,26 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 ? '3-minute (180s) signed predictions stream automatically to DBOT.'
                 : 'Manual sync enabled for DBOT export.'}
             </p>
-            <a
-              href="/?tab=bot-builder"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-2 px-2.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-[11px] font-semibold text-white flex items-center justify-center gap-1.5"
-            >
-              <span>Open DBOT Builder</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            {!isQuantumIsolated || externalDbotBase ? (
+              <a
+                href={`${isQuantumIsolated ? externalDbotBase : ''}/?tab=bot-builder`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2 px-2.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-[11px] font-semibold text-white flex items-center justify-center gap-1.5"
+              >
+                <span>Open DBOT Builder</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={focusInPageDbotPanel}
+                className="w-full py-2 px-2.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>Focus Deriv Bot</span>
+                <Activity className="w-3 h-3 text-[#FF444F]" />
+              </button>
+            )}
           </div>
         </aside>
 
@@ -2189,7 +2254,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 </div>
 
                 {/* RIGHT COLUMN: DERIV BOT AUTOMATED TRADING PANEL */}
-                <aside className="lg:col-span-4 rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 sm:p-5 space-y-4">
+                <aside
+                  id="quantum-dbot-panel"
+                  className="lg:col-span-4 rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 sm:p-5 space-y-4"
+                >
                   <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#F1F5F9]">
                     <div className="flex items-center gap-3 min-w-0">
                       <DerivBotRobotIcon />

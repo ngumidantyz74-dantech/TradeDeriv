@@ -49,3 +49,5 @@ services:
         value: noreply@deriv.app
       - key: BREVO_SENDER_NAME
         value: DERIV
+      - key: QUANTUM_DOMAIN
+        value: dqianalyser.site

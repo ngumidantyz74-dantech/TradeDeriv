@@ -8,7 +8,14 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import { WebSocketServer, WebSocket } from 'ws';
 
-import { config } from './server/config.ts';
+import {
+  config,
+  resolveValidatedRequestHost,
+  isQuantumHost,
+  getMainSitePublicUrl,
+  parseSingleHostname,
+  isLoopbackOrPrivateHost,
+} from './server/config.ts';
 import {
   pool,
   query,
@@ -50,6 +57,154 @@ async function bootstrapServer() {
   app.set('trust proxy', 1);
   const server = http.createServer(app);
 
+  const isProdMode = config.nodeEnv === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'));
+
+  const configuredOriginHosts = new Set<string>();
+  for (const rawOrigin of [
+    config.frontendUrl,
+    config.appUrl,
+    process.env.RENDER_EXTERNAL_URL || '',
+    ...config.corsAllowedOrigins,
+  ]) {
+    if (!rawOrigin) continue;
+    try {
+      const parsed = new URL(rawOrigin);
+      configuredOriginHosts.add(parsed.host.toLowerCase());
+      configuredOriginHosts.add(parsed.hostname.toLowerCase());
+    } catch {
+      const h = parseSingleHostname(rawOrigin);
+      if (h) configuredOriginHosts.add(h);
+    }
+  }
+
+  function isAllowedOrigin(originHeader: string | undefined, validatedReqHost: string | null): boolean {
+    if (!originHeader) return true;
+    try {
+      const parsed = new URL(originHeader);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const originHostname = parsed.hostname.toLowerCase();
+      const originHost = parsed.host.toLowerCase();
+
+      if (validatedReqHost && (originHostname === validatedReqHost || originHost === validatedReqHost)) {
+        return true;
+      }
+      if (isQuantumHost(originHostname)) {
+        return true;
+      }
+      if (configuredOriginHosts.has(originHost) || configuredOriginHosts.has(originHostname)) {
+        return true;
+      }
+      if (config.nodeEnv !== 'production') {
+        if (isLoopbackOrPrivateHost(originHostname) || originHostname.endsWith('.run.app')) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function isQuantumAllowedApiPath(method: string, reqPath: string): boolean {
+    const m = method.toUpperCase();
+    const p = reqPath.replace(/\/+$/, '') || '/';
+    if (m === 'OPTIONS') return true;
+    if (p === '/api/health' && m === 'GET') return true;
+    if (p === '/api/settings/public' && m === 'GET') return true;
+    if (p === '/api/auth/login' && m === 'POST') return true;
+    if (p === '/api/auth/me' && m === 'GET') return true;
+    if (p.startsWith('/api/quantum/') || p === '/api/quantum') return true;
+    if ((p === '/api/market/instruments' || p === '/api/market/candles' || p === '/api/market/digit-analysis') && m === 'GET') {
+      return true;
+    }
+    if (p === '/api/intelligence/analyze' && m === 'GET') return true;
+    if ((p === '/api/bots/strategies' || p === '/api/bots/status') && m === 'GET') return true;
+    if ((p === '/api/bots/run' || p === '/api/bots/stop' || p === '/api/bots/close-all') && m === 'POST') return true;
+    if ((p === '/api/orders' && (m === 'GET' || m === 'POST')) || (p === '/api/trade/execute' && m === 'POST')) {
+      return true;
+    }
+    if (/^\/api\/orders\/\d+\/close$/.test(p) && m === 'POST') return true;
+    if ((p === '/api/journal' && (m === 'GET' || m === 'POST')) || (/^\/api\/journal\/\d+$/.test(p) && m === 'DELETE')) {
+      return true;
+    }
+    if (p === '/api/analytics/performance' && m === 'GET') return true;
+    if (p === '/api/deriv/accounts' && m === 'GET') return true;
+    if (p === '/api/watchlists' && m === 'GET') return true;
+    if ((p === '/api/notifications' && m === 'GET') || (/^\/api\/notifications\/(?:\d+|all)\/read$/.test(p) && m === 'PATCH')) {
+      return true;
+    }
+    if (p === '/api/workspace/preferences' && (m === 'GET' || m === 'PUT')) return true;
+    return false;
+  }
+
+  function isQuantumAllowedPagePath(reqPath: string): boolean {
+    const p = reqPath.replace(/\/+$/, '').toLowerCase() || '/';
+    return p === '/' || p === '/quantum' || p === '/quantum-analyser';
+  }
+
+  function isQuantumAllowedAssetPath(reqPath: string, prodMode: boolean): boolean {
+    if (
+      reqPath.startsWith('/assets/') ||
+      reqPath.startsWith('/src/assets/') ||
+      /^\/(?:favicon|matches|falling|even_odd|over_under|rising)\.svg$/i.test(reqPath)
+    ) {
+      return true;
+    }
+    if (!prodMode) {
+      if (
+        /^\/(?:src|@vite|@react-refresh|@fs|@id|node_modules)\b/.test(reqPath) ||
+        /\.(?:js|mjs|ts|tsx|css|svg|png|jpg|jpeg|webp|woff2?|map|json)$/i.test(reqPath)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function injectQuantumHtmlMeta(rawHtml: string, isQuantum: boolean): string {
+    if (!isQuantum) return rawHtml;
+    const bootstrapScript = `<script>window.__QUANTUM_ISOLATED__=true;</script>`;
+    let out = rawHtml
+      .replace(/<title>[\s\S]*?<\/title>/i, '<title>Quantum Analyser — Deriv Options &amp; Bot Analyser</title>')
+      .replace(
+        /<meta\s+name="description"[^>]*>/i,
+        '<meta name="description" content="Quantum Analyser real-time Deriv synthetic digit scanner, market analytics, and Deriv Bot execution terminal." />'
+      )
+      .replace(
+        /<meta\s+property="og:title"[^>]*>/i,
+        '<meta property="og:title" content="Quantum Analyser — Deriv Options Analyser" />'
+      )
+      .replace(
+        /<meta\s+name="twitter:title"[^>]*>/i,
+        '<meta name="twitter:title" content="Quantum Analyser — Deriv Options Analyser" />'
+      );
+    if (out.includes('</head>')) {
+      out = out.replace('</head>', `  ${bootstrapScript}\n  </head>`);
+    } else {
+      out = `${bootstrapScript}${out}`;
+    }
+    return out;
+  }
+
+  // Sliding-window rate limiter for auth & Quantum scan endpoints
+  const rateBuckets = new Map<string, number[]>();
+  function createSlidingRateLimiter(windowMs: number, maxRequests: number, label: string) {
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+      const key = `${label}:${ip}`;
+      const now = Date.now();
+      const hits = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+      if (hits.length >= maxRequests) {
+        res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+        return;
+      }
+      hits.push(now);
+      if (rateBuckets.size > 5000) rateBuckets.clear();
+      rateBuckets.set(key, hits);
+      next();
+    };
+  }
+
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -59,8 +214,68 @@ async function bootstrapServer() {
       frameguard: false,
     })
   );
-  app.use(cors({ origin: true, credentials: true }));
+
+  // Validate request Host / X-Forwarded-Host before CORS & routing (prevents host spoofing)
+  app.use((req, res, next) => {
+    const hostCheck = resolveValidatedRequestHost(req);
+    if (!hostCheck.valid) {
+      res.status(400).json({ error: hostCheck.reason || 'Invalid Host header' });
+      return;
+    }
+    res.locals.validatedHost = hostCheck.host;
+    res.locals.isQuantumHost = isQuantumHost(hostCheck.host);
+    next();
+  });
+
+  app.use((req, res, next) => {
+    const validatedHost = (res.locals.validatedHost as string | null) || null;
+    cors({
+      origin: (origin, callback) => {
+        if (isAllowedOrigin(origin, validatedHost)) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
+      credentials: true,
+    })(req, res, next);
+  });
   app.use(express.json({ limit: '25mb' }));
+
+  // Server-enforced host-based isolation for dqianalyser.site
+  app.use((req, res, next) => {
+    if (!res.locals.isQuantumHost) {
+      next();
+      return;
+    }
+
+    if (req.path === '/robots.txt') {
+      res.type('text/plain').send('User-agent: *\nAllow: /\n');
+      return;
+    }
+    if (req.path === '/callback' || req.path === '/callback/') {
+      res.status(404).send('Not Found');
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      if (!isQuantumAllowedApiPath(req.method, req.path)) {
+        res.status(404).json({ error: 'API endpoint not found' });
+        return;
+      }
+      next();
+      return;
+    }
+    if (isQuantumAllowedPagePath(req.path) || isQuantumAllowedAssetPath(req.path, isProdMode)) {
+      next();
+      return;
+    }
+    res.status(404).type('text/html').send(
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>404 Not Found</title></head><body style="font-family:sans-serif;background:#0B0E14;color:#fff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;"><div style="text-align:center;"><h1 style="margin:0 0 8px;font-size:24px;">404 — Not Found</h1><p style="margin:0;color:#94A3B8;font-size:14px;">This page is not available on Quantum Analyser.</p></div></body></html>'
+    );
+  });
+
+  app.use('/api/auth/login', createSlidingRateLimiter(15 * 60 * 1000, 30, 'auth_login'));
+  app.use('/api/quantum/scan', createSlidingRateLimiter(60 * 1000, 120, 'quantum_scan'));
 
   // Health & Public Settings
   app.get('/api/health', async (_req, res) => {
@@ -76,13 +291,17 @@ async function bootstrapServer() {
   });
 
   app.get('/api/settings/public', async (_req, res) => {
+    const isQuantum = Boolean(res.locals.isQuantumHost);
+    const mainSiteUrl = isQuantum ? getMainSitePublicUrl() : '';
     const defaultGlobal = {
       kesRate: 130.0,
-      tickerText: 'DERIV Live Markets · Synthetics, Forex, Crypto & Metals',
+      tickerText: isQuantum
+        ? 'Quantum Analyser · Real-Time Synthetic & Bot Analytics'
+        : 'DERIV Live Markets · Synthetics, Forex, Crypto & Metals',
       maintenanceMode: false,
-      allowRegistration: true,
+      allowRegistration: !isQuantum,
       defaultVirtualBalance: 10000,
-      adminPrivateSlug: config.adminPrivateSlug,
+      ...(isQuantum ? { quantumIsolated: true, mainSiteUrl } : { adminPrivateSlug: config.adminPrivateSlug }),
     };
     const defaultPartner = {
       referralLink: 'https://t.deriv.link?t=FSDRTFVTSKPA',
@@ -94,21 +313,33 @@ async function bootstrapServer() {
       try {
         await ensureDatabaseSchema();
         const [branding, global, announcements, comm] = await Promise.all([
-          getSetting('branding', { appName: 'DERIV' }),
+          getSetting('branding', { appName: isQuantum ? 'Quantum Analyser' : 'DERIV' }),
           getSetting('global', defaultGlobal),
           getSetting<{ items?: any[] }>('announcements', { items: [] }),
           getSetting<any>('commissions', {}),
         ]);
+        const safeGlobal = isQuantum
+          ? {
+              kesRate: Number((global as any)?.kesRate ?? 130.0),
+              derivAppId: (global as any)?.derivAppId,
+              maintenanceMode: Boolean((global as any)?.maintenanceMode),
+              quantumIsolated: true,
+              mainSiteUrl,
+            }
+          : global;
+        res.vary('Host');
         res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
         res.json({
-          branding,
-          global,
-          announcements: announcements.items || [],
-          partner: {
-            referralLink: comm?.affiliateLink || defaultPartner.referralLink,
-            referralCode: comm?.affiliateCode || defaultPartner.referralCode,
-            affiliateTierRate: Number(comm?.affiliateTierRate ?? defaultPartner.affiliateTierRate),
-          },
+          branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
+          global: safeGlobal,
+          announcements: isQuantum ? [] : announcements.items || [],
+          partner: isQuantum
+            ? { referralLink: '', referralCode: '', affiliateTierRate: 0 }
+            : {
+                referralLink: comm?.affiliateLink || defaultPartner.referralLink,
+                referralCode: comm?.affiliateCode || defaultPartner.referralCode,
+                affiliateTierRate: Number(comm?.affiliateTierRate ?? defaultPartner.affiliateTierRate),
+              },
         });
         return;
       } catch {
@@ -120,15 +351,26 @@ async function bootstrapServer() {
     const global = getCachedSetting('global', defaultGlobal);
     const announcements = getCachedSetting<{ items?: any[] }>('announcements', { items: [] });
     const comm = getCachedSetting<any>('commissions', {});
+    res.vary('Host');
     res.json({
-      branding,
-      global,
-      announcements: announcements.items || [],
-      partner: {
-        referralLink: comm?.affiliateLink || defaultPartner.referralLink,
-        referralCode: comm?.affiliateCode || defaultPartner.referralCode,
-        affiliateTierRate: Number(comm?.affiliateTierRate ?? defaultPartner.affiliateTierRate),
-      },
+      branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
+      global: isQuantum
+        ? {
+            kesRate: Number((global as any)?.kesRate ?? 130.0),
+            derivAppId: (global as any)?.derivAppId,
+            maintenanceMode: Boolean((global as any)?.maintenanceMode),
+            quantumIsolated: true,
+            mainSiteUrl,
+          }
+        : global,
+      announcements: isQuantum ? [] : announcements.items || [],
+      partner: isQuantum
+        ? { referralLink: '', referralCode: '', affiliateTierRate: 0 }
+        : {
+            referralLink: comm?.affiliateLink || defaultPartner.referralLink,
+            referralCode: comm?.affiliateCode || defaultPartner.referralCode,
+            affiliateTierRate: Number(comm?.affiliateTierRate ?? defaultPartner.affiliateTierRate),
+          },
     });
   });
 
@@ -142,9 +384,13 @@ async function bootstrapServer() {
   app.use('/api', intelligenceRoutes);
   app.use('/api', quantumRoutes);
 
-  // Root /callback and / OAuth redirect fallback for Deriv OAuth redirect URIs
+  // Root /callback and / OAuth redirect fallback for Deriv OAuth redirect URIs (main host only)
   app.get(['/callback', '/callback/'], requireDb, handleDerivOAuthCallback);
   app.get('/', (req, res, next) => {
+    if (res.locals.isQuantumHost) {
+      next();
+      return;
+    }
     const hasPkceParams = Boolean(req.query.code && req.query.state);
     const hasLegacyParams = Boolean(req.query.acct1 && req.query.token1);
     const hasOAuthError = Boolean(req.query.error && (req.query.state || req.query.error_description));
@@ -157,8 +403,23 @@ async function bootstrapServer() {
     next();
   });
 
-  // Realtime WebSocket /ws
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // Realtime WebSocket /ws with Origin verification
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    verifyClient: (info, done) => {
+      const hostRes = resolveValidatedRequestHost(info.req);
+      if (!hostRes.valid) {
+        done(false, 400, 'Invalid Host');
+        return;
+      }
+      if (!isAllowedOrigin(info.origin, hostRes.host)) {
+        done(false, 403, 'Origin not allowed');
+        return;
+      }
+      done(true);
+    },
+  });
   const clientSubscriptions = new Map<WebSocket, { userId: number | null; symbols: Set<string> }>();
 
   wss.on('connection', (socket, req) => {
@@ -271,19 +532,40 @@ async function bootstrapServer() {
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
   if (config.nodeEnv === 'production' && fs.existsSync(distIndexPath)) {
+    const cachedDistIndexHtml = fs.readFileSync(distIndexPath, 'utf8');
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'API endpoint not found' });
     });
 
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { index: false }));
     app.get('*', (_req, res) => {
-      res.sendFile(distIndexPath);
+      res.vary('Host');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('text/html').send(injectQuantumHtmlMeta(cachedDistIndexHtml, Boolean(res.locals.isQuantumHost)));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+    });
+    app.use(async (req, res, next) => {
+      res.vary('Host');
+      if (res.locals.isQuantumHost && isQuantumAllowedPagePath(req.path)) {
+        try {
+          const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+          res.vary('Host');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.status(200).type('text/html').send(injectQuantumHtmlMeta(transformed, true));
+          return;
+        } catch (err) {
+          vite.ssrFixStacktrace(err as Error);
+          next(err);
+          return;
+        }
+      }
+      next();
     });
     app.use(vite.middlewares);
   }
