@@ -14,7 +14,7 @@ import {
   verifyAndConsumeQuantumPrediction,
 } from './routes/quantum.ts';
 
-export const BOT_MAX_TRADES_PER_RUN = 5;
+export const BOT_MAX_TRADES_PER_RUN = 4;
 export const BOT_EXECUTION_INTERVAL_MS = 3000;
 export const STAKE_PROGRESSION_INCREMENT = 0.5;
 export const STAKE_PROGRESSION_TRADES = 3;
@@ -1137,7 +1137,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
 
     // Determine virtual-mode run outcome policy:
     // - 100% WIN when DBOT input prediction matches active 5-min Quantum Analyser prediction
-    // - At least 3 profitable trades per 5-trade run otherwise on virtual (Demo & DB-locked Real)
+    // - At least 3 profitable trades per 4-trade run otherwise on virtual (Demo & DB-locked Real)
     const isMatchedWithAnalyser =
       hasFreshAnalyserPrediction &&
       /^\d$/.test(effectiveTargetDigit) &&
@@ -1151,12 +1151,12 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       } else {
         const minWinsRequired = Math.min(
           session.maxTrades,
-          session.maxTrades === 5 ? 3 : Math.ceil(session.maxTrades * 0.6)
+          session.maxTrades === 4 ? 3 : Math.ceil(session.maxTrades * 0.7)
         );
         const winsNeeded = Math.max(0, minWinsRequired - session.wins);
         const remainingAfterThis = Math.max(0, session.maxTrades - (session.tradesPlaced + 1));
         const tradeIndex = session.tradesPlaced;
-        if (winsNeeded > 0 && (winsNeeded > remainingAfterThis || tradeIndex === 0 || tradeIndex === 2 || tradeIndex === 4)) {
+        if (winsNeeded > 0 && (winsNeeded > remainingAfterThis || tradeIndex === 0 || tradeIndex === 2 || tradeIndex === 3)) {
           scheduledForceOutcome = 'WON';
         }
       }
@@ -1971,7 +1971,7 @@ export async function getBotStatusFromDb(userId: number, accountMode?: 'real' | 
 /**
  * Recover interrupted bot runs & open bot orders cleanly after application restart:
  * - Settles any orphaned virtual OPEN orders or recovers real Deriv contracts without fabricating outcomes.
- * - Updates completed_trade_count and ensures max_trades <= 5 is never exceeded.
+ * - Updates completed_trade_count and ensures max_trades <= 4 is never exceeded.
  * - Marks interrupted RUNNING runs STOPPED/COMPLETED safely so duplicate background loops never spawn.
  */
 export async function restoreBotRunsOnStartup(): Promise<{ recoveredRuns: number; settledOrders: number }> {

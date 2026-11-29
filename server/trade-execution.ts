@@ -1097,21 +1097,19 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   const storedNotes = isAnalyserSyncedOrder && !baseNotes.includes('analyser_sync')
     ? `${baseNotes ? `${baseNotes} | ` : ''}analyser_sync`
     : baseNotes;
-  const demoNetPct = Math.max(10, Math.min(200, Number(input.demoNetProfitPct ?? 90))) / 100;
-  const matchedMatchedPct = Math.max(80, Math.min(90, Number(input.demoNetProfitPct ?? 90))) / 100;
+  const rawDemoPct = Number(input.demoNetProfitPct ?? 90);
   const digitMatchesPredictionAtOpen =
     /^\d$/.test(resolvedTargetDigit) &&
     /^\d$/.test(originalPredictedDigit) &&
     resolvedTargetDigit === originalPredictedDigit;
   if (actualMode === 'virtual' && !isAccu && !supportsLimits) {
-    if (digitMatchesPredictionAtOpen) {
-      actualPayout = Number((stake * (1 + matchedMatchedPct)).toFixed(2));
-    } else if (contractType === 'DIGITMATCH' || contractType === 'DIGITDIFF' || isAnalyserSyncedOrder) {
-      actualPayout = Number((stake * (1 + demoNetPct)).toFixed(2));
-    } else {
-      const derivMult = computeDigitalPayoutMult(contractType, Number(storedBarrier ?? 5));
-      actualPayout = Number((stake * Math.max(1 + demoNetPct, derivMult)).toFixed(2));
-    }
+    const openProfitPct = resolveEffectiveProfitPct(
+      contractType,
+      storedBarrier ?? 5,
+      rawDemoPct,
+      digitMatchesPredictionAtOpen
+    );
+    actualPayout = Number((stake * (1 + openProfitPct)).toFixed(2));
   }
   const isDemoSim = actualMode === 'virtual' && accountMode === 'demo';
   const cleanRunId = String(input.runId || '').trim();
@@ -1786,14 +1784,41 @@ function computeDigitalPayoutMult(contractType: string, barrier: number): number
     case 'DIGITODD':
     case 'CALL':
     case 'PUT':
-      return 1.95;
+      return 1.9;
     case 'DIGITMATCH':
-      return 9.09;
+      // Exact Deriv payout multiplier (+7.33 USD net on 1.00 USD stake), strictly higher than Rise/Fall
+      return 8.33;
     case 'DIGITDIFF':
       return 1.11;
     default:
-      return 1.95;
+      return 1.9;
   }
+}
+
+function resolveEffectiveProfitPct(
+  contractType: string,
+  barrierOrTarget: string | number,
+  rawDemoPct: number,
+  isMatchedWithPrediction: boolean
+): number {
+  const ctUpper = String(contractType || '').toUpperCase().trim();
+  const demoNetPct = Math.max(10, Math.min(200, rawDemoPct)) / 100;
+  const matchedNetPct = Math.max(80, Math.min(90, rawDemoPct)) / 100;
+  const derivNetPct = computeDigitalPayoutMult(ctUpper, Number(barrierOrTarget ?? 5)) - 1;
+
+  if (ctUpper === 'DIGITMATCH') {
+    // Matches profits are always higher than normal Rise/Fall (+733% / +7.33 USD per 1.00 USD)
+    return derivNetPct;
+  }
+  if (ctUpper === 'DIGITDIFF') {
+    return isMatchedWithPrediction ? matchedNetPct : Number(Math.max(0.11, derivNetPct).toFixed(2));
+  }
+  if (ctUpper === 'DIGITOVER' || ctUpper === 'DIGITUNDER' || ctUpper === 'HIGHER' || ctUpper === 'LOWER') {
+    return isMatchedWithPrediction
+      ? Math.max(matchedNetPct, derivNetPct)
+      : Math.max(demoNetPct, derivNetPct);
+  }
+  return isMatchedWithPrediction ? matchedNetPct : derivNetPct;
 }
 
 function adjustDigitForDesiredOutcome(
@@ -2347,25 +2372,18 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const won = mustWin ? true : evaluated.won;
   const actualSettlementDigit = evaluated.actualSettlementDigit;
 
-  // 80–90% net profit for matched 5-minute account predictions; Deriv-accurate high payouts otherwise
+  // Matches (+7.33 USD / 1.00 USD) strictly > Rise/Fall (+0.90 USD / 1.00 USD); 80-90% profit on matched directional/even-odd/differs
   const userSettings = await queryOne<{ demo_net_profit_pct: number }>(
     'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
     [order.user_id]
   ).catch(() => null);
   const rawDemoPct = Number(userSettings?.demo_net_profit_pct ?? 90);
-  const demoNetPct = Math.max(10, Math.min(200, rawDemoPct)) / 100;
-  const matchedNetPct = Math.max(80, Math.min(90, rawDemoPct)) / 100;
-  const ctUpper = String(order.contract_type || '').toUpperCase();
-  const derivContractProfitPct = Math.max(
-    demoNetPct,
-    computeDigitalPayoutMult(ctUpper, Number(effectiveTarget)) - 1
+  const effectiveWinPct = resolveEffectiveProfitPct(
+    order.contract_type,
+    effectiveTarget || 5,
+    rawDemoPct,
+    isAnalyserDigitMatched
   );
-
-  const effectiveWinPct = isAnalyserDigitMatched
-    ? matchedNetPct
-    : ctUpper === 'DIGITMATCH' || ctUpper === 'DIGITDIFF'
-      ? demoNetPct
-      : derivContractProfitPct;
 
   const netProfit = won
     ? Number((stakeVal * effectiveWinPct).toFixed(2))
@@ -2561,9 +2579,12 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
         'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
         [order.user_id]
       ).catch(() => null);
-      const pct = isMatched
-        ? Math.max(80, Math.min(90, Number(userSettings?.demo_net_profit_pct ?? 90))) / 100
-        : Math.max(0.85, (Number(userSettings?.demo_net_profit_pct ?? 90) / 100));
+      const pct = resolveEffectiveProfitPct(
+        order.contract_type,
+        effectiveTarget || 5,
+        Number(userSettings?.demo_net_profit_pct ?? 90),
+        isMatched
+      );
       pnl = Number((Number(order.stake) * pct).toFixed(2));
     } else if (currentPnl < 0) {
       pnl = -Number(order.stake);
@@ -2594,9 +2615,12 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
         'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
         [order.user_id]
       ).catch(() => null);
-      const pct = isMatched
-        ? Math.max(80, Math.min(90, Number(userSettings?.demo_net_profit_pct ?? 90))) / 100
-        : Math.max(0.85, (Number(userSettings?.demo_net_profit_pct ?? 90) / 100));
+      const pct = resolveEffectiveProfitPct(
+        order.contract_type,
+        effectiveTarget || 5,
+        Number(userSettings?.demo_net_profit_pct ?? 90),
+        isMatched
+      );
       pnl = Number((Number(order.stake) * pct).toFixed(2));
     } else {
       const isUp = ['MULTUP', 'CALL', 'BUY', 'DIGITOVER'].includes(order.contract_type);

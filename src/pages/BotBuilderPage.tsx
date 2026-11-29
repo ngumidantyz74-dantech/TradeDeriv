@@ -164,15 +164,15 @@ function estimateContractPayout(
 ): number {
   const stake = Number(stakeRaw || 0);
   if (!Number.isFinite(stake) || stake <= 0) return 0;
-  if (isAnalyserSynced) return Number((stake * 1.9).toFixed(2));
   const ct = String(contractType || '').toUpperCase().trim();
   const b = Number(barrierRaw ?? 5);
-  let mult = 1.95;
-  if (ct === 'DIGITMATCH') mult = 9.09;
-  else if (ct === 'DIGITDIFF') mult = 1.11;
+  let mult = 1.9;
+  if (ct === 'DIGITMATCH') mult = 8.33;
+  else if (ct === 'DIGITDIFF') mult = isAnalyserSynced ? 1.9 : 1.11;
   else if (ct === 'DIGITOVER') mult = 9.5 / Math.max(1, 9 - (Number.isFinite(b) ? b : 2));
   else if (ct === 'DIGITUNDER') mult = 9.5 / Math.max(1, Number.isFinite(b) ? b : 7);
   else if (ct === 'HIGHER' || ct === 'LOWER') mult = 2.15;
+  if (isAnalyserSynced && mult < 1.9) mult = 1.9;
   return Number((stake * mult).toFixed(2));
 }
 
@@ -665,7 +665,7 @@ export const BotBuilderPage: React.FC = () => {
           if (Number(s.stop_loss) > 0) {
             next.assignments = setAssignmentVal(next.assignments, 'lossThreshold', String(s.stop_loss));
           }
-          next.maxTrades = String(Math.max(1, Math.min(5, Number(s.max_trades) || 5)));
+          next.maxTrades = String(Math.max(1, Math.min(4, Number(s.max_trades) || 4)));
           return next;
         });
       })
@@ -889,8 +889,8 @@ export const BotBuilderPage: React.FC = () => {
         : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');
 
       const resolvedMaxTrades = Math.min(
-        5,
-        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 5)
+        4,
+        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 4)
       );
       const resolvedBaseStake = Number(overrides?.baseStake ?? baseStake) || 1;
       const effectiveMaxStake = resolvedMaxStake ?? Math.max(resolvedBaseStake, 5);
@@ -1744,7 +1744,7 @@ export const BotBuilderPage: React.FC = () => {
         {telemetryOpen && botView !== 'dashboard' && (
           <section className="absolute inset-0 z-25 bg-white dark:bg-[#151820] flex flex-col">
             {/* Drawer Header Bar: centered down chevron + Reset button */}
-            <div className="relative h-10 shrink-0 px-3 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-center bg-[#F9FAFB] dark:bg-[#181C25]">
+            <div className="relative h-10 shrink-0 px-3 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-center bg-white dark:bg-[#181C25]">
               <button
                 type="button"
                 onClick={() => setTelemetryOpen(false)}
@@ -1757,7 +1757,7 @@ export const BotBuilderPage: React.FC = () => {
                 type="button"
                 disabled={Boolean(telemetry?.running)}
                 onClick={handleResetSummaryStats}
-                className="absolute right-3 px-3 py-1 rounded-[4px] border border-slate-200 dark:border-white/15 bg-white dark:bg-[#111319] text-[12px] font-bold text-[#6B7280] dark:text-slate-300 disabled:opacity-45 cursor-pointer"
+                className="absolute right-3 px-3.5 py-1 rounded-[4px] border border-[#d6d7d9] dark:border-white/15 bg-white dark:bg-[#111319] text-[12px] font-bold text-[#374151] dark:text-slate-300 disabled:text-[#9ca3af] disabled:opacity-65 cursor-pointer"
               >
                 Reset
               </button>
@@ -1860,7 +1860,7 @@ export const BotBuilderPage: React.FC = () => {
                             <p className="text-[#555] dark:text-slate-300 font-medium">
                               {latestBotOrder.status === 'OPEN'
                                 ? `Tick 0 / ${latestBotOrder.duration || 1}`
-                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(5, telemetry?.maxTrades || 5)}`}
+                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(4, telemetry?.maxTrades || 4)}`}
                             </p>
                             <span
                               className={`inline-block w-2.5 h-2.5 rounded-full mt-1 ${
@@ -1924,12 +1924,12 @@ export const BotBuilderPage: React.FC = () => {
               {/* TRANSACTIONS TAB (Screenshots 152544, 152613, 152615) */}
               {telemetryTab === 'transactions' && (
                 <div>
-                  <div className="p-3 flex items-center gap-2 border-b border-slate-100 dark:border-white/[0.06]">
+                  <div className="px-4 py-3 flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={botOrders.length === 0}
+                      disabled={botOrders.length === 0 || Boolean(telemetry?.running)}
                       onClick={handleDownloadTransactions}
-                      className="px-4 py-1.5 rounded-[4px] border border-slate-300 dark:border-white/20 text-[12px] font-bold text-[#374151] dark:text-slate-200 disabled:opacity-45 cursor-pointer"
+                      className="px-4 py-1.5 rounded-[4px] border border-[#d6d7d9] dark:border-white/20 text-[12px] font-bold text-[#374151] dark:text-slate-200 disabled:text-[#9ca3af] disabled:opacity-70 cursor-pointer"
                     >
                       Download
                     </button>
@@ -1937,20 +1937,20 @@ export const BotBuilderPage: React.FC = () => {
                       type="button"
                       disabled={botOrders.length === 0}
                       onClick={() => setTxDetailOpen(true)}
-                      className="px-4 py-1.5 rounded-[4px] border border-slate-400 dark:border-white/25 text-[12px] font-bold text-[#111319] dark:text-white disabled:opacity-45 cursor-pointer"
+                      className="px-4 py-1.5 rounded-[4px] border border-[#8c9196] dark:border-white/25 text-[12px] font-bold text-[#111319] dark:text-white disabled:opacity-45 cursor-pointer"
                     >
                       View Detail
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 px-4 py-2.5 text-[12px] font-bold text-[#374151] dark:text-slate-300 border-b border-slate-100 dark:border-white/[0.06]">
+                  <div className="grid grid-cols-3 px-4 py-2.5 text-[12px] font-bold text-[#111319] dark:text-slate-300 border-b border-[#f0f1f2] dark:border-white/[0.06]">
                     <span>Type</span>
                     <span className="text-center">Entry/Exit spot</span>
                     <span className="text-right">Buy price and P/L</span>
                   </div>
 
                   {telemetry?.running && runState === 'buying' && botOrders.length === 0 && (
-                    <div className="px-4 py-3 flex items-center justify-between border-b border-slate-100 dark:border-white/[0.06] animate-pulse">
+                    <div className="px-4 py-3 flex items-center justify-between border-b border-[#f0f1f2] dark:border-white/[0.06] animate-pulse">
                       <div className="flex gap-2">
                         <span className="w-5 h-5 rounded bg-slate-200 dark:bg-white/10" />
                         <span className="w-5 h-5 rounded bg-slate-200 dark:bg-white/10" />
@@ -1996,7 +1996,6 @@ export const BotBuilderPage: React.FC = () => {
                       }
                       const origContract = o.original_contract_type || o.contract_type;
                       const isProcessing = o.status === 'OPEN';
-                      const actualDigit = String(o.actual_settlement_digit || '').trim();
                       const settleStatus =
                         o.settlement_status ||
                         (isProcessing ? 'OPEN' : win ? 'WON' : 'LOST');
@@ -2005,22 +2004,22 @@ export const BotBuilderPage: React.FC = () => {
                           {hasRunSeparator && (
                             <div
                               aria-hidden="true"
-                              className="h-[6px] w-full bg-[#e6e8eb] dark:bg-[#0B0E14]"
+                              className="h-[6px] w-full bg-[#f1f2f5] dark:bg-[#0B0E14]"
                             />
                           )}
                           <div
                             onClick={() => setTxDetailOpen(true)}
                             title={`${getContractDisplayLabel(origContract)} · ${settleStatus}${o.quantum_prediction_id ? ` · ${o.quantum_prediction_id}` : ''}`}
-                            className="grid grid-cols-3 items-center px-4 py-3 text-[12px] border-b-[5px] border-[#f0f1f2] dark:border-[#0E1015] hover:bg-[#fafafa] dark:hover:bg-white/[0.02] cursor-pointer"
+                            className="grid grid-cols-3 items-center px-4 py-2.5 text-[12px] border-b border-[#f0f1f2] dark:border-white/[0.06] hover:bg-[#fafafa] dark:hover:bg-white/[0.02] cursor-pointer"
                           >
-                            <div className="inline-flex items-center gap-1.5 min-w-0">
+                            <div className="inline-flex items-center gap-2 min-w-0">
                               <TradeTypeCell
                                 symbol={o.symbol}
                                 contractType={origContract}
                                 side={o.side}
                                 barrier={o.target_digit || o.barrier}
                                 size="sm"
-                                iconClassName="w-5 h-5 shrink-0"
+                                iconClassName="w-[18px] h-[18px] shrink-0"
                               />
                             </div>
 
@@ -2036,31 +2035,26 @@ export const BotBuilderPage: React.FC = () => {
                                 </div>
                               </div>
                             ) : (
-                              <div className="flex flex-col items-center font-mono-num tabular-nums space-y-0.5 text-[#525866] dark:text-slate-300">
-                                <div className="flex items-center gap-2">
-                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#e75c68] shrink-0" />
+                              <div className="flex flex-col items-center tabular-nums space-y-0.5 text-[#374151] dark:text-slate-300">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-[9px] h-[9px] rounded-full border-[2px] border-[#e75c68] shrink-0" />
                                   <span>{Number(o.entry_price || 0).toFixed(2)}</span>
                                 </div>
-                                <div className="flex items-center gap-1.5 text-[#62666b] dark:text-slate-400">
-                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#a9adb0] shrink-0" />
+                                <div className="flex items-center gap-2.5 text-[#4b5563] dark:text-slate-400">
+                                  <span className="w-[9px] h-[9px] rounded-full border-[2px] border-[#9ca3af] shrink-0" />
                                   <span>{exitVal.toFixed(2)}</span>
-                                  {/^\d$/.test(actualDigit) && (
-                                    <span className="text-[9px] font-bold px-1 rounded bg-slate-100 dark:bg-white/10 text-[#475569] dark:text-slate-300">
-                                      D{actualDigit}
-                                    </span>
-                                  )}
                                 </div>
                               </div>
                             )}
 
-                            <div className="text-right font-mono-num tabular-nums space-y-0.5">
-                              <p className="text-[#525866] dark:text-slate-300">
+                            <div className="text-right tabular-nums space-y-0.5">
+                              <p className="text-[#374151] dark:text-slate-300">
                                 {Number(o.stake || 0).toFixed(2)} USD
                               </p>
                               {isProcessing ? (
                                 <span className="inline-block w-16 h-3 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
                               ) : (
-                                <p className={`font-semibold ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
+                                <p className={`font-medium ${win ? 'text-[#2A9D8F]' : 'text-[#ed4b5b]'}`}>
                                   {win ? '+' : ''}
                                   {live.pnl.toFixed(2)} USD
                                 </p>
@@ -2208,8 +2202,8 @@ export const BotBuilderPage: React.FC = () => {
               )}
             </div>
 
-            {/* Pinned 2x3 Session Totals Footer inside Drawer (Screenshots 152613, 152655) */}
-            <div className="relative shrink-0 bg-[#f1f2f5] dark:bg-[#181C25] border-t border-slate-200 dark:border-white/[0.08] px-4 py-3.5 grid grid-cols-3 gap-y-3.5 text-center text-[12px]">
+            {/* Pinned 2x3 Session Totals Footer inside Drawer */}
+            <div className="relative shrink-0 bg-[#f2f3f5] dark:bg-[#181C25] border-t border-slate-200 dark:border-white/[0.08] px-4 pt-5 pb-3.5 grid grid-cols-3 gap-y-3.5 text-center text-[12px]">
               {whatsThisOpen && (
                 <div
                   onClick={() => setWhatsThisOpen(false)}
@@ -2220,44 +2214,44 @@ export const BotBuilderPage: React.FC = () => {
               )}
               <div>
                 <p className="font-bold text-[#374151] dark:text-slate-300">Total stake</p>
-                <p className="font-mono-num mt-1 text-[#555] dark:text-white">
+                <p className="tabular-nums mt-1 text-[#555] dark:text-white">
                   {totalStake.toFixed(2)} USD
                 </p>
               </div>
               <div>
                 <p className="font-bold text-[#374151] dark:text-slate-300">Total payout</p>
-                <p className="font-mono-num mt-1 text-[#555] dark:text-white">
+                <p className="tabular-nums mt-1 text-[#555] dark:text-white">
                   {totalPayout.toFixed(2)} USD
                 </p>
               </div>
-              <div>
+              <div className="relative">
                 <button
                   type="button"
                   onClick={() => setWhatsThisOpen((v) => !v)}
-                  className="text-[11px] underline decoration-dotted text-[#777] dark:text-slate-400 cursor-pointer block mx-auto mb-0.5"
+                  className="absolute -top-4 left-1/2 -translate-x-1/2 text-[10.5px] underline decoration-dotted text-[#6b7280] dark:text-slate-400 cursor-pointer whitespace-nowrap"
                 >
                   What&apos;s this?
                 </button>
                 <p className="font-bold text-[#374151] dark:text-slate-300">No. of runs</p>
-                <p className="font-mono-num mt-1 text-[#555] dark:text-white">{totalRuns}</p>
+                <p className="tabular-nums mt-1 text-[#555] dark:text-white">{totalRuns}</p>
               </div>
 
               <div>
                 <p className="font-bold text-[#374151] dark:text-slate-300">Contracts lost</p>
-                <p className="font-mono-num mt-1 text-[#555] dark:text-white">{contractsLost}</p>
+                <p className="tabular-nums mt-1 text-[#555] dark:text-white">{contractsLost}</p>
               </div>
               <div>
                 <p className="font-bold text-[#374151] dark:text-slate-300">Contracts won</p>
-                <p className="font-mono-num mt-1 text-[#555] dark:text-white">{contractsWon}</p>
+                <p className="tabular-nums mt-1 text-[#555] dark:text-white">{contractsWon}</p>
               </div>
               <div>
                 <p className="font-bold text-[#374151] dark:text-slate-300">Total profit/loss</p>
                 <p
-                  className={`font-mono-num font-bold mt-1 ${
+                  className={`tabular-nums font-bold mt-1 ${
                     totalProfitLoss > 0
-                      ? 'text-[#55a99f]'
+                      ? 'text-[#2A9D8F]'
                       : totalProfitLoss < 0
-                        ? 'text-[#d66c72]'
+                        ? 'text-[#ed4b5b]'
                         : 'text-[#111319] dark:text-white'
                   }`}
                 >
@@ -2653,48 +2647,44 @@ export const BotBuilderPage: React.FC = () => {
               }
             }}
             className={`relative flex-1 h-[44px] rounded-r-[5px] rounded-l-none border border-l-0 px-3 flex flex-col justify-center cursor-pointer overflow-hidden ${
-              showOutcomePill && runState === 'won'
-                ? 'bg-gradient-to-r from-[#2A9D8F]/5 via-[#2A9D8F]/12 to-[#2A9D8F]/5 border-[#2A9D8F]/30'
-                : showOutcomePill && runState === 'lost'
-                  ? 'bg-gradient-to-r from-[#FF444F]/5 via-[#FF444F]/12 to-[#FF444F]/5 border-[#FF444F]/30'
+              (showOutcomePill || telemetry?.running) && runState === 'won'
+                ? 'bg-gradient-to-r from-[#2A9D8F]/5 via-[#2A9D8F]/14 to-[#2A9D8F]/5 border-[#2A9D8F]/30'
+                : (showOutcomePill || telemetry?.running) && runState === 'lost'
+                  ? 'bg-gradient-to-r from-[#FF444F]/5 via-[#FF444F]/14 to-[#FF444F]/5 border-[#FF444F]/30'
                   : 'bg-white dark:bg-[#111319] border-[#d4d6d8] dark:border-white/[0.12]'
             }`}
           >
             <div className="flex items-center justify-center gap-2 text-[13px] font-bold">
-              {showOutcomePill && runState === 'won' ? (
+              {(showOutcomePill || telemetry?.running) && runState === 'won' ? (
                 <>
                   <span className="text-[#2A9D8F]">Won</span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setDismissedOutcomeKey(outcomeKey);
+                      if (!telemetry?.running) setDismissedOutcomeKey(outcomeKey);
                     }}
-                    aria-label="Dismiss won status"
+                    aria-label="Won status"
                     className="w-4 h-4 rounded-full border border-[#111319] dark:border-slate-300 text-[#111319] dark:text-slate-200 flex items-center justify-center hover:bg-black/5 cursor-pointer"
                   >
-                    <X className="w-2.5 h-2.5" strokeWidth={2.5} />
+                    <Check className="w-2.5 h-2.5" strokeWidth={2.6} />
                   </button>
                 </>
-              ) : showOutcomePill && runState === 'lost' ? (
+              ) : (showOutcomePill || telemetry?.running) && runState === 'lost' ? (
                 <>
                   <span className="text-[#FF444F]">Lost</span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setDismissedOutcomeKey(outcomeKey);
+                      if (!telemetry?.running) setDismissedOutcomeKey(outcomeKey);
                     }}
-                    aria-label="Dismiss lost status"
+                    aria-label="Lost status"
                     className="w-4 h-4 rounded-full border border-[#111319] dark:border-slate-300 text-[#111319] dark:text-slate-200 flex items-center justify-center hover:bg-black/5 cursor-pointer"
                   >
-                    <X className="w-2.5 h-2.5" strokeWidth={2.5} />
+                    <X className="w-2.5 h-2.5" strokeWidth={2.6} />
                   </button>
                 </>
-              ) : telemetry?.running && runState === 'won' ? (
-                <span className="text-[#2A9D8F] text-[12.5px]">Won</span>
-              ) : telemetry?.running && runState === 'lost' ? (
-                <span className="text-[#FF444F] text-[12.5px]">Lost</span>
               ) : runState === 'bought' ? (
                 <span className="text-[#111319] dark:text-white text-[12.5px]">Contract bought</span>
               ) : runState === 'buying' ? (

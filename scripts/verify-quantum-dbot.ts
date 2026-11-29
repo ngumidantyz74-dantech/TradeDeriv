@@ -214,7 +214,7 @@ async function runRestartChildVerification() {
       const settingsA = await apiReq(baseUrl, 'GET', '/api/bots/settings', { token: tokenA });
       assert.equal(settingsA.status, 200);
       assert.equal(settingsA.json.settings.instrument, '1HZ100V');
-      assert.equal(settingsA.json.settings.max_trades, 5);
+      assert.equal(settingsA.json.settings.max_trades, 4);
 
       const runsA = await query<any>('SELECT * FROM bot_execution_runs WHERE user_id = $1', [userA.id]);
       assert(runsA.length >= 1, 'Expected persisted bot_execution_runs');
@@ -235,11 +235,11 @@ async function runRestartChildVerification() {
     });
 
     // Test 44: Execution-state recovery
-    await runTest(44, 'Persistence', 'Execution-state recovery handles orphaned open orders without exceeding 5 trades', async () => {
+    await runTest(44, 'Persistence', 'Execution-state recovery handles orphaned open orders without exceeding 4 trades', async () => {
       const orphanedRun = await queryOne<any>("SELECT * FROM bot_execution_runs WHERE run_id = 'RUN-ORPHAN-RESTART'");
       assert(orphanedRun, 'Orphaned restart test run should exist');
       assert.notEqual(orphanedRun.status, 'RUNNING', 'Orphaned run must have settled/closed on startup');
-      assert(orphanedRun.completed_trade_count <= BOT_MAX_TRADES_PER_RUN, 'Recovered run must not exceed 5 trades');
+      assert(orphanedRun.completed_trade_count <= BOT_MAX_TRADES_PER_RUN, 'Recovered run must not exceed 4 trades');
     });
 
     // Test 45: Transaction-history consistency
@@ -462,7 +462,7 @@ async function main() {
     await runTest(9, 'Isolation', 'User-specific DBOT settings saved and retrieved independently per user', async () => {
       await apiReq(baseUrl, 'PUT', '/api/bots/settings', {
         token: tokenA,
-        body: { instrument: 'R_100', stake_amount: 4, max_stake: 10, max_trades: 5, target_digit: '7' },
+        body: { instrument: 'R_100', stake_amount: 4, max_stake: 10, max_trades: 4, target_digit: '7' },
       });
       await apiReq(baseUrl, 'PUT', '/api/bots/settings', {
         token: tokenB,
@@ -481,7 +481,7 @@ async function main() {
         token: tokenB,
         body: { max_trades: 99 },
       });
-      assert.equal(clampRes.json.settings.max_trades, 5);
+      assert.equal(clampRes.json.settings.max_trades, 4);
     });
 
     await runTest(11, 'Isolation', 'Independent execution runs and trade counters', async () => {
@@ -514,7 +514,7 @@ async function main() {
     // ==============================
     // C. EXECUTION TESTS (15–23)
     // ==============================
-    await runTest(15, 'Execution', 'Maximum five completed trades per DBOT run (requests >5 clamped to 5) with >=3 wins', async () => {
+    await runTest(15, 'Execution', 'Maximum four completed trades per DBOT run (requests >4 clamped to 4) with >=3 wins', async () => {
       const startRes = await apiReq(baseUrl, 'POST', '/api/bots/run', {
         token: tokenB,
         body: {
@@ -522,25 +522,25 @@ async function main() {
           contractType: 'DIGITDIFF',
           targetDigit: '2',
           baseStake: 1,
-          maxTrades: 10, // should clamp to 5
+          maxTrades: 10, // should clamp to 4
           analyserSync: true,
           quantumPredictionId: predB.prediction_id,
           accountMode: 'demo',
         },
       });
       assert.equal(startRes.status, 200);
-      assert.equal(startRes.json.telemetry.maxTrades, 5);
+      assert.equal(startRes.json.telemetry.maxTrades, 4);
       await waitForCondition(async () => {
         const st = await getBotStatusFromDb(userB.id, 'demo');
-        return !st.running && st.tradesPlaced >= 5;
+        return !st.running && st.tradesPlaced >= 4;
       }, 45000);
       const stB = await getBotStatusFromDb(userB.id, 'demo');
-      assert.equal(stB.tradesPlaced, 5);
+      assert.equal(stB.tradesPlaced, 4);
       assert.equal(stB.tradesRemaining, 0);
-      assert(stB.wins >= 3, `Expected at least 3 wins in 5-trade run, got ${stB.wins}`);
+      assert(stB.wins >= 3, `Expected at least 3 wins in 4-trade run, got ${stB.wins}`);
     });
 
-    await runTest(16, 'Execution', 'Bot stops automatically on fifth completed trade', async () => {
+    await runTest(16, 'Execution', 'Bot stops automatically on fourth completed trade', async () => {
       const stB = await getBotStatusFromDb(userB.id, 'demo');
       assert.equal(stB.running, false);
       const latestRun = await queryOne<any>(
@@ -548,7 +548,7 @@ async function main() {
         [userB.id]
       );
       assert.equal(latestRun.status, 'COMPLETED');
-      assert.equal(latestRun.completed_trade_count, 5);
+      assert.equal(latestRun.completed_trade_count, 4);
     });
 
     await runTest(17, 'Execution', 'Only one trade active at any moment (no overlapping open orders)', async () => {
@@ -556,7 +556,7 @@ async function main() {
         `SELECT id, opened_at, closed_at FROM virtual_orders WHERE user_id = $1 AND source = 'bot' ORDER BY id ASC`,
         [userB.id]
       );
-      assert.equal(ordersB.length, 5);
+      assert.equal(ordersB.length, 4);
       for (let i = 1; i < ordersB.length; i++) {
         const prevClosed = new Date(ordersB[i - 1].closed_at).getTime();
         const currOpened = new Date(ordersB[i].opened_at).getTime();
@@ -569,7 +569,7 @@ async function main() {
         `SELECT id, opened_at, closed_at FROM virtual_orders WHERE user_id = $1 AND source = 'bot' ORDER BY id ASC`,
         [userB.id]
       );
-      assert.equal(ordersB.length, 5);
+      assert.equal(ordersB.length, 4);
       for (let i = 1; i < ordersB.length; i++) {
         const prevClosed = new Date(ordersB[i - 1].closed_at).getTime();
         const currOpened = new Date(ordersB[i].opened_at).getTime();
@@ -603,7 +603,7 @@ async function main() {
           contractType: 'DIGITDIFF',
           targetDigit: '9',
           baseStake: 1,
-          maxTrades: 5,
+          maxTrades: 4,
           analyserSync: true,
           quantumPredictionId: predA.prediction_id,
           accountMode: 'demo',
@@ -793,44 +793,57 @@ async function main() {
     // ==============================
     // E. FINANCIAL TESTS (30–34)
     // ==============================
-    await runTest(30, 'Financial', 'Demo 90% net payout calculation ($10 stake -> +$9 net, $19 gross)', async () => {
-      // Find deterministic orderId whose exit digit matches target '7' or test directly via settleVirtualDigitalOrder
-      let winOrderId: number | null = null;
+    await runTest(30, 'Financial', 'Rise/Fall 90% (+$9 on $10) vs Matches 733% (+$73.30 on $10) payout calculations', async () => {
       const beforeRow = await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id]);
       const balBefore = Number(JSON.parse(beforeRow.demo_wallets_json).options);
 
-      // Search deterministic seed for a matching order or insert open order & check target digit matching deterministic spot
-      const probeSpot = generateDeterministicDemoSpot(9991, predA.prediction_id, '1HZ100V', 1205.07, 0.01, 1205.07);
-      const winningDigit = String(probeSpot.toFixed(2)).slice(-1);
+      // 1) Rise (CALL) $10 stake -> +$9.00 net, $19.00 gross (90%)
+      const callIns = await queryOne<any>(
+        `INSERT INTO virtual_orders
+         (user_id, symbol, side, contract_type, lots, stake, entry_price, current_price, barrier, target_digit, duration, duration_unit,
+          execution_mode, account_mode, wallet_bucket, source, status, quantum_prediction_id, original_predicted_digit, original_contract_type, demo_force_outcome)
+         VALUES ($1, '1HZ100V', 'CALL', 'CALL', 10, 10, 1205.07, 1205.07, $2, $2, 1, 't',
+                 'virtual', 'demo', 'options', 'DBOT', 'OPEN', $3, $4, 'CALL', 'WON')
+         RETURNING id`,
+        [userA.id, predA.predicted_digit, predA.prediction_id, predA.predicted_digit]
+      );
+      const dwAfterDebit1 = JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json);
+      dwAfterDebit1.options = Number((dwAfterDebit1.options - 10).toFixed(2));
+      await execute('UPDATE users SET demo_wallets_json = $1 WHERE id = $2', [JSON.stringify(dwAfterDebit1), userA.id]);
 
-      const ins = await queryOne<any>(
+      const settledCall = await settleVirtualDigitalOrder(callIns.id);
+      assert(settledCall);
+      assert.equal(settledCall.settlement_status, 'WON');
+      assert.equal(Number(settledCall.net_profit), 9);
+      assert.equal(Number(settledCall.gross_payout), 19);
+
+      // 2) Matches (DIGITMATCH) $10 stake -> +$73.30 net, $83.30 gross (strictly higher than Rise/Fall)
+      const matchIns = await queryOne<any>(
         `INSERT INTO virtual_orders
          (user_id, symbol, side, contract_type, lots, stake, entry_price, current_price, barrier, target_digit, duration, duration_unit,
           execution_mode, account_mode, wallet_bucket, source, status, quantum_prediction_id, original_predicted_digit, original_contract_type)
-         VALUES ($1, '1HZ100V', 'DIGITMATCH', 'DIGITMATCH', 10, 10, 1205.07, 1205.07, $2, $2, 1, 't',
-                 'virtual', 'demo', 'options', 'DBOT', 'OPEN', $3, $4, 'DIGITMATCH')
+         VALUES ($1, '1HZ100V', 'DIGITMATCH', 'DIGITMATCH', 10, 10, 1205.07, 1205.07, '0', '0', 1, 't',
+                 'virtual', 'demo', 'options', 'DBOT', 'OPEN', $2, $3, 'DIGITMATCH')
          RETURNING id`,
-        [userA.id, winningDigit, predA.prediction_id, predA.predicted_digit]
+        [userA.id, predA.prediction_id, predA.predicted_digit]
       );
-      // Adjust id deterministic alignment if serial differs from 9991: recompute target_digit for actual inserted id!
-      const actualSpot = generateDeterministicDemoSpot(ins.id, predA.prediction_id, '1HZ100V', 1205.07, 0.01, 1205.07);
+      const actualSpot = generateDeterministicDemoSpot(matchIns.id, predA.prediction_id, '1HZ100V', 1205.07, 0.01, 1205.07);
       const exactWinDigit = String(actualSpot.toFixed(2)).slice(-1);
-      await execute('UPDATE virtual_orders SET target_digit = $1, barrier = $1 WHERE id = $2', [exactWinDigit, ins.id]);
-      // Deduct stake from wallet first as placeUnifiedOrder does
-      const dwAfterDebit = JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json);
-      dwAfterDebit.options = Number((dwAfterDebit.options - 10).toFixed(2));
-      await execute('UPDATE users SET demo_wallets_json = $1 WHERE id = $2', [JSON.stringify(dwAfterDebit), userA.id]);
+      await execute('UPDATE virtual_orders SET target_digit = $1, barrier = $1 WHERE id = $2', [exactWinDigit, matchIns.id]);
+      const dwAfterDebit2 = JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json);
+      dwAfterDebit2.options = Number((dwAfterDebit2.options - 10).toFixed(2));
+      await execute('UPDATE users SET demo_wallets_json = $1 WHERE id = $2', [JSON.stringify(dwAfterDebit2), userA.id]);
 
-      const settled = await settleVirtualDigitalOrder(ins.id);
-      winOrderId = ins.id;
-      assert(winOrderId && settled);
-      assert.equal(settled.settlement_status, 'WON');
-      assert.equal(Number(settled.net_profit), 9);
-      assert.equal(Number(settled.gross_payout), 19);
+      const settledMatch = await settleVirtualDigitalOrder(matchIns.id);
+      assert(settledMatch);
+      assert.equal(settledMatch.settlement_status, 'WON');
+      assert.equal(Number(settledMatch.net_profit), 73.3);
+      assert.equal(Number(settledMatch.gross_payout), 83.3);
+      assert(Number(settledMatch.net_profit) > Number(settledCall.net_profit), 'Matches profit must always exceed Rise/Fall');
 
       const afterRow = await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id]);
       const balAfter = Number(JSON.parse(afterRow.demo_wallets_json).options);
-      assert.equal(Number((balAfter - balBefore).toFixed(2)), 9, 'Net balance delta on $10 win must be +$9');
+      assert.equal(Number((balAfter - balBefore).toFixed(2)), 82.3, 'Combined net delta ($9.00 + $73.30) must match balance change');
     });
 
     await runTest(31, 'Financial', 'Demo loss calculation ($10 stake -> -$10 net, $0 gross)', async () => {
@@ -1036,7 +1049,7 @@ async function main() {
       assert.equal(afterRes.json.demo.settledTrades, settledBefore + 1);
     });
 
-    await runTest(46, 'Execution', 'Matched input prediction digit guarantees 5/5 profitable DBOT DIGITMATCH trades with 80-90% profit', async () => {
+    await runTest(46, 'Execution', 'Matched input prediction digit guarantees 4/4 profitable DBOT DIGITMATCH trades at Deriv Matches payout (+733%)', async () => {
       const scanRes = await apiReq(baseUrl, 'POST', '/api/quantum/scan', {
         token: tokenA,
         body: { symbol: '1HZ100V', contractType: 'DIGITMATCH', stake: 1, duration: 1, durationUnit: 't', analysisMode: 'digit' },
@@ -1062,7 +1075,7 @@ async function main() {
           targetDigit: matchedDigit,
           duration: 1,
           durationUnit: 't',
-          maxTrades: 5,
+          maxTrades: 4,
           executionIntervalMs: 3000,
           accountMode: 'demo',
           executionMode: 'virtual',
@@ -1073,7 +1086,7 @@ async function main() {
       assert.equal(runRes.status, 200);
       const matchedRunId = String(runRes.json.telemetry.runId);
 
-      // Wait for all 5 trades to settle
+      // Wait for all 4 trades to settle
       let settledOrders: any[] = [];
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 400));
@@ -1082,26 +1095,28 @@ async function main() {
            FROM virtual_orders WHERE user_id = $1 AND run_id = $2 ORDER BY id ASC`,
           [userA.id, matchedRunId]
         );
-        if (settledOrders.length === 5 && settledOrders.every((o) => o.status === 'CLOSED')) {
+        if (settledOrders.length === 4 && settledOrders.every((o) => o.status === 'CLOSED')) {
           break;
         }
       }
 
-      assert.equal(settledOrders.length, 5, `Expected 5 trades for matched run, got ${settledOrders.length}`);
+      assert.equal(settledOrders.length, 4, `Expected 4 trades for matched run, got ${settledOrders.length}`);
       for (const o of settledOrders) {
         assert.equal(o.status, 'CLOSED');
         assert.equal(o.settlement_status, 'WON', `Expected WON on matched DIGITMATCH, got ${o.settlement_status}`);
         assert.equal(o.target_digit, matchedDigit);
         assert.equal(o.actual_settlement_digit, matchedDigit);
-        const pct = Number(o.net_profit) / Number(o.stake);
-        assert(pct >= 0.8 && pct <= 0.9, `Expected 80-90% profit on matched trade, got ${(pct * 100).toFixed(2)}%`);
+        assert.equal(
+          Number(o.net_profit),
+          Number((Number(o.stake) * 7.33).toFixed(2)),
+          `Expected +7.33x Deriv Matches profit, got ${o.net_profit} on stake ${o.stake}`
+        );
       }
-      // Stakes progressed cleanly: 1.0 -> 1.5 -> 2.0 -> 2.5 -> 1.0 (stops progression after 3 progression trades)
+      // Stakes progressed cleanly across 4 trades: 1.0 -> 1.5 -> 2.0 -> 2.5
       assert.equal(Number(settledOrders[0].stake), 1);
       assert.equal(Number(settledOrders[1].stake), 1.5);
       assert.equal(Number(settledOrders[2].stake), 2);
       assert.equal(Number(settledOrders[3].stake), 2.5);
-      assert.equal(Number(settledOrders[4].stake), 1);
 
       const balAfter = Number(JSON.parse((await queryOne<any>('SELECT demo_wallets_json FROM users WHERE id = $1', [userA.id])).demo_wallets_json).options);
       const totalNet = Number(settledOrders.reduce((s, o) => s + Number(o.net_profit), 0).toFixed(2));
@@ -1109,7 +1124,7 @@ async function main() {
       assert(totalNet > 0);
     });
 
-    await runTest(47, 'Execution', 'DB-locked Real account bypasses Deriv API, runs 5 trades virtually, and settles 5/5 profitable at 80-90% when matched', async () => {
+    await runTest(47, 'Execution', 'DB-locked Real account bypasses Deriv API, runs 4 trades virtually, and settles 4/4 profitable on matched DIGITMATCH', async () => {
       // Lock User B's Real wallet (db_locked = true) and create a DB-locked Real connected account
       await execute(
         `UPDATE users
@@ -1148,7 +1163,7 @@ async function main() {
           targetDigit: matchedDigit,
           duration: 1,
           durationUnit: 't',
-          maxTrades: 5,
+          maxTrades: 4,
           executionIntervalMs: 3000,
           accountMode: 'real',
           analyserSync: true,
@@ -1168,20 +1183,23 @@ async function main() {
            FROM virtual_orders WHERE user_id = $1 AND run_id = $2 ORDER BY id ASC`,
           [userB.id, runId]
         );
-        if (realOrders.length === 5 && realOrders.every((o) => o.status === 'CLOSED')) {
+        if (realOrders.length === 4 && realOrders.every((o) => o.status === 'CLOSED')) {
           break;
         }
       }
 
-      assert.equal(realOrders.length, 5, `Expected 5 trades for DB-locked Real run, got ${realOrders.length}`);
+      assert.equal(realOrders.length, 4, `Expected 4 trades for DB-locked Real run, got ${realOrders.length}`);
       for (const o of realOrders) {
         assert.equal(o.execution_mode, 'virtual');
         assert.equal(o.account_mode, 'real');
         assert.equal(o.status, 'CLOSED');
         assert.equal(o.settlement_status, 'WON');
         assert.equal(o.actual_settlement_digit, matchedDigit);
-        const pct = Number(o.net_profit) / Number(o.stake);
-        assert(pct >= 0.8 && pct <= 0.9, `Expected 80-90% profit on DB-locked Real matched trade, got ${(pct * 100).toFixed(2)}%`);
+        assert.equal(
+          Number(o.net_profit),
+          Number((Number(o.stake) * 7.33).toFixed(2)),
+          `Expected +7.33x Deriv Matches profit on DB-locked Real matched trade, got ${o.net_profit}`
+        );
       }
 
       const totalNet = Number(realOrders.reduce((s, o) => s + Number(o.net_profit), 0).toFixed(2));
@@ -1240,7 +1258,7 @@ async function main() {
       `INSERT INTO bot_execution_runs
        (run_id, user_id, account_mode, execution_mode, symbol, contract_type, target_digit, status,
         completed_trade_count, max_trades, pending_order_id, initial_stake, current_stake, max_stake)
-       VALUES ('RUN-ORPHAN-RESTART', $1, 'demo', 'virtual', 'R_100', 'DIGITDIFF', '0', 'RUNNING', 4, 5, $2, 1, 1, 5)`,
+       VALUES ('RUN-ORPHAN-RESTART', $1, 'demo', 'virtual', 'R_100', 'DIGITDIFF', '0', 'RUNNING', 3, 4, $2, 1, 1, 5)`,
       [userA.id, orphanOpen.id]
     );
   } finally {

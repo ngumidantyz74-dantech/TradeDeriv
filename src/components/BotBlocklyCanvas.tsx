@@ -496,7 +496,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
           className="flex flex-row items-start gap-9 pb-16 min-w-max origin-top-left transition-transform"
           style={{ transform: `scale(${canvasZoom / 100})` }}
         >
-          {/* LEFT STACK: BLOCK 1 (Trade parameters) + BLOCK 2 (Purchase conditions) + BLOCK 3 (Sell conditions) */}
+          {/* LEFT STACK: BLOCK 1 (Trade parameters) + BLOCK 2 (Purchase conditions) */}
           <div className="flex flex-col gap-8 items-start pl-2">
             {/* BLOCK 1: 1. Trade parameters */}
             <div className="relative" style={getGroupTransform('group-trade-def')}>
@@ -1153,6 +1153,10 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
               )}
             </div>
 
+          </div>
+
+          {/* RIGHT STACK: BLOCK 3 (Sell conditions) + BLOCK 4 (Restart trading conditions) + Any Parsed XML Procedure Cards */}
+          <div className="flex flex-col gap-8 items-start pt-5">
             {/* BLOCK 3: 3. Sell conditions (during_purchase) */}
             {(state.hasSellConditions !== false || activeSubtypeDef.isAccu) && (
               <div className="relative" style={getGroupTransform('group-during-purchase')}>
@@ -1273,11 +1277,8 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                 )}
               </div>
             )}
-          </div>
 
-          {/* RIGHT STACK: BLOCK 4 (4. Restart trading conditions) + Any Parsed XML Procedure Cards */}
-          <div className="flex flex-col gap-7 items-start pt-3">
-            <div className="relative rounded-[6px] ring-2 ring-[#D99B26]" style={getGroupTransform('group-after-purchase')}>
+            <div className="relative" style={getGroupTransform('group-after-purchase')}>
               <div
                 onPointerDown={(e) => startGroupDrag(e, 'group-after-purchase')}
                 className={`relative bg-[#07516b] text-white rounded-t-[5px] px-3 py-2 flex items-center justify-between gap-2 text-[13px] font-normal w-[258px] shadow-xs ${
