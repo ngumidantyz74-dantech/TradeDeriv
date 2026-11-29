@@ -170,11 +170,9 @@ export function isApprovedRequestHost(hostname?: string | null, reqPath = '/'): 
   if (reqPath === '/api/health' && isLoopbackOrPrivateHost(h)) {
     return true;
   }
-  // Allow loopback/private and Cloud Run preview hosts outside strict production
-  if (config.nodeEnv !== 'production') {
-    if (isLoopbackOrPrivateHost(h) || h.endsWith('.run.app')) {
-      return true;
-    }
+  // Allow loopback/private and Cloud Run / AI Studio preview hosts
+  if (isLoopbackOrPrivateHost(h) || h.endsWith('.run.app')) {
+    return true;
   }
   return false;
 }
@@ -301,7 +299,7 @@ export function getDerivRedirectUri(req?: Request, explicitOrigin?: string): str
   if (explicitOrigin && !isLocalOrPlaceholderUrl(explicitOrigin)) {
     try {
       const u = new URL(explicitOrigin);
-      if (isMainSiteHost(u.hostname) || (config.nodeEnv !== 'production' && u.hostname.endsWith('.run.app'))) {
+      if (isMainSiteHost(u.hostname) || u.hostname.endsWith('.run.app')) {
         return `${u.origin.replace(/\/+$/, '')}/api/deriv/oauth/callback`;
       }
     } catch {

@@ -31,6 +31,7 @@ import {
 import { derivWs } from './server/deriv-client.ts';
 import { startMtmPositionMonitor } from './server/trade-execution.ts';
 import { startDailyPnlEmailScheduler } from './server/daily-pnl-email.ts';
+import { restoreBotRunsOnStartup } from './server/bot-engine-service.ts';
 
 import authRoutes from './server/routes/auth.ts';
 import derivRoutes, { handleDerivOAuthCallback } from './server/routes/deriv.ts';
@@ -42,11 +43,13 @@ import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/
 import quantumRoutes from './server/routes/quantum.ts';
 
 async function bootstrapServer() {
-  // Non-blocking Neon schema wakeup so Render binds PORT immediately and health checks stay responsive
+  // Ensure database schema is ready and recover any interrupted bot runs safely
   if (pool) {
-    ensureDatabaseSchema().catch((err) => {
-      console.error('Initial PostgreSQL schema wakeup deferred (will retry on request):', err.message);
-    });
+    ensureDatabaseSchema()
+      .then(() => restoreBotRunsOnStartup())
+      .catch((err) => {
+        console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', err.message);
+      });
   } else {
     console.warn('DATABASE_URL is not configured. Database-backed routes will return 503 until set.');
   }
@@ -134,10 +137,8 @@ async function bootstrapServer() {
         return true;
       }
 
-      if (config.nodeEnv !== 'production') {
-        if (isLoopbackOrPrivateHost(originHostname) || originHostname.endsWith('.run.app')) {
-          return true;
-        }
+      if (isLoopbackOrPrivateHost(originHostname) || originHostname.endsWith('.run.app')) {
+        return true;
       }
       return false;
     } catch {
@@ -159,6 +160,7 @@ async function bootstrapServer() {
     }
     if (p === '/api/intelligence/analyze' && m === 'GET') return true;
     if ((p === '/api/bots/strategies' || p === '/api/bots/status') && m === 'GET') return true;
+    if (p === '/api/bots/settings' && (m === 'GET' || m === 'PUT')) return true;
     if ((p === '/api/bots/run' || p === '/api/bots/stop' || p === '/api/bots/close-all') && m === 'POST') return true;
     if ((p === '/api/orders' && (m === 'GET' || m === 'POST')) || (p === '/api/trade/execute' && m === 'POST')) {
       return true;

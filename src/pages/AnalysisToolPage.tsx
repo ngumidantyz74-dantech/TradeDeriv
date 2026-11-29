@@ -51,6 +51,9 @@ import {
   subscribeDerivTicksDirect,
   sanitizeUiError,
   getStoredToken,
+  getDbotSettings,
+  updateDbotSettings,
+  stopQuantumAnalysis,
 } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
 import { BotInstrumentIcon, BotContractTypeIcon } from '../components/DerivBadges';
@@ -291,7 +294,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const { optionsBal } = getCanonicalBalances(user, accounts, accountMode, activeConnectedAccount);
 
   const [navTab, setNavTab] = useState<QuantumNavTab>('analysis');
-  const [discoveredDigit, setDiscoveredDigit] = useState<number>(() => Math.floor(Math.random() * 10));
+  const [discoveredDigit, setDiscoveredDigit] = useState<number>(0);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('digit');
   const [selectedExactContract, setSelectedExactContract] = useState<ExactContractType>('DIGITMATCH');
   const [signalFocusTab, setSignalFocusTab] = useState<'MATCHES' | 'DIFFERS'>('MATCHES');
@@ -310,7 +313,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const scanRunIdRef = useRef<number>(0);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Bot control panel states (wired to real /api/bots/* backend — default Matches)
+  // Bot control panel states (wired to real /api/bots/* backend — default Matches, max 3 trades)
   const [botStrategies, setBotStrategies] = useState<BotStrategy[]>([]);
   const [botStrategyName, setBotStrategyName] = useState<string>('Quantum Strategy');
   const [botContractChoice, setBotContractChoice] = useState<BotContractChoice>('DIGITMATCH');
@@ -318,6 +321,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const [botDurationUnit, setBotDurationUnit] = useState<'t' | 's' | 'm'>('t');
   const [botTakeProfit, setBotTakeProfit] = useState<string>('10');
   const [botStopLoss, setBotStopLoss] = useState<string>('6');
+  const [botMaxStake, setBotMaxStake] = useState<string>('5');
   const [botTelemetry, setBotTelemetry] = useState<BotTelemetry | null>(null);
   const [botBusy, setBotBusy] = useState<boolean>(false);
 
@@ -660,6 +664,16 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     loadPredictions();
     loadSummary();
     loadBotData();
+    getDbotSettings()
+      .then(({ settings }) => {
+        if (!settings) return;
+        if (settings.stake_amount) setQuantumStake(String(settings.stake_amount));
+        if (settings.max_stake) setBotMaxStake(String(settings.max_stake));
+        if (settings.take_profit) setBotTakeProfit(String(settings.take_profit));
+        if (settings.stop_loss) setBotStopLoss(String(settings.stop_loss));
+        if (settings.duration) setBotDuration(Number(settings.duration) || 1);
+      })
+      .catch(() => {});
   }, [loadPredictions, loadSummary, loadBotData]);
 
   // Sync live WS bot telemetry immediately without HTTP poll storms
@@ -824,11 +838,13 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       setScanStepIdx(1);
 
       // Realistic moving-market simulation duration (~2.8s - 3.5s on manual scan, ~950ms on auto-switch)
-      const simDurationMs = silent ? 950 : 2800 + Math.floor(Math.random() * 700);
+      const simDurationMs = silent ? 950 : 2800;
       const startedAt = Date.now();
       const baseSpot = prices[prices.length - 1] ?? activeInst?.price ?? 1000;
       const stepUnit = Math.max(Math.pow(10, -decimals), baseSpot * 0.00035);
       let rollingSpot = baseSpot;
+      const baseLastStr = Number(baseSpot).toFixed(decimals);
+      const baseLastDigit = Number(baseLastStr[baseLastStr.length - 1] || 0);
 
       setSimMarketSpot(baseSpot);
       setSimTickTape(
@@ -837,18 +853,21 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               const s = Number(p).toFixed(decimals);
               return Number(s[s.length - 1] || 0);
             })
-          : Array.from({ length: 10 }, () => Math.floor(Math.random() * 10))
+          : Array.from({ length: 10 }, (_, idx) => (baseLastDigit + idx) % 10)
       );
 
+      let tapeStep = 0;
       scanIntervalRef.current = setInterval(() => {
         if (scanRunIdRef.current !== runId) return;
+        tapeStep += 1;
         const elapsed = Date.now() - startedAt;
         const ratio = Math.min(0.96, elapsed / simDurationMs);
         setScanProgressPct(Math.max(8, Math.min(96, Math.round(10 + ratio * 86))));
         setScanStepIdx(
           Math.min(ENGINE_LOG_LINES.length, Math.max(1, Math.ceil(ratio * ENGINE_LOG_LINES.length)))
         );
-        rollingSpot = Math.max(0.01, rollingSpot + (Math.random() - 0.49) * stepUnit * 3.5);
+        const liveTick = prices[Math.max(0, prices.length - 1 - (tapeStep % Math.max(1, Math.min(10, prices.length))))];
+        rollingSpot = liveTick ?? Math.max(0.01, rollingSpot + ((tapeStep % 2 === 0 ? 1 : -1) * stepUnit * 1.5));
         const spotStr = rollingSpot.toFixed(decimals);
         const simDigit = Number(spotStr[spotStr.length - 1] || 0);
         setSimMarketSpot(rollingSpot);
@@ -891,7 +910,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               ? Math.max(0, Math.min(9, Number(res.prediction.barrier)))
               : res.telemetry?.targetDigit !== undefined
                 ? Math.max(0, Math.min(9, Number(res.telemetry.targetDigit)))
-                : Math.floor(Math.random() * 10);
+                : baseLastDigit;
 
           setDiscoveredDigit(parsedDigit);
           setActivePrediction(res.prediction);
@@ -983,6 +1002,31 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     }, 30_000);
     return () => clearInterval(id);
   }, [autoGenerateEvery30s, handleRandomMarketScan]);
+
+  const handleStopAnalysis = useCallback(async () => {
+    scanRunIdRef.current += 1;
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+    setIsScanning(false);
+    setAutoScanEnabled(false);
+    setAutoGenerateEvery30s(false);
+    setSimMarketSpot(null);
+    setSimTickTape([]);
+    try {
+      await stopQuantumAnalysis('Stopped manually by trader');
+      await loadPredictions();
+      setActivePrediction((prev) =>
+        prev
+          ? { ...prev, validity_status: 'INVALID', execution_eligibility: 'EXPIRED', remainingSeconds: 0 }
+          : null
+      );
+      showToast('Market analysis session stopped.', 'info');
+    } catch (err) {
+      showToast(sanitizeUiError(err, 'Failed to stop analysis session'), 'error');
+    }
+  }, [loadPredictions, showToast]);
 
   const handleSelectContractCard = (card: (typeof SEPARATED_CONTRACTS)[number]) => {
     setSelectedExactContract(card.id);
@@ -1191,26 +1235,40 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           contractSideMode,
           tradeSide: resolvedCt,
           baseStake: cleanStake,
+          maxStake: Math.max(cleanStake, Number(botMaxStake) || cleanStake * 5),
           barrier: resolvedBarrier,
-          originalPredictedDigit: resolvedBarrier,
+          targetDigit: resolvedBarrier,
           originalContractType: resolvedCt,
           duration: resolvedDuration,
           durationUnit: botDurationUnit,
           takeProfit: cleanTp,
           stopLoss: cleanSl,
-          maxTrades: 15,
+          maxTrades: 3,
+          executionIntervalMs: 3000,
           executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
           accountMode,
-          executionSpeed: 'fast',
+          executionSpeed: 'normal',
           analyserSync: Boolean(activePrediction && isPredValid),
           quantumPredictionId: activePrediction && isPredValid ? activePrediction.prediction_id : null,
         }),
       });
+      updateDbotSettings({
+        instrument: activePrediction && isPredValid ? activePrediction.instrument || selectedSymbol : selectedSymbol,
+        contract_type: resolvedCt,
+        target_digit: resolvedBarrier,
+        stake_amount: cleanStake,
+        max_stake: Math.max(cleanStake, Number(botMaxStake) || cleanStake * 5),
+        take_profit: cleanTp,
+        stop_loss: cleanSl,
+        max_trades: 3,
+        duration: resolvedDuration,
+        duration_unit: botDurationUnit,
+      }).catch(() => {});
       setBotTelemetry(res.telemetry || null);
       setBotTelemetryForMode(accountMode, res.telemetry || null);
       showToast(
-        `Deriv Bot started: ${resolvedCt}${resolvedBarrier ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
+        `Deriv Bot started (max 3 trades, 3s interval): ${resolvedCt}${resolvedBarrier ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
         'success'
       );
     } catch (err) {
@@ -1977,35 +2035,50 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         </div>
                       </div>
 
-                      {/* Primary Green EXECUTE ANALYSIS CTA Button */}
+                      {/* Primary Green EXECUTE ANALYSIS CTA + Stop Analysis Button */}
                       <div className="space-y-1.5 pt-1">
-                        <button
-                          type="button"
-                          disabled={isScanning}
-                          onClick={() => executeQuantumScan(false)}
-                          className="w-full h-12 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-display text-sm font-extrabold tracking-wide uppercase inline-flex items-center justify-center gap-2.5 shadow-sm cursor-pointer disabled:opacity-75"
-                        >
-                          {isScanning ? (
-                            <>
-                              <RefreshCw className="w-4 h-4 animate-spin" />
-                              <span>
-                                Scanning Moving Market ({scanProgressPct}%)...
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="w-4 h-4 fill-white" />
-                              <span>
-                                Scan Market:{' '}
-                                {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'}
-                              </span>
-                            </>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isScanning}
+                            onClick={() => {
+                              setAutoScanEnabled(true);
+                              executeQuantumScan(false);
+                            }}
+                            className="flex-1 h-12 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-display text-sm font-extrabold tracking-wide uppercase inline-flex items-center justify-center gap-2.5 shadow-sm cursor-pointer disabled:opacity-75"
+                          >
+                            {isScanning ? (
+                              <>
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                                <span>
+                                  Scanning Moving Market ({scanProgressPct}%)...
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-4 h-4 fill-white" />
+                                <span>
+                                  Scan Market:{' '}
+                                  {SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                          {(isScanning || isPredValid) && (
+                            <button
+                              type="button"
+                              onClick={handleStopAnalysis}
+                              className="h-12 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] border border-[#E11D48] text-white font-display text-xs font-extrabold uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <Square className="w-3.5 h-3.5 fill-[#E11D48] text-[#E11D48]" />
+                              <span>Stop Analysis</span>
+                            </button>
                           )}
-                        </button>
+                        </div>
                         <p className="text-center text-[11px] font-mono-num text-[#64748B]">
                           {isScanning
                             ? 'Simulating moving market ticks to isolate the best confident digit...'
-                            : `Simulates moving market for ${SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'} · 5-minute popup`}
+                            : `Simulates moving market for ${SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'} · 5-minute window`}
                         </p>
                       </div>
                     </div>
@@ -2504,7 +2577,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-xs font-bold text-[#334155] mb-1.5">Take Profit ($)</label>
                       <input
@@ -2529,6 +2602,18 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-mono-num font-bold text-[#E11D48] outline-none focus:border-[#E11D48]"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1.5">Max Stake ($)</label>
+                      <input
+                        type="number"
+                        min="0.5"
+                        step="0.5"
+                        value={botMaxStake}
+                        onChange={(e) => setBotMaxStake(e.target.value)}
+                        aria-label="Max stake USD"
+                        className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-mono-num font-bold text-[#0F172A] outline-none focus:border-[#E11D48]"
+                      />
+                    </div>
                   </div>
 
                   {botRunning ? (
@@ -2549,16 +2634,27 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                       className="w-full h-12 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
                     >
                       <Play className="w-4 h-4 fill-white" />
-                      <span>{botBusy ? 'Starting Bot...' : 'Start Bot'}</span>
+                      <span>{botBusy ? 'Starting Bot...' : 'Start Bot (Max 3 Trades)'}</span>
                     </button>
                   )}
 
                   {botTelemetry && (botTelemetry.running || botTelemetry.tradesPlaced > 0) && (
                     <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2 text-xs">
                       <div className="flex items-center justify-between">
-                        <span className="text-[#64748B]">Session Trades</span>
+                        <span className="text-[#64748B]">Run Progress</span>
                         <span className="font-mono-num font-bold text-[#0F172A]">
-                          {botTelemetry.tradesPlaced} ({botTelemetry.wins}W / {botTelemetry.losses}L)
+                          {botTelemetry.wins + botTelemetry.losses} / {Math.min(3, botTelemetry.maxTrades || 3)} ({botTelemetry.wins}W / {botTelemetry.losses}L)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#64748B]">Next Trade Stake</span>
+                        <span className="font-mono-num font-bold text-[#0F172A]">
+                          ${Number(botTelemetry.nextStake ?? botTelemetry.currentStake ?? quantumStake).toFixed(2)}
+                          {botTelemetry.progressionActive && (
+                            <span className="ml-1.5 text-[10px] text-[#059669]">
+                              (+0.5 · {botTelemetry.progressionTradesRemaining || 0} left)
+                            </span>
+                          )}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
@@ -2730,7 +2826,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                     <thead>
                       <tr className="border-b border-[#E2E8F0] text-[#64748B]">
                         <th className="py-2.5 pr-3 font-semibold">Symbol / Ref</th>
-                        <th className="py-2.5 pr-3 font-semibold">Predicted Contract</th>
+                        <th className="py-2.5 pr-3 font-semibold">Contract</th>
                         <th className="py-2.5 pr-3 font-semibold">Stake</th>
                         <th className="py-2.5 pr-3 font-semibold">Entry / Exit</th>
                         <th className="py-2.5 pr-3 font-semibold">Settlement</th>
@@ -2739,13 +2835,13 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                     </thead>
                     <tbody className="divide-y divide-[#F1F5F9]">
                       {recentOrders.map((o) => {
-                        const pnl = Number(o.pnl || 0);
+                        const isOpen = o.status === 'OPEN';
+                        const pnl = Number(o.net_profit ?? o.pnl ?? 0);
                         const origContract = o.original_contract_type || o.contract_type;
-                        const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
                         const actualDigit = String(o.actual_settlement_digit || '').trim();
                         const settleStatus =
                           o.settlement_status ||
-                          (o.status === 'OPEN' ? 'OPEN' : pnl > 0 ? 'WON' : 'LOST');
+                          (isOpen ? 'PROCESSING' : pnl > 0 ? 'WON' : 'LOST');
                         return (
                           <tr key={o.id} className="hover:bg-[#F8FAFC]">
                             <td className="py-2.5 pr-3 font-bold text-[#0F172A]">
@@ -2767,19 +2863,17 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                 <BotContractTypeIcon
                                   contractType={origContract}
                                   side={o.side}
-                                  barrier={origDigit || o.barrier}
+                                  barrier={o.target_digit || o.barrier}
                                   className="w-4 h-4 shrink-0"
                                 />
                                 <span className="font-semibold">
-                                  {origContract}
-                                  {origDigit !== '' ? ` (${origDigit})` : ''}
+                                  {origContract === 'DIGITMATCH'
+                                    ? 'MATCHES'
+                                    : origContract === 'DIGITDIFF'
+                                      ? 'DIFFERS'
+                                      : origContract}
                                 </span>
-                                {/^\d$/.test(origDigit) && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[10px] font-mono-num font-bold text-[#1D4ED8]">
-                                    Pred {origDigit}
-                                  </span>
-                                )}
-                                {/^\d$/.test(actualDigit) && (
+                                {!isOpen && /^\d$/.test(actualDigit) && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#CBD5E1] text-[10px] font-mono-num font-bold text-[#334155]">
                                     Settle {actualDigit}
                                   </span>
@@ -2788,29 +2882,45 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                             </td>
                             <td className="py-2.5 pr-3 font-mono-num text-[#0F172A]">${Number(o.stake).toFixed(2)}</td>
                             <td className="py-2.5 pr-3 font-mono-num text-[#64748B]">
-                              {Number(o.entry_price).toFixed(2)} /{' '}
-                              {Number(o.exit_price ?? o.current_price ?? o.entry_price).toFixed(2)}
+                              {isOpen ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="w-12 h-3 rounded bg-slate-200 animate-pulse inline-block" />
+                                  <span>/</span>
+                                  <span className="w-12 h-3 rounded bg-slate-200 animate-pulse inline-block" />
+                                </span>
+                              ) : (
+                                `${Number(o.entry_price).toFixed(2)} / ${Number(o.exit_price ?? o.current_price ?? o.entry_price).toFixed(2)}`
+                              )}
                             </td>
                             <td className="py-2.5 pr-3">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  settleStatus === 'OPEN'
+                                  isOpen
                                     ? 'bg-amber-50 text-amber-700'
                                     : settleStatus === 'WON'
                                       ? 'bg-[#ECFDF5] text-[#059669]'
                                       : 'bg-[#FFF1F2] text-[#E11D48]'
                                 }`}
                               >
-                                {settleStatus}
+                                {isOpen ? 'Contract bought' : settleStatus}
                               </span>
                             </td>
                             <td
                               className={`py-2.5 text-right font-mono-num font-extrabold ${
-                                pnl > 0 ? 'text-[#059669]' : pnl < 0 ? 'text-[#E11D48]' : 'text-[#334155]'
+                                isOpen
+                                  ? 'text-[#64748B]'
+                                  : pnl > 0
+                                    ? 'text-[#059669]'
+                                    : pnl < 0
+                                      ? 'text-[#E11D48]'
+                                      : 'text-[#334155]'
                               }`}
                             >
-                              {pnl >= 0 ? '+' : ''}
-                              {pnl.toFixed(2)} USD
+                              {isOpen ? (
+                                <span className="w-16 h-3.5 rounded bg-slate-200 animate-pulse inline-block" />
+                              ) : (
+                                `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USD`
+                              )}
                             </td>
                           </tr>
                         );

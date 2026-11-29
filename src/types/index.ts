@@ -126,10 +126,13 @@ export interface OrderRecord {
   sl_usd: number | null;
   tp_usd: number | null;
   barrier: string | null;
+  target_digit?: string | null;
   duration: number;
   duration_unit: string;
   payout: number;
+  gross_payout?: number | null;
   pnl: number;
+  net_profit?: number | null;
   status: 'OPEN' | 'CLOSED';
   opened_at: string;
   closed_at: string | null;
@@ -143,6 +146,10 @@ export interface OrderRecord {
   original_contract_type?: string | null;
   actual_settlement_digit?: string | null;
   settlement_status?: string | null;
+  run_id?: string | null;
+  is_demo_simulated?: boolean;
+  result_visible_until?: string | null;
+  execution_error?: string | null;
 }
 
 export interface WorkspacePreferences {
@@ -249,6 +256,23 @@ export interface BotJournalEntry {
   barrier?: string;
 }
 
+export interface UserDbotSettings {
+  user_id: number;
+  instrument: string;
+  contract_type: string;
+  target_digit: string;
+  stake_amount: number;
+  duration: number;
+  duration_unit: string;
+  take_profit: number;
+  stop_loss: number;
+  max_stake: number;
+  max_trades: number;
+  auto_trade: boolean;
+  demo_net_profit_pct: number;
+  updated_at?: string;
+}
+
 export interface BotTelemetry {
   running: boolean;
   runId?: string;
@@ -256,13 +280,19 @@ export interface BotTelemetry {
   strategyName: string;
   symbol: string;
   contractType: string;
+  targetDigit?: string;
   baseStake: number;
   currentStake: number;
+  nextStake?: number;
+  maxStake?: number;
+  progressionActive?: boolean;
+  progressionTradesRemaining?: number;
   martingaleStep: number;
   martingaleFactor: number;
   takeProfit: number;
   stopLoss: number;
   maxTrades: number;
+  tradesRemaining?: number;
   tickCount: number;
   tradesPlaced: number;
   wins: number;
@@ -270,6 +300,7 @@ export interface BotTelemetry {
   realizedPnl: number;
   startedAt: string;
   lastSignal: string;
+  coolingDownUntil?: string | null;
   recentPrices: number[];
   accountMode?: 'real' | 'demo';
   executionSpeed?: 'fast' | 'normal';
@@ -283,6 +314,87 @@ export interface BotTelemetry {
   lockedContractType?: string | null;
   predictionEligibility?: 'VALID' | 'EXPIRED' | 'UNSCANNED';
   journal?: BotJournalEntry[];
+}
+
+export interface AdminQuantumCycleSummary {
+  cycleSize: number;
+  targetWins: number;
+  completeCyclesCount: number;
+  targetHitCount: number;
+  avgCycleWinRatePct: number;
+  remainderTrades: number;
+  cycles: Array<{
+    cycleIndex: number;
+    tradesCount: number;
+    wins: number;
+    losses: number;
+    winRatePct: number;
+    metTarget: boolean;
+    runIds: string[];
+    orderIds: number[];
+    netProfit: number;
+  }>;
+}
+
+export interface AdminQuantumBucketStats {
+  totalTrades: number;
+  settledTrades: number;
+  pendingTrades: number;
+  failedAttempts: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  totalStake: number;
+  grossPayout: number;
+  netProfit: number;
+  roiPct: number;
+}
+
+export interface AdminQuantumModeStats extends AdminQuantumBucketStats {
+  matches: AdminQuantumBucketStats;
+  differs: AdminQuantumBucketStats;
+  reportingCycles: {
+    threeTrade: AdminQuantumCycleSummary;
+    fourTrade: AdminQuantumCycleSummary;
+  };
+}
+
+export interface AdminQuantumAnalytics {
+  generatedAt: string;
+  totalUsers: number;
+  activeUsers: number;
+  analysisSessionsCount: number;
+  predictionsCount: number;
+  activePredictionsCount: number;
+  expiredPredictionsCount: number;
+  stoppedPredictionsCount: number;
+  blockedExpiredAttemptsCount: number;
+  activeRunsCount: number;
+  stoppedRunsCount: number;
+  completedRunsCount: number;
+  demo: AdminQuantumModeStats;
+  real: AdminQuantumModeStats;
+  perUserBreakdown: Array<{
+    userId: number;
+    email: string;
+    fullName: string;
+    demo: AdminQuantumModeStats;
+    real: AdminQuantumModeStats;
+    predictionsCount: number;
+    expiredPredictionsCount: number;
+    analysisSessionsCount: number;
+    runsCount: number;
+    activeRunsCount: number;
+    stoppedRunsCount: number;
+    completedRunsCount: number;
+  }>;
+  perInstrumentBreakdown: Array<{
+    symbol: string;
+    demo: AdminQuantumModeStats;
+    real: AdminQuantumModeStats;
+  }>;
+  recentPredictionEvents: any[];
+  recentStakeProgressions: any[];
 }
 
 export interface QuantumPrediction {

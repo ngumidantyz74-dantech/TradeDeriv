@@ -46,6 +46,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
+import type { AdminQuantumAnalytics } from '../types';
 
 type AdminTab =
   | 'overview'
@@ -1049,6 +1050,213 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </strong>
                 </p>
               </div>
+
+              {/* Quantum Analyser & DBOT Multi-User Analytics (Admin Only) */}
+              {overview?.quantumAnalytics && (() => {
+                const qa: AdminQuantumAnalytics = overview.quantumAnalytics;
+                const modes = [
+                  { key: 'demo', title: 'Demo Account Performance', badgeClass: 'bg-sky-500/15 text-sky-400', data: qa.demo },
+                  { key: 'real', title: 'Real Broker Performance', badgeClass: 'bg-[#FF444F]/15 text-[#FF444F]', data: qa.real },
+                ];
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-sm font-bold flex items-center gap-2">
+                          <BarChart3 className="w-4 h-4 text-[#FF444F]" />
+                          Quantum Analyser &amp; DBOT Execution Analytics (Settled Outcomes Only)
+                        </h2>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Strict Demo vs Real isolation · Win Rate = Confirmed Wins / Total Settled Trades · Independent 3-trade &amp; 4-trade reporting cycles
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2 text-[11px] font-mono-num">
+                        <span className="px-2.5 py-1 rounded bg-white/5 text-slate-300">
+                          Predictions: {qa.predictionsCount} (Active {qa.activePredictionsCount} · Expired {qa.expiredPredictionsCount} · Stopped {qa.stoppedPredictionsCount})
+                        </span>
+                        <span className="px-2.5 py-1 rounded bg-amber-500/10 text-amber-300">
+                          Expired Blocked: {qa.blockedExpiredAttemptsCount}
+                        </span>
+                        <span className="px-2.5 py-1 rounded bg-white/5 text-slate-300">
+                          Runs: Active {qa.activeRunsCount} · Completed {qa.completedRunsCount} · Stopped {qa.stoppedRunsCount}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {modes.map(({ key, title, badgeClass, data }) => (
+                        <div key={key} className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D] space-y-3 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-display text-sm font-bold">{title}</span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${badgeClass}`}>
+                              {key}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
+                              <span className="text-[10px] text-slate-400 block">Settled Win Rate</span>
+                              <strong className="font-mono-num text-base text-[#00A878]">{data.winRate.toFixed(2)}%</strong>
+                              <span className="text-[10px] text-slate-400 block mt-0.5">
+                                {data.wins}W / {data.losses}L ({data.settledTrades} settled)
+                              </span>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
+                              <span className="text-[10px] text-slate-400 block">Net Profit / Stake</span>
+                              <strong className={`font-mono-num text-base ${data.netProfit >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
+                                {data.netProfit >= 0 ? '+' : ''}${data.netProfit.toFixed(2)}
+                              </strong>
+                              <span className="text-[10px] text-slate-400 block mt-0.5">
+                                Stake ${data.totalStake.toFixed(2)} · Gross ${data.grossPayout.toFixed(2)}
+                              </span>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
+                              <span className="text-[10px] text-slate-400 block">Pending / Failed</span>
+                              <strong className="font-mono-num text-base text-slate-200">
+                                {data.pendingTrades} / {data.failedAttempts}
+                              </strong>
+                              <span className="text-[10px] text-slate-400 block mt-0.5">ROI {data.roiPct.toFixed(2)}%</span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
+                              <span className="text-[10px] text-slate-400 block">MATCHES (DIGITMATCH)</span>
+                              <span className="font-mono-num font-bold">
+                                {data.matches.winRate.toFixed(2)}% ({data.matches.wins}/{data.matches.settledTrades})
+                              </span>
+                              <span className="text-[10px] text-slate-400 block">
+                                Net {data.matches.netProfit >= 0 ? '+' : ''}${data.matches.netProfit.toFixed(2)}
+                              </span>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
+                              <span className="text-[10px] text-slate-400 block">DIFFERS (DIGITDIFF)</span>
+                              <span className="font-mono-num font-bold">
+                                {data.differs.winRate.toFixed(2)}% ({data.differs.wins}/{data.differs.settledTrades})
+                              </span>
+                              <span className="text-[10px] text-slate-400 block">
+                                Net {data.differs.netProfit >= 0 ? '+' : ''}${data.differs.netProfit.toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-[#2A2F3D]">
+                            <div>
+                              <span className="text-[10px] text-slate-400 block">3-Trade Cycles (Target &ge; 2/3)</span>
+                              <span className="font-mono-num font-semibold">
+                                {data.reportingCycles.threeTrade.targetHitCount}/{data.reportingCycles.threeTrade.completeCyclesCount} hit · Avg {data.reportingCycles.threeTrade.avgCycleWinRatePct.toFixed(1)}%
+                              </span>
+                              {data.reportingCycles.threeTrade.remainderTrades > 0 && (
+                                <span className="text-[10px] text-slate-500 block">+{data.reportingCycles.threeTrade.remainderTrades} pending next cycle</span>
+                              )}
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-400 block">4-Trade Cycles (Target &ge; 3/4, Cross-Run)</span>
+                              <span className="font-mono-num font-semibold">
+                                {data.reportingCycles.fourTrade.targetHitCount}/{data.reportingCycles.fourTrade.completeCyclesCount} hit · Avg {data.reportingCycles.fourTrade.avgCycleWinRatePct.toFixed(1)}%
+                              </span>
+                              {data.reportingCycles.fourTrade.remainderTrades > 0 && (
+                                <span className="text-[10px] text-slate-500 block">+{data.reportingCycles.fourTrade.remainderTrades} pending next cycle</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {qa.perUserBreakdown.length > 0 && (
+                      <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+                        <div className="px-4 py-3 border-b border-[#2A2F3D] flex items-center justify-between">
+                          <h3 className="font-display text-xs font-bold">Per-User Quantum &amp; DBOT Isolation Breakdown</h3>
+                          <span className="text-[11px] text-slate-400">{qa.perUserBreakdown.length} users</span>
+                        </div>
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b border-[#2A2F3D] text-slate-400">
+                              <th className="text-left px-4 py-2.5">Trader</th>
+                              <th className="text-right px-4 py-2.5">Demo Settled (W/L)</th>
+                              <th className="text-right px-4 py-2.5">Demo Win % / Net</th>
+                              <th className="text-right px-4 py-2.5">Real Settled (W/L)</th>
+                              <th className="text-right px-4 py-2.5">Real Win % / Net</th>
+                              <th className="text-right px-4 py-2.5">Preds (Exp)</th>
+                              <th className="text-right px-4 py-2.5">Runs (A/C/S)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#2A2F3D]">
+                            {qa.perUserBreakdown.map((u) => (
+                              <tr key={u.userId}>
+                                <td className="px-4 py-2.5">
+                                  <strong>{u.fullName}</strong>
+                                  {u.email && <span className="block text-[10px] text-slate-400">{u.email}</span>}
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.demo.settledTrades} ({u.demo.wins}/{u.demo.losses})
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.demo.winRate.toFixed(1)}% ·{' '}
+                                  <span className={u.demo.netProfit >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}>
+                                    {u.demo.netProfit >= 0 ? '+' : ''}${u.demo.netProfit.toFixed(2)}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.real.settledTrades} ({u.real.wins}/{u.real.losses})
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.real.winRate.toFixed(1)}% ·{' '}
+                                  <span className={u.real.netProfit >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}>
+                                    {u.real.netProfit >= 0 ? '+' : ''}${u.real.netProfit.toFixed(2)}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.predictionsCount} ({u.expiredPredictionsCount})
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono-num">
+                                  {u.activeRunsCount}/{u.completedRunsCount}/{u.stoppedRunsCount}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {qa.perInstrumentBreakdown.length > 0 && (
+                        <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2 text-xs">
+                          <h3 className="font-display text-xs font-bold">Instrument Breakdown</h3>
+                          <div className="divide-y divide-[#2A2F3D]">
+                            {qa.perInstrumentBreakdown.map((inst) => (
+                              <div key={inst.symbol} className="py-2 flex items-center justify-between font-mono-num">
+                                <span className="font-bold">{inst.symbol}</span>
+                                <span className="text-slate-300">
+                                  Demo: {inst.demo.wins}/{inst.demo.settledTrades} ({inst.demo.winRate.toFixed(1)}%) · Real: {inst.real.wins}/{inst.real.settledTrades} ({inst.real.winRate.toFixed(1)}%)
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {qa.recentStakeProgressions.length > 0 && (
+                        <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2 text-xs">
+                          <h3 className="font-display text-xs font-bold">Recent Stake Progression Audit</h3>
+                          <div className="divide-y divide-[#2A2F3D] max-h-56 overflow-y-auto">
+                            {qa.recentStakeProgressions.slice(0, 12).map((p: any) => (
+                              <div key={p.id} className="py-1.5 flex items-center justify-between font-mono-num text-[11px]">
+                                <span className="text-slate-300 truncate max-w-[200px]">
+                                  {p.user_email || `User #${p.user_id}`} · {p.reason}
+                                </span>
+                                <span className="text-amber-300">
+                                  ${Number(p.previous_stake).toFixed(2)} &rarr; ${Number(p.new_stake).toFixed(2)} ({p.trades_remaining} left)
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -4085,7 +4293,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         {filteredOrders.map((o: any) => (
                           <tr key={o.id}>
                             <td className="px-4 py-3">
-                              <strong>#{o.id} {o.symbol}</strong> ({o.side} · {o.status})
+                              <strong>#{o.id} {o.symbol}</strong> ({o.contract_type || o.side} · {o.settlement_status || o.status})
+                              {(o.original_predicted_digit !== null && o.original_predicted_digit !== undefined ||
+                                o.target_digit !== null && o.target_digit !== undefined ||
+                                o.actual_settlement_digit !== null && o.actual_settlement_digit !== undefined) && (
+                                <p className="text-[10px] font-mono-num text-slate-400 mt-0.5">
+                                  {o.original_predicted_digit !== null && o.original_predicted_digit !== undefined
+                                    ? `Pred:${o.original_predicted_digit} `
+                                    : ''}
+                                  {o.target_digit !== null && o.target_digit !== undefined ? `Target:${o.target_digit} ` : ''}
+                                  {o.actual_settlement_digit !== null && o.actual_settlement_digit !== undefined
+                                    ? `Settle:${o.actual_settlement_digit}`
+                                    : ''}
+                                </p>
+                              )}
                               {o.notes && <p className="text-[10px] text-amber-300 mt-0.5 truncate max-w-[200px]">Note: {o.notes}</p>}
                             </td>
                             <td className="px-4 py-3">{o.user_email}</td>
@@ -4099,12 +4320,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right font-mono-num text-slate-300">
-                              {Number(o.entry_price || 0).toFixed(2)} →{' '}
+                              {Number(o.entry_price || 0).toFixed(2)} &rarr;{' '}
                               {o.exit_price !== null && o.exit_price !== undefined ? Number(o.exit_price).toFixed(2) : 'LIVE'}
                             </td>
                             <td className="px-4 py-3 text-right font-mono-num">${Number(o.stake || 0).toFixed(2)}</td>
-                            <td className={`px-4 py-3 text-right font-mono-num font-bold ${Number(o.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
-                              {Number(o.pnl || 0) >= 0 ? '+' : ''}${Number(o.pnl || 0).toFixed(2)}
+                            <td className={`px-4 py-3 text-right font-mono-num font-bold ${Number(o.net_profit ?? o.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
+                              {Number(o.net_profit ?? o.pnl ?? 0) >= 0 ? '+' : ''}${Number(o.net_profit ?? o.pnl ?? 0).toFixed(2)}
                             </td>
                             <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                               <button
@@ -4113,14 +4334,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   setEditingOrder({
                                     id: o.id,
                                     symbol: o.symbol,
-                                    side: o.side,
+                                    side: o.contract_type || o.side,
                                     user_email: o.user_email,
                                     account_mode: o.account_mode || 'demo',
                                     status: o.status,
+                                    settlement_status: o.settlement_status || null,
                                     entry_price: Number(o.entry_price || 0),
                                     exit_price: o.exit_price ?? o.current_price ?? o.entry_price ?? 0,
                                     stake: Number(o.stake || 0),
-                                    pnl: Number(o.pnl || 0),
+                                    pnl: Number(o.net_profit ?? o.pnl ?? 0),
+                                    gross_payout: o.gross_payout ?? o.payout ?? null,
+                                    original_predicted_digit: o.original_predicted_digit ?? null,
+                                    target_digit: o.target_digit ?? null,
+                                    actual_settlement_digit: o.actual_settlement_digit ?? null,
+                                    quantum_prediction_id: o.quantum_prediction_id ?? null,
+                                    run_id: o.run_id ?? null,
+                                    is_demo_simulated: Boolean(o.is_demo_simulated),
+                                    execution_error: o.execution_error ?? null,
                                     notes: o.notes || '',
                                   })
                                 }
@@ -6029,24 +6259,51 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs">
               <div>
                 <span className="text-[10px] text-slate-400 block">Status</span>
-                <strong className="font-mono-num">{editingOrder.status}</strong>
+                <strong className="font-mono-num">{editingOrder.settlement_status || editingOrder.status}</strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">Stake</span>
-                <strong className="font-mono-num">${Number(editingOrder.stake).toFixed(2)}</strong>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-400 block">Entry → Exit Price</span>
+                <span className="text-[10px] text-slate-400 block">Stake / Gross Payout</span>
                 <strong className="font-mono-num">
-                  {Number(editingOrder.entry_price).toFixed(3)} → {Number(editingOrder.exit_price).toFixed(3)}
+                  ${Number(editingOrder.stake).toFixed(2)} / ${Number(editingOrder.gross_payout ?? 0).toFixed(2)}
                 </strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">Realized P/L</span>
+                <span className="text-[10px] text-slate-400 block">Entry &rarr; Exit Price</span>
+                <strong className="font-mono-num">
+                  {Number(editingOrder.entry_price).toFixed(3)} &rarr; {Number(editingOrder.exit_price).toFixed(3)}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">Realized Net P/L</span>
                 <strong className={`font-mono-num ${Number(editingOrder.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
                   {Number(editingOrder.pnl) >= 0 ? '+' : ''}${Number(editingOrder.pnl).toFixed(2)}
                 </strong>
               </div>
+              {(editingOrder.original_predicted_digit !== null && editingOrder.original_predicted_digit !== undefined ||
+                editingOrder.target_digit !== null && editingOrder.target_digit !== undefined ||
+                editingOrder.actual_settlement_digit !== null && editingOrder.actual_settlement_digit !== undefined) && (
+                <div className="col-span-2 pt-2 border-t border-[#2A2F3D] grid grid-cols-3 gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block">Predicted Digit (Admin)</span>
+                    <strong className="font-mono-num">{editingOrder.original_predicted_digit ?? '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 block">Target Digit</span>
+                    <strong className="font-mono-num">{editingOrder.target_digit ?? '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 block">Settlement Digit</span>
+                    <strong className="font-mono-num">{editingOrder.actual_settlement_digit ?? '—'}</strong>
+                  </div>
+                </div>
+              )}
+              {(editingOrder.quantum_prediction_id || editingOrder.run_id) && (
+                <div className="col-span-2 text-[10px] font-mono-num text-slate-400 space-y-0.5">
+                  {editingOrder.quantum_prediction_id && <p>Prediction ID: {editingOrder.quantum_prediction_id}</p>}
+                  {editingOrder.run_id && <p>Run ID: {editingOrder.run_id}</p>}
+                  {editingOrder.execution_error && <p className="text-[#FF444F]">Error: {editingOrder.execution_error}</p>}
+                </div>
+              )}
             </div>
 
             <form

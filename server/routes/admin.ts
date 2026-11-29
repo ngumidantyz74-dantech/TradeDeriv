@@ -54,7 +54,7 @@ import {
 const router = Router();
 router.use(adminRbacDevicesRouter);
 
-const ADMIN_ORDER_COLS = `vo.id, vo.user_id, vo.symbol, vo.side, vo.contract_type, vo.lots, vo.stake, vo.multiplier, vo.entry_price, vo.current_price, vo.exit_price, vo.pnl, vo.sl_usd, vo.tp_usd, vo.sl_price, vo.tp_price, vo.barrier, vo.duration, vo.duration_unit, vo.execution_mode, vo.connected_account_id, vo.account_mode, vo.source, vo.strategy_key, vo.timeframe, vo.notes, vo.deriv_contract_id, vo.status, vo.opened_at, vo.closed_at`;
+const ADMIN_ORDER_COLS = `vo.id, vo.user_id, vo.symbol, vo.side, vo.contract_type, vo.lots, vo.stake, vo.multiplier, vo.entry_price, vo.current_price, vo.exit_price, vo.payout, vo.gross_payout, vo.pnl, vo.net_profit, vo.sl_usd, vo.tp_usd, vo.sl_price, vo.tp_price, vo.barrier, vo.target_digit, vo.duration, vo.duration_unit, vo.execution_mode, vo.connected_account_id, vo.account_mode, vo.source, vo.strategy_key, vo.timeframe, vo.notes, vo.quantum_prediction_id, vo.original_predicted_digit, vo.original_contract_type, vo.actual_settlement_digit, vo.settlement_status, vo.deriv_contract_id, vo.run_id, vo.is_demo_simulated, vo.execution_error, vo.status, vo.opened_at, vo.closed_at`;
 const BOT_STRATEGY_COLS = `id, name, slug, category, symbol, contract_type, description, win_rate_est, rating, is_premium, is_active, config_json, updated_at, created_at`;
 const ACCOUNT_COLS = `id, user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin, status, scopes, created_at, updated_at`;
 
@@ -642,6 +642,9 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
     : null;
   const announcements = canViewSettings ? await getSetting<{ items?: any[] }>('announcements', { items: [] }) : { items: [] };
 
+  const canViewQuantum = hasPermission(ctx, 'reports.view') || hasPermission(ctx, 'dashboard.view');
+  const quantumAnalytics = canViewQuantum ? await buildAdminQuantumAnalytics(kpiScopeWhere, kpiParams) : null;
+
   res.json({
     kpis: {
       totalUsers: totalUsersRow?.c ?? 0,
@@ -656,6 +659,7 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
       totalTransfers: Number(cashierStats.totalTransfers || 0),
       derivDiagnostics: derivWs.getDiagnostics(),
     },
+    quantumAnalytics,
     users,
     connectedAccounts,
     strategies,
@@ -3699,6 +3703,385 @@ router.delete('/admin/announcements/:id', requireDb, requireAdmin, requirePermis
   await setSetting('announcements', updated);
   await logAdminAction(req.user!.id, 'delete_announcement', 'application_settings', String(req.params.id));
   res.json({ announcements: updated.items });
+});
+
+function summarizeTradeBucket(orders: any[], extraFailedCount = 0) {
+  let settledTrades = 0;
+  let pendingTrades = 0;
+  let failedAttempts = extraFailedCount;
+  let wins = 0;
+  let losses = 0;
+  let totalStake = 0;
+  let grossPayout = 0;
+  let netProfit = 0;
+
+  const settledList: any[] = [];
+  for (const o of orders) {
+    const st = String(o.status || '').toUpperCase();
+    const ss = String(o.settlement_status || '').toUpperCase();
+    const hasExecErr = Boolean(String(o.execution_error || '').trim());
+    if (hasExecErr || ss === 'FAILED' || ss === 'REJECTED' || st === 'FAILED' || st === 'REJECTED') {
+      failedAttempts += 1;
+      continue;
+    }
+    if (st === 'OPEN' || st === 'PENDING') {
+      pendingTrades += 1;
+      continue;
+    }
+    if (st !== 'CLOSED' || !o.closed_at) {
+      continue;
+    }
+    if (ss === 'EXPIRED') {
+      continue;
+    }
+
+    settledTrades += 1;
+    settledList.push(o);
+    const stakeVal = Number(o.stake || 0);
+    const netVal = Number(o.net_profit ?? o.pnl ?? 0);
+    const won = ss === 'WON' || (ss !== 'LOST' && netVal > 0);
+    if (won) wins += 1;
+    else losses += 1;
+
+    const grossVal =
+      o.gross_payout !== null && o.gross_payout !== undefined
+        ? Number(o.gross_payout)
+        : o.payout !== null && o.payout !== undefined
+          ? Number(o.payout)
+          : won
+            ? Number((stakeVal + netVal).toFixed(2))
+            : 0;
+
+    totalStake += stakeVal;
+    grossPayout += grossVal;
+    netProfit += netVal;
+  }
+
+  const winRate = settledTrades > 0 ? Number(((wins / settledTrades) * 100).toFixed(2)) : 0;
+  const roiPct = totalStake > 0 ? Number(((netProfit / totalStake) * 100).toFixed(2)) : 0;
+
+  return {
+    totalTrades: settledTrades + pendingTrades,
+    settledTrades,
+    pendingTrades,
+    failedAttempts,
+    wins,
+    losses,
+    winRate,
+    totalStake: Number(totalStake.toFixed(2)),
+    grossPayout: Number(grossPayout.toFixed(2)),
+    netProfit: Number(netProfit.toFixed(2)),
+    roiPct,
+    settledList,
+  };
+}
+
+function computeReportingCycles(settledOrders: any[]) {
+  const buildSlices = (size: number, targetWins: number) => {
+    const completeCycles: Array<{
+      cycleIndex: number;
+      tradesCount: number;
+      wins: number;
+      losses: number;
+      winRatePct: number;
+      metTarget: boolean;
+      runIds: string[];
+      orderIds: number[];
+      netProfit: number;
+    }> = [];
+    for (let i = 0; i + size <= settledOrders.length; i += size) {
+      const slice = settledOrders.slice(i, i + size);
+      let w = 0;
+      let l = 0;
+      let np = 0;
+      const runIds = new Set<string>();
+      const orderIds: number[] = [];
+      for (const o of slice) {
+        const ss = String(o.settlement_status || '').toUpperCase();
+        const netVal = Number(o.net_profit ?? o.pnl ?? 0);
+        const won = ss === 'WON' || (ss !== 'LOST' && netVal > 0);
+        if (won) w += 1;
+        else l += 1;
+        np += netVal;
+        if (o.run_id) runIds.add(String(o.run_id));
+        orderIds.push(Number(o.id));
+      }
+      completeCycles.push({
+        cycleIndex: completeCycles.length + 1,
+        tradesCount: size,
+        wins: w,
+        losses: l,
+        winRatePct: Number(((w / size) * 100).toFixed(2)),
+        metTarget: w >= targetWins,
+        runIds: Array.from(runIds),
+        orderIds,
+        netProfit: Number(np.toFixed(2)),
+      });
+    }
+    const targetHitCount = completeCycles.filter((c) => c.metTarget).length;
+    const avgCycleWinRatePct =
+      completeCycles.length > 0
+        ? Number((completeCycles.reduce((s, c) => s + c.winRatePct, 0) / completeCycles.length).toFixed(2))
+        : 0;
+    const remainderTrades = settledOrders.length % size;
+    return {
+      cycleSize: size,
+      targetWins,
+      completeCyclesCount: completeCycles.length,
+      targetHitCount,
+      avgCycleWinRatePct,
+      remainderTrades,
+      cycles: completeCycles.slice(-12),
+    };
+  };
+
+  return {
+    threeTrade: buildSlices(3, 2),
+    fourTrade: buildSlices(4, 3),
+  };
+}
+
+function summarizeModeAnalytics(orders: any[], extraFailedCount = 0) {
+  const base = summarizeTradeBucket(orders, extraFailedCount);
+  const matches = summarizeTradeBucket(
+    orders.filter((o) => String(o.contract_type || '').toUpperCase() === 'DIGITMATCH')
+  );
+  const differs = summarizeTradeBucket(
+    orders.filter((o) => String(o.contract_type || '').toUpperCase() === 'DIGITDIFF')
+  );
+  const reportingCycles = computeReportingCycles(base.settledList);
+  const { settledList: _s1, ...baseClean } = base;
+  const { settledList: _s2, ...matchesClean } = matches;
+  const { settledList: _s3, ...differsClean } = differs;
+  return {
+    ...baseClean,
+    matches: matchesClean,
+    differs: differsClean,
+    reportingCycles,
+  };
+}
+
+export async function buildAdminQuantumAnalytics(scopeWhere = '1=1', scopeParams: unknown[] = []) {
+  const [userCountRow, rawOrders, rawPredictions, rawSessions, rawRuns, rawPredEvents, rawProgressions] =
+    await Promise.all([
+      queryOne<{ c: number }>(`SELECT COUNT(*)::int as c FROM users u WHERE ${scopeWhere}`, scopeParams),
+      query<any>(
+        `SELECT vo.id, vo.user_id, vo.symbol, vo.contract_type, vo.stake, vo.payout, vo.gross_payout, vo.pnl, vo.net_profit,
+                vo.account_mode, vo.source, vo.status, vo.settlement_status, vo.run_id, vo.idempotency_key,
+                vo.quantum_prediction_id, vo.original_predicted_digit, vo.target_digit, vo.actual_settlement_digit,
+                vo.execution_error, vo.is_demo_simulated, vo.opened_at, vo.closed_at,
+                u.email as user_email, u.full_name as user_name
+         FROM virtual_orders vo
+         JOIN users u ON vo.user_id = u.id
+         WHERE ${scopeWhere}
+         ORDER BY COALESCE(vo.closed_at, vo.opened_at) ASC, vo.id ASC`,
+        scopeParams
+      ),
+      query<any>(
+        `SELECT qp.prediction_id, qp.user_id, qp.instrument, qp.contract_type, qp.predicted_digit,
+                qp.validity_status as status, qp.source_tick_timestamp, qp.expires_at, qp.generated_at as created_at,
+                u.email as user_email
+         FROM quantum_predictions qp
+         JOIN users u ON qp.user_id = u.id
+         WHERE ${scopeWhere}
+         ORDER BY qp.generated_at DESC`,
+        scopeParams
+      ).catch(() => []),
+      query<any>(
+        `SELECT s.id as session_id, s.user_id, s.symbol, s.status, s.started_at, s.stopped_at
+         FROM analysis_sessions s
+         JOIN users u ON s.user_id = u.id
+         WHERE ${scopeWhere}`,
+        scopeParams
+      ).catch(() => []),
+      query<any>(
+        `SELECT r.run_id, r.user_id, r.account_mode, r.symbol, r.contract_type, r.status,
+                r.completed_trade_count, r.failed_trade_count, r.max_trades, r.initial_stake, r.current_stake,
+                r.progression_active, r.progression_trades_remaining, r.started_at, r.completed_at
+         FROM bot_execution_runs r
+         JOIN users u ON r.user_id = u.id
+         WHERE ${scopeWhere}
+         ORDER BY r.started_at DESC`,
+        scopeParams
+      ).catch(() => []),
+      query<any>(
+        `SELECT e.id, e.prediction_id, e.user_id, e.event_type, e.details_json, e.created_at,
+                u.email as user_email
+         FROM quantum_prediction_events e
+         JOIN users u ON e.user_id = u.id
+         WHERE ${scopeWhere}
+         ORDER BY e.id DESC
+         LIMIT 40`,
+        scopeParams
+      ).catch(() => []),
+      query<any>(
+        `SELECT p.id, p.run_id, p.user_id, p.order_id, p.previous_stake, p.next_stake as new_stake, p.next_stake, p.delta,
+                p.reason, p.trades_remaining, p.created_at, u.email as user_email
+         FROM stake_progression_logs p
+         JOIN users u ON p.user_id = u.id
+         WHERE ${scopeWhere}
+         ORDER BY p.id DESC
+         LIMIT 40`,
+        scopeParams
+      ).catch(() => []),
+    ]);
+
+  // Deduplicate orders strictly by id and non-empty idempotency_key
+  const seenOrderIds = new Set<number>();
+  const seenIdempKeys = new Set<string>();
+  const dedupedOrders: any[] = [];
+  for (const o of rawOrders) {
+    const oid = Number(o.id);
+    if (seenOrderIds.has(oid)) continue;
+    const ik = String(o.idempotency_key || '').trim();
+    if (ik) {
+      const scopedIk = `${o.user_id}:${ik}`;
+      if (seenIdempKeys.has(scopedIk)) continue;
+      seenIdempKeys.add(scopedIk);
+    }
+    seenOrderIds.add(oid);
+    dedupedOrders.push(o);
+  }
+
+  const demoFailedRuns = rawRuns
+    .filter((r) => String(r.account_mode || 'demo').toLowerCase() !== 'real')
+    .reduce((s, r) => s + Number(r.failed_trade_count || 0), 0);
+  const realFailedRuns = rawRuns
+    .filter((r) => String(r.account_mode || 'demo').toLowerCase() === 'real')
+    .reduce((s, r) => s + Number(r.failed_trade_count || 0), 0);
+
+  const demoOrders = dedupedOrders.filter((o) => String(o.account_mode || 'demo').toLowerCase() !== 'real');
+  const realOrders = dedupedOrders.filter((o) => String(o.account_mode || 'demo').toLowerCase() === 'real');
+
+  const demoSummary = summarizeModeAnalytics(demoOrders, demoFailedRuns);
+  const realSummary = summarizeModeAnalytics(realOrders, realFailedRuns);
+
+  // Per-user breakdown
+  const userMap = new Map<number, { userId: number; email: string; fullName: string; orders: any[] }>();
+  for (const o of dedupedOrders) {
+    const uid = Number(o.user_id);
+    if (!userMap.has(uid)) {
+      userMap.set(uid, {
+        userId: uid,
+        email: String(o.user_email || ''),
+        fullName: String(o.user_name || o.user_email || `User #${uid}`),
+        orders: [],
+      });
+    }
+    userMap.get(uid)!.orders.push(o);
+  }
+  for (const p of rawPredictions) {
+    const uid = Number(p.user_id);
+    if (!userMap.has(uid)) {
+      userMap.set(uid, {
+        userId: uid,
+        email: String(p.user_email || ''),
+        fullName: String(p.user_email || `User #${uid}`),
+        orders: [],
+      });
+    }
+  }
+  for (const s of rawSessions) {
+    const uid = Number(s.user_id);
+    if (!userMap.has(uid)) {
+      userMap.set(uid, {
+        userId: uid,
+        email: '',
+        fullName: `User #${uid}`,
+        orders: [],
+      });
+    }
+  }
+
+  const perUserBreakdown = Array.from(userMap.values()).map((u) => {
+    const uDemoOrders = u.orders.filter((o) => String(o.account_mode || 'demo').toLowerCase() !== 'real');
+    const uRealOrders = u.orders.filter((o) => String(o.account_mode || 'demo').toLowerCase() === 'real');
+    const uDemoFailed = rawRuns
+      .filter((r) => Number(r.user_id) === u.userId && String(r.account_mode || 'demo').toLowerCase() !== 'real')
+      .reduce((s, r) => s + Number(r.failed_trade_count || 0), 0);
+    const uRealFailed = rawRuns
+      .filter((r) => Number(r.user_id) === u.userId && String(r.account_mode || 'demo').toLowerCase() === 'real')
+      .reduce((s, r) => s + Number(r.failed_trade_count || 0), 0);
+    const uPreds = rawPredictions.filter((p) => Number(p.user_id) === u.userId);
+    const uRuns = rawRuns.filter((r) => Number(r.user_id) === u.userId);
+    const uSessions = rawSessions.filter((s) => Number(s.user_id) === u.userId);
+    const nowMs = Date.now();
+    const expiredPreds = uPreds.filter((p) => {
+      const st = String(p.status).toUpperCase();
+      return st === 'EXPIRED' || ((st === 'VALID' || st === 'ACTIVE') && new Date(p.expires_at).getTime() <= nowMs);
+    }).length;
+
+    return {
+      userId: u.userId,
+      email: u.email,
+      fullName: u.fullName,
+      demo: summarizeModeAnalytics(uDemoOrders, uDemoFailed),
+      real: summarizeModeAnalytics(uRealOrders, uRealFailed),
+      predictionsCount: uPreds.length,
+      expiredPredictionsCount: expiredPreds,
+      analysisSessionsCount: uSessions.length,
+      runsCount: uRuns.length,
+      activeRunsCount: uRuns.filter((r) => String(r.status).toUpperCase() === 'RUNNING').length,
+      stoppedRunsCount: uRuns.filter((r) => String(r.status).toUpperCase() === 'STOPPED').length,
+      completedRunsCount: uRuns.filter((r) => String(r.status).toUpperCase() === 'COMPLETED').length,
+    };
+  });
+
+  // Per-instrument breakdown
+  const symMap = new Map<string, any[]>();
+  for (const o of dedupedOrders) {
+    const sym = String(o.symbol || 'UNKNOWN').toUpperCase();
+    if (!symMap.has(sym)) symMap.set(sym, []);
+    symMap.get(sym)!.push(o);
+  }
+  const perInstrumentBreakdown = Array.from(symMap.entries()).map(([symbol, list]) => ({
+    symbol,
+    demo: summarizeModeAnalytics(list.filter((o) => String(o.account_mode || 'demo').toLowerCase() !== 'real')),
+    real: summarizeModeAnalytics(list.filter((o) => String(o.account_mode || 'demo').toLowerCase() === 'real')),
+  }));
+
+  const nowMs = Date.now();
+  const expiredPredictionsCount = rawPredictions.filter((p) => {
+    const st = String(p.status).toUpperCase();
+    return st === 'EXPIRED' || ((st === 'VALID' || st === 'ACTIVE') && new Date(p.expires_at).getTime() <= nowMs);
+  }).length;
+  const stoppedPredictionsCount = rawPredictions.filter((p) => String(p.status).toUpperCase() === 'STOPPED').length;
+  const activePredictionsCount = rawPredictions.filter((p) => {
+    const st = String(p.status).toUpperCase();
+    return (st === 'VALID' || st === 'ACTIVE') && new Date(p.expires_at).getTime() > nowMs;
+  }).length;
+  const blockedExpiredAttemptsCount = rawPredEvents.filter(
+    (e) => String(e.event_type).toUpperCase() === 'EXPIRED_BLOCKED'
+  ).length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalUsers: Number(userCountRow?.c ?? 0),
+    activeUsers: userMap.size,
+    analysisSessionsCount: rawSessions.length,
+    predictionsCount: rawPredictions.length,
+    activePredictionsCount,
+    expiredPredictionsCount,
+    stoppedPredictionsCount,
+    blockedExpiredAttemptsCount,
+    activeRunsCount: rawRuns.filter((r) => String(r.status).toUpperCase() === 'RUNNING').length,
+    stoppedRunsCount: rawRuns.filter((r) => String(r.status).toUpperCase() === 'STOPPED').length,
+    completedRunsCount: rawRuns.filter((r) => String(r.status).toUpperCase() === 'COMPLETED').length,
+    demo: demoSummary,
+    real: realSummary,
+    perUserBreakdown,
+    perInstrumentBreakdown,
+    recentPredictionEvents: rawPredEvents.slice(0, 25),
+    recentStakeProgressions: rawProgressions.slice(0, 25),
+  };
+}
+
+router.get('/admin/analytics/quantum', requireDb, requireAdmin, requirePermission('reports.view'), async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const params: unknown[] = [];
+  const scopeWhere = buildScopedClientCondition(ctx, 'u', params);
+  const analytics = await buildAdminQuantumAnalytics(scopeWhere, params);
+  res.json(analytics);
 });
 
 export default router;

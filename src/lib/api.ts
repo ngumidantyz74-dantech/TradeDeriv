@@ -188,3 +188,34 @@ export function subscribeDerivTicksDirect(
     try { ws?.close(); } catch { /* ignore */ }
   };
 }
+
+export async function getQuantumSession() {
+  return apiFetch<{
+    session: any;
+    activePrediction: any;
+    latestPrediction: any;
+  }>('/api/quantum/session');
+}
+
+export async function stopQuantumAnalysis(reason = 'Stopped by trader') {
+  return apiFetch<{ ok: boolean; stoppedSessionId?: string | null; message?: string }>('/api/quantum/stop', {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function getDbotSettings() {
+  return apiFetch<{ settings: import('../types').UserDbotSettings }>('/api/bots/settings');
+}
+
+export async function updateDbotSettings(patch: Partial<import('../types').UserDbotSettings>) {
+  return apiFetch<{ settings: import('../types').UserDbotSettings }>('/api/bots/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function getAdminQuantumAnalytics() {
+  return apiFetch<import('../types').AdminQuantumAnalytics>('/api/admin/analytics/quantum');
+}
+

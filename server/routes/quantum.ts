@@ -457,68 +457,101 @@ export interface CachedQuantumPrediction {
   contract_type: string;
   predicted_condition: string;
   barrier: string;
+  predicted_digit: string;
+  target_digit: string;
   duration: number;
   duration_unit: string;
   stake: number;
   probability: number;
   loss_risk_score: number;
   spot_price: number;
+  source_tick_timestamp: string;
   generated_at: string;
   expires_at: string;
+  stopped_at?: string | null;
   validity_status: string;
   signature_hmac: string;
   rationale: string;
+  session_id?: number | null;
 }
 
 const predictionCacheByUserId = new Map<number, CachedQuantumPrediction[]>();
-const predictionCacheByEmail = new Map<string, CachedQuantumPrediction[]>();
 
 function normalizeEmail(email?: string | null): string {
   return String(email || '').trim().toLowerCase();
 }
 
+export async function recordQuantumPredictionEvent(
+  userId: number,
+  predictionId: string,
+  eventType: string,
+  details: Record<string, unknown> = {}
+): Promise<void> {
+  if (!userId) return;
+  try {
+    await execute(
+      `INSERT INTO quantum_prediction_events (user_id, prediction_id, event_type, details_json)
+       VALUES ($1, $2, $3, $4)`,
+      [userId, String(predictionId || ''), eventType, JSON.stringify(details)]
+    );
+  } catch {
+    // non-fatal audit logging
+  }
+}
+
+export function clearUserPredictionCache(userId: number): void {
+  if (userId > 0) {
+    predictionCacheByUserId.delete(userId);
+  }
+}
+
 export function cacheUserPrediction(pred: CachedQuantumPrediction): void {
+  if (!pred.user_id || pred.user_id <= 0) return;
   const cleanEmail = normalizeEmail(pred.user_email);
   const now = Date.now();
   const entry: CachedQuantumPrediction = {
     ...pred,
     user_email: cleanEmail,
+    predicted_digit: String(pred.predicted_digit ?? pred.barrier ?? ''),
+    target_digit: String(pred.target_digit ?? ''),
+    source_tick_timestamp: new Date(pred.source_tick_timestamp || pred.generated_at).toISOString(),
     generated_at: new Date(pred.generated_at).toISOString(),
     expires_at: new Date(pred.expires_at).toISOString(),
   };
 
-  const upsertList = (prev: CachedQuantumPrediction[] | undefined): CachedQuantumPrediction[] => {
-    const active = (prev || []).filter(
-      (p) =>
-        p.prediction_id !== entry.prediction_id &&
-        p.validity_status === 'VALID' &&
-        new Date(p.expires_at).getTime() > now
-    );
-    return [entry, ...active].slice(0, 12);
-  };
-
-  if (entry.user_id > 0) {
-    predictionCacheByUserId.set(entry.user_id, upsertList(predictionCacheByUserId.get(entry.user_id)));
-  }
-  if (cleanEmail) {
-    predictionCacheByEmail.set(cleanEmail, upsertList(predictionCacheByEmail.get(cleanEmail)));
-  }
+  const prev = predictionCacheByUserId.get(entry.user_id) || [];
+  const active = prev.filter(
+    (p) =>
+      p.prediction_id !== entry.prediction_id &&
+      p.validity_status === 'VALID' &&
+      !p.stopped_at &&
+      new Date(p.expires_at).getTime() > now
+  );
+  predictionCacheByUserId.set(entry.user_id, [entry, ...active].slice(0, 12));
 }
 
 export function isPredictionFresh(pred: {
+  source_tick_timestamp?: string | Date | null;
   generated_at: string | Date;
   expires_at: string | Date;
+  stopped_at?: string | Date | null;
   validity_status?: string | null;
 }): { valid: boolean; remainingSeconds: number; eligibility: 'VALID' | 'EXPIRED' } {
+  const status = String(pred.validity_status || 'VALID').toUpperCase();
+  if (status !== 'VALID' || pred.stopped_at) {
+    return { valid: false, remainingSeconds: 0, eligibility: 'EXPIRED' };
+  }
   const nowMs = Date.now();
   const genMs = new Date(pred.generated_at).getTime();
+  const srcMs = pred.source_tick_timestamp ? new Date(pred.source_tick_timestamp).getTime() : genMs;
+  const anchorMs = Number.isFinite(srcMs) && srcMs > 0 ? Math.min(srcMs, Number.isFinite(genMs) ? genMs : srcMs) : genMs;
   const expMs = new Date(pred.expires_at).getTime();
   const windowEndMs = Math.min(
-    Number.isFinite(expMs) ? expMs : genMs + QUANTUM_VALIDITY_SECONDS * 1000,
-    genMs + QUANTUM_VALIDITY_SECONDS * 1000
+    Number.isFinite(expMs) ? expMs : anchorMs + QUANTUM_VALIDITY_SECONDS * 1000,
+    anchorMs + QUANTUM_VALIDITY_SECONDS * 1000
   );
   const remainingSeconds = Math.max(0, Math.floor((windowEndMs - nowMs) / 1000));
-  const valid = String(pred.validity_status || 'VALID').toUpperCase() === 'VALID' && remainingSeconds > 0;
+  const valid = remainingSeconds > 0;
   return {
     valid,
     remainingSeconds: valid ? remainingSeconds : 0,
@@ -539,31 +572,27 @@ export async function getPredictionByIdForUser(params: {
 > {
   const cleanId = String(params.predictionId || '').trim();
   const cleanEmail = normalizeEmail(params.userEmail);
-  if (!cleanId) return null;
+  if (!cleanId || !params.userId) return null;
 
-  const memCandidates: CachedQuantumPrediction[] = [
-    ...(cleanEmail ? predictionCacheByEmail.get(cleanEmail) || [] : []),
-    ...(predictionCacheByUserId.get(params.userId) || []),
-  ];
-  const memMatch = memCandidates.find(
-    (p) =>
-      p.prediction_id === cleanId &&
-      (p.user_id === params.userId || (cleanEmail !== '' && normalizeEmail(p.user_email) === cleanEmail))
+  const memMatch = (predictionCacheByUserId.get(params.userId) || []).find(
+    (p) => p.prediction_id === cleanId && p.user_id === params.userId
   );
 
   const dbRow = await queryOne<any>(
     `SELECT prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
+            COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit,
+            COALESCE(target_digit, '') as target_digit,
             duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-            generated_at, expires_at, validity_status, signature_hmac, rationale
+            COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
+            generated_at, expires_at, stopped_at, validity_status, signature_hmac, rationale, session_id
      FROM quantum_predictions
-     WHERE prediction_id = $1
-       AND (user_id = $2 OR ($3 <> '' AND LOWER(user_email) = LOWER($3)))
+     WHERE prediction_id = $1 AND user_id = $2
      LIMIT 1`,
-    [cleanId, params.userId, cleanEmail]
+    [cleanId, params.userId]
   ).catch(() => null);
 
   const raw = dbRow || memMatch;
-  if (!raw) return null;
+  if (!raw || Number(raw.user_id) !== Number(params.userId)) return null;
 
   const freshness = isPredictionFresh(raw);
   const normalized: CachedQuantumPrediction & {
@@ -573,9 +602,13 @@ export async function getPredictionByIdForUser(params: {
     ...raw,
     user_email: normalizeEmail(raw.user_email || cleanEmail),
     barrier: String(raw.barrier ?? ''),
+    predicted_digit: String(raw.predicted_digit ?? raw.barrier ?? ''),
+    target_digit: String(raw.target_digit ?? ''),
+    source_tick_timestamp: new Date(raw.source_tick_timestamp || raw.generated_at).toISOString(),
     generated_at: new Date(raw.generated_at).toISOString(),
     expires_at: new Date(raw.expires_at).toISOString(),
-    validity_status: freshness.valid ? 'VALID' : 'INVALID',
+    stopped_at: raw.stopped_at ? new Date(raw.stopped_at).toISOString() : null,
+    validity_status: freshness.valid ? 'VALID' : raw.validity_status === 'STOPPED' ? 'STOPPED' : 'EXPIRED',
     execution_eligibility: freshness.eligibility,
     remainingSeconds: freshness.remainingSeconds,
   };
@@ -591,6 +624,7 @@ export async function getActivePredictionForUserEmail(params: {
   symbol?: string;
   predictionId?: string | null;
 }): Promise<CachedQuantumPrediction | null> {
+  if (!params.userId) return null;
   const cleanEmail = normalizeEmail(params.userEmail);
   const targetSymbol = String(params.symbol || '').trim();
   const targetId = String(params.predictionId || '').trim();
@@ -610,9 +644,7 @@ export async function getActivePredictionForUserEmail(params: {
 
   const pickBest = (list: CachedQuantumPrediction[]): CachedQuantumPrediction | null => {
     const valid = list.filter(
-      (p) =>
-        isPredictionFresh(p).valid &&
-        (p.user_id === params.userId || (cleanEmail !== '' && normalizeEmail(p.user_email) === cleanEmail))
+      (p) => p.user_id === params.userId && isPredictionFresh(p).valid
     );
     if (valid.length === 0) return null;
     if (targetSymbol) {
@@ -622,27 +654,28 @@ export async function getActivePredictionForUserEmail(params: {
     return valid[0] || null;
   };
 
-  const memCandidates: CachedQuantumPrediction[] = [
-    ...(cleanEmail ? predictionCacheByEmail.get(cleanEmail) || [] : []),
-    ...(predictionCacheByUserId.get(params.userId) || []),
-  ];
+  const memCandidates: CachedQuantumPrediction[] = predictionCacheByUserId.get(params.userId) || [];
   const memHit = pickBest(memCandidates);
   if (memHit) return memHit;
 
   const row = await queryOne<any>(
     `SELECT prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
+            COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit,
+            COALESCE(target_digit, '') as target_digit,
             duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-            generated_at, expires_at, validity_status, signature_hmac, rationale
+            COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
+            generated_at, expires_at, stopped_at, validity_status, signature_hmac, rationale, session_id
      FROM quantum_predictions
-     WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = LOWER($2)))
+     WHERE user_id = $1
        AND validity_status = 'VALID'
+       AND stopped_at IS NULL
        AND expires_at > NOW()
-       AND generated_at >= NOW() - INTERVAL '5 minutes'
+       AND COALESCE(source_tick_timestamp, generated_at) >= NOW() - INTERVAL '5 minutes'
      ORDER BY
-       CASE WHEN $3 <> '' AND instrument = $3 THEN 0 ELSE 1 END,
+       CASE WHEN $2 <> '' AND instrument = $2 THEN 0 ELSE 1 END,
        generated_at DESC
      LIMIT 1`,
-    [params.userId, cleanEmail, targetSymbol]
+    [params.userId, targetSymbol]
   ).catch(() => null);
 
   if (!row) return null;
@@ -650,31 +683,57 @@ export async function getActivePredictionForUserEmail(params: {
     ...row,
     user_email: normalizeEmail(row.user_email || cleanEmail),
     barrier: String(row.barrier ?? ''),
+    predicted_digit: String(row.predicted_digit ?? row.barrier ?? ''),
+    target_digit: String(row.target_digit ?? ''),
+    source_tick_timestamp: new Date(row.source_tick_timestamp || row.generated_at).toISOString(),
     generated_at: new Date(row.generated_at).toISOString(),
     expires_at: new Date(row.expires_at).toISOString(),
+    stopped_at: row.stopped_at ? new Date(row.stopped_at).toISOString() : null,
   };
   cacheUserPrediction(normalized);
   return normalized;
 }
 
-export async function expireStaleQuantumPredictions(userId?: number, userEmail?: string | null): Promise<void> {
-  const cleanEmail = normalizeEmail(userEmail);
+export async function expireStaleQuantumPredictions(userId?: number): Promise<void> {
   if (userId) {
-    await execute(
+    const expiredRows = await query<{ prediction_id: string }>(
       `UPDATE quantum_predictions
-       SET validity_status = 'INVALID'
-       WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = LOWER($2)))
+       SET validity_status = 'EXPIRED'
+       WHERE user_id = $1
          AND validity_status = 'VALID'
-         AND (expires_at <= NOW() OR generated_at < NOW() - INTERVAL '5 minutes')`,
-      [userId, cleanEmail]
-    );
+         AND (
+           expires_at <= NOW()
+           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '5 minutes'
+         )
+       RETURNING prediction_id`,
+      [userId]
+    ).catch(() => []);
+    for (const r of expiredRows) {
+      await execute(
+        `UPDATE analysis_sessions SET status = 'EXPIRED', updated_at = NOW()
+         WHERE user_id = $1 AND active_prediction_id = $2 AND status = 'ACTIVE'`,
+        [userId, r.prediction_id]
+      ).catch(() => {});
+      await recordQuantumPredictionEvent(userId, r.prediction_id, 'EXPIRED', { reason: '5_minute_window_elapsed' });
+    }
+    const cached = predictionCacheByUserId.get(userId);
+    if (cached && expiredRows.length > 0) {
+      const expiredSet = new Set(expiredRows.map((e) => e.prediction_id));
+      predictionCacheByUserId.set(
+        userId,
+        cached.filter((p) => !expiredSet.has(p.prediction_id))
+      );
+    }
   } else {
     await execute(
       `UPDATE quantum_predictions
-       SET validity_status = 'INVALID'
+       SET validity_status = 'EXPIRED'
        WHERE validity_status = 'VALID'
-         AND (expires_at <= NOW() OR generated_at < NOW() - INTERVAL '5 minutes')`
-    );
+         AND (
+           expires_at <= NOW()
+           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '5 minutes'
+         )`
+    ).catch(() => {});
   }
 }
 
@@ -692,20 +751,22 @@ export async function verifyAndConsumeQuantumPrediction(
 }> {
   const cleanId = String(predictionId || '').trim();
   const cleanEmail = normalizeEmail(userEmail);
-  if (!cleanId) {
+  if (!cleanId || !userId) {
     return { valid: false, reason: 'Quantum prediction ID is required.', remainingSeconds: 0, execution_eligibility: 'EXPIRED' };
   }
 
-  await expireStaleQuantumPredictions(userId, cleanEmail);
+  await expireStaleQuantumPredictions(userId);
 
   const row = await queryOne<any>(
     `SELECT prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
+            COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit,
+            COALESCE(target_digit, '') as target_digit,
             duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-            generated_at, expires_at, validity_status, executed_count, signature_hmac, rationale
+            COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
+            generated_at, expires_at, stopped_at, validity_status, executed_count, signature_hmac, rationale, session_id
      FROM quantum_predictions
-     WHERE prediction_id = $1
-       AND (user_id = $2 OR ($3 <> '' AND LOWER(user_email) = LOWER($3)))`,
-    [cleanId, userId, cleanEmail]
+     WHERE prediction_id = $1 AND user_id = $2`,
+    [cleanId, userId]
   );
 
   if (!row) {
@@ -720,16 +781,26 @@ export async function verifyAndConsumeQuantumPrediction(
   const freshness = isPredictionFresh(row);
 
   if (!freshness.valid) {
+    const newStatus = row.stopped_at || row.validity_status === 'STOPPED' ? 'STOPPED' : 'EXPIRED';
     if (row.validity_status === 'VALID') {
       await execute(
-        `UPDATE quantum_predictions SET validity_status = 'INVALID' WHERE prediction_id = $1`,
-        [cleanId]
+        `UPDATE quantum_predictions SET validity_status = $1 WHERE prediction_id = $2 AND user_id = $3`,
+        [newStatus, cleanId, userId]
       );
+      await recordQuantumPredictionEvent(userId, cleanId, newStatus, { reason: 'detected_expired_during_check' });
+    }
+    if (incrementExecution) {
+      await recordQuantumPredictionEvent(userId, cleanId, 'BLOCKED_EXPIRED_TRADE', {
+        validity_status: newStatus,
+      });
     }
     return {
       valid: false,
-      reason: 'Quantum prediction has expired after its 5-minute (300s) validity window and is now EXPIRED. Run a new Quantum scan.',
-      prediction: { ...row, validity_status: 'INVALID', execution_eligibility: 'EXPIRED' },
+      reason:
+        newStatus === 'STOPPED'
+          ? 'Quantum analysis session was stopped. Run a new Quantum scan before executing.'
+          : 'Quantum prediction has expired after its 5-minute (300s) validity window and is now EXPIRED. Run a new Quantum scan.',
+      prediction: { ...row, validity_status: newStatus, execution_eligibility: 'EXPIRED' },
       remainingSeconds: 0,
       execution_eligibility: 'EXPIRED',
     };
@@ -761,9 +832,12 @@ export async function verifyAndConsumeQuantumPrediction(
     await execute(
       `UPDATE quantum_predictions
        SET executed_count = executed_count + 1
-       WHERE prediction_id = $1`,
-      [cleanId]
+       WHERE prediction_id = $1 AND user_id = $2`,
+      [cleanId, userId]
     );
+    await recordQuantumPredictionEvent(userId, cleanId, 'CONSUMED_BY_DBOT', {
+      user_email: cleanEmail,
+    });
   }
 
   return {
@@ -772,29 +846,6 @@ export async function verifyAndConsumeQuantumPrediction(
     remainingSeconds: freshness.remainingSeconds,
     execution_eligibility: 'VALID',
   };
-}
-
-function pickWeightedRandomDigit(
-  rankedDigits: number[],
-  weights: number[],
-  excludeDigit?: number | null
-): number {
-  const pool: Array<{ digit: number; weight: number }> = [];
-  for (let i = 0; i < rankedDigits.length; i++) {
-    const d = rankedDigits[i];
-    if (excludeDigit !== undefined && excludeDigit !== null && d === excludeDigit && rankedDigits.length > 1) {
-      continue;
-    }
-    pool.push({ digit: d, weight: Math.max(0.05, weights[i] || 1) });
-  }
-  if (pool.length === 0) return rankedDigits[0] ?? Math.floor(Math.random() * 10);
-  const total = pool.reduce((sum, item) => sum + item.weight, 0);
-  let roll = Math.random() * total;
-  for (const item of pool) {
-    roll -= item.weight;
-    if (roll <= 0) return item.digit;
-  }
-  return pool[pool.length - 1].digit;
 }
 
 function selectMinimalLossSetup(
@@ -828,10 +879,8 @@ function selectMinimalLossSetup(
   };
 } {
   const decimals = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
-  // Simulate a moving market by sampling a dynamic moving window + recent micro-ticks
-  const maxPool = prices.slice(-100);
-  const windowSize = maxPool.length > 30 ? Math.floor(30 + Math.random() * (maxPool.length - 30)) : maxPool.length;
-  const recent = maxPool.slice(-windowSize);
+  // Deterministic moving-window analysis over actual incoming market ticks (no random replacement)
+  const recent = prices.slice(-Math.min(100, prices.length));
   const digits = recent.map((p) => {
     const s = p.toFixed(decimals);
     return Number(s[s.length - 1] || 0);
@@ -839,44 +888,67 @@ function selectMinimalLossSetup(
 
   const counts = Array(10).fill(0);
   const recent20 = digits.slice(-20);
+  const recent10 = digits.slice(-10);
   const recentCounts = Array(10).fill(0);
+  const last10Counts = Array(10).fill(0);
   digits.forEach((d) => {
     counts[d] = (counts[d] || 0) + 1;
   });
   recent20.forEach((d) => {
     recentCounts[d] = (recentCounts[d] || 0) + 1;
   });
+  recent10.forEach((d) => {
+    last10Counts[d] = (last10Counts[d] || 0) + 1;
+  });
 
   const n = Math.max(1, digits.length);
   const r20Len = Math.max(1, recent20.length);
+  const r10Len = Math.max(1, recent10.length);
 
-  // Score every digit 0-9 by moving-window frequency + short-term velocity + simulated market jitter
+  // Score every digit 0-9 deterministically by multi-horizon frequency & short-term velocity
   const digitScores = Array.from({ length: 10 }, (_, d) => {
     const overallPct = (counts[d] / n) * 100;
     const shortPct = (recentCounts[d] / r20Len) * 100;
-    const momentumBoost = shortPct * 0.55 + overallPct * 0.3 + Math.random() * 7.5;
+    const ultraShortPct = (last10Counts[d] / r10Len) * 100;
+    const momentumBoost = shortPct * 0.45 + overallPct * 0.30 + ultraShortPct * 0.25;
     return { digit: d, overallPct, shortPct, momentumBoost };
   });
 
-  const hotRanked = [...digitScores].sort((a, b) => b.momentumBoost - a.momentumBoost);
-  const coldRanked = [...digitScores].sort((a, b) => a.momentumBoost - b.momentumBoost);
-
-  // Randomly pick best confident digit among moving-market candidates each run
-  const matchDigit = pickWeightedRandomDigit(
-    hotRanked.slice(0, 6).map((x) => x.digit),
-    [3.0, 2.6, 2.2, 1.8, 1.4, 1.0],
-    previousDigit
+  const hotRanked = [...digitScores].sort(
+    (a, b) => b.momentumBoost - a.momentumBoost || b.shortPct - a.shortPct || a.digit - b.digit
   );
-  const diffDigit = pickWeightedRandomDigit(
-    coldRanked.slice(0, 6).map((x) => x.digit),
-    [3.0, 2.6, 2.2, 1.8, 1.4, 1.0],
-    previousDigit
+  const coldRanked = [...digitScores].sort(
+    (a, b) => a.momentumBoost - b.momentumBoost || a.shortPct - b.shortPct || a.digit - b.digit
   );
 
-  const overBarrier = pickWeightedRandomDigit([0, 1, 2, 3, 4], [2.4, 2.8, 2.5, 2.0, 1.5], previousDigit);
-  const overPct = (digits.filter((d) => d > overBarrier).length / n) * 100;
-  const underBarrier = pickWeightedRandomDigit([5, 6, 7, 8, 9], [1.5, 2.0, 2.5, 2.8, 2.4], previousDigit);
-  const underPct = (digits.filter((d) => d < underBarrier).length / n) * 100;
+  const matchDigit =
+    hotRanked.find((x) => previousDigit === null || previousDigit === undefined || x.digit !== previousDigit)?.digit ??
+    hotRanked[0]?.digit ??
+    0;
+  const diffDigit =
+    coldRanked.find((x) => previousDigit === null || previousDigit === undefined || x.digit !== previousDigit)?.digit ??
+    coldRanked[0]?.digit ??
+    0;
+
+  // Pick optimal Over/Under barriers deterministically based on observed edge over fair probability
+  const overCandidates = [0, 1, 2, 3, 4].map((b) => {
+    const obsPct = (digits.filter((d) => d > b).length / n) * 100;
+    const fairPct = (9 - b) * 10;
+    return { barrier: b, obsPct, fairPct, edge: obsPct - fairPct };
+  });
+  overCandidates.sort((a, b) => b.edge - a.edge || a.barrier - b.barrier);
+  const overBarrier = overCandidates[0].barrier;
+  const overPct = overCandidates[0].obsPct;
+
+  const underCandidates = [5, 6, 7, 8, 9].map((b) => {
+    const obsPct = (digits.filter((d) => d < b).length / n) * 100;
+    const fairPct = b * 10;
+    return { barrier: b, obsPct, fairPct, edge: obsPct - fairPct };
+  });
+  underCandidates.sort((a, b) => b.edge - a.edge || b.barrier - a.barrier);
+  const underBarrier = underCandidates[0].barrier;
+  const underPct = underCandidates[0].obsPct;
+
   const evenCount = digits.filter((d) => d % 2 === 0).length;
   const evenPct = (evenCount / n) * 100;
   const oddPct = 100 - evenPct;
@@ -951,27 +1023,27 @@ function selectMinimalLossSetup(
 
   const diffFreq = counts[diffDigit] || 0;
   const diffPct = ((n - diffFreq) / n) * 100;
-  const diffScore = Number(Math.min(95.4, Math.max(76.0, diffPct * 0.96 + Math.random() * 2.2)).toFixed(2));
+  const diffScore = Number(Math.min(95.4, Math.max(76.0, diffPct * 0.96)).toFixed(2));
 
   const matchFreq = counts[matchDigit] || 0;
   const matchPct = (matchFreq / n) * 100;
   const matchScore = Number(
-    Math.min(93.8, Math.max(68.0, 66 + matchPct * 1.45 + Math.random() * 5.2)).toFixed(2)
+    Math.min(93.8, Math.max(68.0, 66 + matchPct * 1.45)).toFixed(2)
   );
 
   const overFair = Math.max(10, (9 - overBarrier) * 10);
   const overEdge = overPct - overFair;
-  const overScore = Number(Math.min(93.8, Math.max(58.0, overPct + Math.max(-4, overEdge * 0.85) + Math.random() * 2.5)).toFixed(2));
+  const overScore = Number(Math.min(93.8, Math.max(58.0, overPct + Math.max(-4, overEdge * 0.85))).toFixed(2));
 
   const underFair = Math.max(10, underBarrier * 10);
   const underEdge = underPct - underFair;
-  const underScore = Number(Math.min(93.8, Math.max(58.0, underPct + Math.max(-4, underEdge * 0.85) + Math.random() * 2.5)).toFixed(2));
+  const underScore = Number(Math.min(93.8, Math.max(58.0, underPct + Math.max(-4, underEdge * 0.85))).toFixed(2));
 
   const evenScore = Number(
-    Math.min(91.4, Math.max(52.0, evenPct >= 52 ? 60 + (evenPct - 50) * 1.4 : evenPct + Math.random() * 3.5)).toFixed(2)
+    Math.min(91.4, Math.max(52.0, evenPct >= 52 ? 60 + (evenPct - 50) * 1.4 : evenPct)).toFixed(2)
   );
   const oddScore = Number(
-    Math.min(91.4, Math.max(52.0, oddPct >= 52 ? 60 + (oddPct - 50) * 1.4 : oddPct + Math.random() * 3.5)).toFixed(2)
+    Math.min(91.4, Math.max(52.0, oddPct >= 52 ? 60 + (oddPct - 50) * 1.4 : oddPct)).toFixed(2)
   );
 
   const isBull = ema5 > ema15 || (ema5 === ema15 && risePct >= fallPct);
@@ -1265,17 +1337,22 @@ function selectMinimalLossSetup(
   };
 }
 
-// 1. Run Quantum Analyser minimal-loss statistical scan & persist 180s HMAC-signed prediction
+// 1. Run Quantum Analyser statistical scan & persist 300s (5-min) HMAC-signed prediction per user
 router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);
   const requestedSymbol = String(req.body?.symbol || '1HZ100V').trim();
   const stake = Number(Math.max(0.5, Math.min(5000, Number(req.body?.stake || 1))).toFixed(2));
-  const rawPrevDigit = req.body?.previousDigit ?? req.body?.targetDigit;
+  const rawPrevDigit = req.body?.previousDigit;
   const previousDigit =
     rawPrevDigit !== undefined && rawPrevDigit !== null && rawPrevDigit !== '' && Number.isInteger(Number(rawPrevDigit))
       ? Math.max(0, Math.min(9, Number(rawPrevDigit)))
       : null;
+  const rawTargetDigit = req.body?.targetDigit;
+  const targetDigit =
+    rawTargetDigit !== undefined && rawTargetDigit !== null && rawTargetDigit !== '' && /^\d$/.test(String(rawTargetDigit).trim())
+      ? String(rawTargetDigit).trim()
+      : '';
   const analysisMode =
     req.body?.analysisMode === 'directional' || req.body?.analysisMode === 'digit'
       ? req.body.analysisMode
@@ -1287,7 +1364,27 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   const validInstrument =
     CURATED_DERIV_INSTRUMENTS.find((i) => i.symbol === requestedSymbol)?.symbol || requestedSymbol;
 
-  await expireStaleQuantumPredictions(userId, userEmail);
+  await expireStaleQuantumPredictions(userId);
+
+  // Mark any previously active analysis session & active prediction for this user as REPLACED (never deleted)
+  const priorActivePreds = await query<{ prediction_id: string }>(
+    `UPDATE quantum_predictions
+     SET validity_status = 'REPLACED'
+     WHERE user_id = $1 AND validity_status = 'VALID'
+     RETURNING prediction_id`,
+    [userId]
+  ).catch(() => []);
+  for (const prev of priorActivePreds) {
+    await recordQuantumPredictionEvent(userId, prev.prediction_id, 'REPLACED', {
+      replaced_by_symbol: validInstrument,
+    });
+  }
+  await execute(
+    `UPDATE analysis_sessions
+     SET status = 'REPLACED', stopped_at = NOW(), updated_at = NOW()
+     WHERE user_id = $1 AND status = 'ACTIVE'`,
+    [userId]
+  ).catch(() => {});
 
   await derivWs.ensureSymbolSubscribed(validInstrument).catch(() => {});
   const buffered = derivWs.getSparkline(validInstrument, 100);
@@ -1314,8 +1411,19 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     requestedDurationUnit
   );
   const predictionId = `QP-${randomId(6).toUpperCase()}`;
-  const generatedAt = new Date();
-  const expiresAt = new Date(generatedAt.getTime() + QUANTUM_VALIDITY_SECONDS * 1000);
+  const now = new Date();
+  const tickEpochMs =
+    latest?.epoch && Number.isFinite(latest.epoch) && latest.epoch > 0
+      ? latest.epoch * 1000
+      : now.getTime();
+  // Use real source tick timestamp when recent (within 240s), otherwise anchor to scan completion so a fresh 5m scan isn't pre-expired
+  const sourceTickDate =
+    now.getTime() - tickEpochMs >= 0 && now.getTime() - tickEpochMs < 240_000
+      ? new Date(tickEpochMs)
+      : now;
+  const generatedAt = now;
+  const expiresAt = new Date(sourceTickDate.getTime() + QUANTUM_VALIDITY_SECONDS * 1000);
+  const sourceTickIso = sourceTickDate.toISOString();
   const generatedAtIso = generatedAt.toISOString();
   const expiresAtIso = expiresAt.toISOString();
 
@@ -1332,15 +1440,23 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     expiresAtIso,
   });
 
+  const sessionRow = await queryOne<{ id: number }>(
+    `INSERT INTO analysis_sessions (
+      user_id, symbol, contract_type, status, source_tick_timestamp, active_prediction_id, started_at, updated_at
+    ) VALUES ($1, $2, $3, 'ACTIVE', $4, $5, $6, $6)
+    RETURNING id`,
+    [userId, validInstrument, setup.contractType, sourceTickIso, predictionId, generatedAtIso]
+  ).catch(() => null);
+
   const row = await queryOne<any>(
     `INSERT INTO quantum_predictions (
       prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
-      duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-      generated_at, expires_at, validity_status, signature_hmac, rationale
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'VALID', $16, $17)
+      predicted_digit, target_digit, duration, duration_unit, stake, probability, loss_risk_score, spot_price,
+      source_tick_timestamp, generated_at, expires_at, validity_status, signature_hmac, rationale, session_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'VALID', $19, $20, $21)
     RETURNING prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
-              duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-              generated_at, expires_at, validity_status, executed_count, signature_hmac, rationale`,
+              predicted_digit, target_digit, duration, duration_unit, stake, probability, loss_risk_score, spot_price,
+              source_tick_timestamp, generated_at, expires_at, stopped_at, validity_status, executed_count, signature_hmac, rationale, session_id`,
     [
       predictionId,
       userId,
@@ -1349,30 +1465,48 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
       setup.contractType,
       setup.predictedCondition,
       setup.barrier,
+      setup.barrier,
+      targetDigit,
       setup.duration,
       setup.durationUnit,
       stake,
       setup.probability,
       setup.lossRiskScore,
       spotPrice,
+      sourceTickIso,
       generatedAtIso,
       expiresAtIso,
       signatureHmac,
       setup.rationale,
+      sessionRow?.id ?? null,
     ]
   );
 
+  await recordQuantumPredictionEvent(userId, predictionId, 'CREATED', {
+    instrument: validInstrument,
+    contract_type: setup.contractType,
+    predicted_digit: setup.barrier,
+    target_digit: targetDigit || null,
+    source_tick_timestamp: sourceTickIso,
+    expires_at: expiresAtIso,
+  });
+
+  const freshness = row ? isPredictionFresh(row) : { valid: true, remainingSeconds: QUANTUM_VALIDITY_SECONDS, eligibility: 'VALID' as const };
   const enrichedPrediction = {
     ...row,
-    execution_eligibility: 'VALID' as const,
-    remainingSeconds: QUANTUM_VALIDITY_SECONDS,
+    execution_eligibility: freshness.eligibility,
+    remainingSeconds: freshness.remainingSeconds,
   };
 
   if (row) {
+    clearUserPredictionCache(userId);
     cacheUserPrediction({
       ...row,
       user_email: userEmail,
       barrier: String(row.barrier ?? ''),
+      predicted_digit: String(row.predicted_digit ?? row.barrier ?? ''),
+      target_digit: String(row.target_digit ?? ''),
+      source_tick_timestamp: sourceTickIso,
       generated_at: generatedAtIso,
       expires_at: expiresAtIso,
     });
@@ -1380,6 +1514,7 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   }
 
   res.status(201).json({
+    session: sessionRow ? { id: sessionRow.id, status: 'ACTIVE', symbol: validInstrument } : null,
     prediction: enrichedPrediction,
     telemetry: setup.telemetry,
     disclaimer:
@@ -1387,21 +1522,94 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   });
 });
 
-// 2. List user's Quantum predictions with live server-side 5-minute (300s) validity expiry enforcement
+// 1b. Manually stop the user's active Quantum Analysis session (preserves historical records)
+router.post('/quantum/stop', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  await expireStaleQuantumPredictions(userId);
+
+  const stoppedPreds = await query<{ prediction_id: string }>(
+    `UPDATE quantum_predictions
+     SET validity_status = 'STOPPED', stopped_at = NOW()
+     WHERE user_id = $1 AND validity_status = 'VALID'
+     RETURNING prediction_id`,
+    [userId]
+  ).catch(() => []);
+
+  const stoppedSessions = await query<{ id: number }>(
+    `UPDATE analysis_sessions
+     SET status = 'STOPPED', stopped_at = NOW(), updated_at = NOW()
+     WHERE user_id = $1 AND status = 'ACTIVE'
+     RETURNING id`,
+    [userId]
+  ).catch(() => []);
+
+  clearUserPredictionCache(userId);
+  for (const p of stoppedPreds) {
+    await recordQuantumPredictionEvent(userId, p.prediction_id, 'STOPPED', { reason: 'user_manual_stop' });
+  }
+
+  res.json({
+    ok: true,
+    stoppedSessions: stoppedSessions.map((s) => s.id),
+    stoppedPredictions: stoppedPreds.map((p) => p.prediction_id),
+  });
+});
+
+// 1c. Get authenticated user's current Quantum Analysis session, active prediction & lifecycle events
+router.get('/quantum/session', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  await expireStaleQuantumPredictions(userId);
+
+  const session = await queryOne<any>(
+    `SELECT id, user_id, symbol, contract_type, status, source_tick_timestamp, active_prediction_id, started_at, stopped_at, updated_at
+     FROM analysis_sessions
+     WHERE user_id = $1
+     ORDER BY started_at DESC
+     LIMIT 1`,
+    [userId]
+  );
+
+  const activePrediction = await getActivePredictionForUserEmail({ userId });
+  const events = await query<any>(
+    `SELECT id, prediction_id, event_type, details_json, created_at
+     FROM quantum_prediction_events
+     WHERE user_id = $1
+     ORDER BY id DESC
+     LIMIT 20`,
+    [userId]
+  ).catch(() => []);
+
+  res.json({
+    session: session || null,
+    activePrediction: activePrediction
+      ? {
+          ...activePrediction,
+          execution_eligibility: 'VALID',
+          remainingSeconds: isPredictionFresh(activePrediction).remainingSeconds,
+        }
+      : null,
+    events,
+  });
+});
+
+// 2. List user's Quantum predictions with strict user_id isolation and 5-minute (300s) validity enforcement
 router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);
-  await expireStaleQuantumPredictions(userId, userEmail);
+  await expireStaleQuantumPredictions(userId);
 
   const rows = await query<any>(
     `SELECT prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
+            COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit,
+            COALESCE(target_digit, '') as target_digit,
             duration, duration_unit, stake, probability, loss_risk_score, spot_price,
-            generated_at, expires_at, validity_status, executed_count, signature_hmac, rationale
+            COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
+            generated_at, expires_at, stopped_at, validity_status, executed_count, signature_hmac, rationale, session_id
      FROM quantum_predictions
-     WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = LOWER($2)))
+     WHERE user_id = $1
      ORDER BY generated_at DESC
      LIMIT 25`,
-    [userId, userEmail]
+    [userId]
   );
 
   res.json({
@@ -1410,9 +1618,14 @@ router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthReque
       if (freshness.valid) {
         cacheUserPrediction({ ...r, user_email: normalizeEmail(r.user_email || userEmail) });
       }
+      const resolvedStatus = freshness.valid
+        ? 'VALID'
+        : r.validity_status === 'STOPPED' || r.validity_status === 'REPLACED'
+          ? r.validity_status
+          : 'EXPIRED';
       return {
         ...r,
-        validity_status: freshness.valid ? 'VALID' : 'INVALID',
+        validity_status: resolvedStatus,
         execution_eligibility: freshness.eligibility,
         remainingSeconds: freshness.remainingSeconds,
       };
@@ -1420,7 +1633,7 @@ router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthReque
   });
 });
 
-// 2b. Fetch a single Quantum prediction strictly belonging to the authenticated user/email
+// 2b. Fetch a single Quantum prediction strictly belonging to the authenticated user_id
 router.get('/quantum/predictions/:predictionId', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);

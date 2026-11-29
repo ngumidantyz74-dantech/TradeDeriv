@@ -43,7 +43,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../lib/api';
+import { apiFetch, getDbotSettings, updateDbotSettings } from '../lib/api';
 import { getCanonicalBalances, computeLiveOrderMetrics } from '../lib/balances';
 import { DepositSheet } from '../components/CashierFlows';
 import { BotInstrumentIcon, BotContractTypeIcon, TradeTypeCell } from '../components/DerivBadges';
@@ -620,6 +620,58 @@ export const BotBuilderPage: React.FC = () => {
 
   const isBotRunning = Boolean(telemetry?.running);
 
+  // Hydrate persisted per-user DBOT configuration once per authenticated user when idle
+  const hydratedUserIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    const uid = user?.id ? Number(user.id) : null;
+    if (!uid || hydratedUserIdRef.current === uid || isBotRunning || tradePreset) return;
+    hydratedUserIdRef.current = uid;
+    getDbotSettings()
+      .then((res) => {
+        const s = res?.settings;
+        if (!s || tradePreset) return;
+        updateXmlState((prev) => {
+          const next = { ...prev };
+          if (s.instrument) {
+            const inf = inferMarketFromSymbol(s.instrument);
+            next.symbol = s.instrument;
+            next.market = inf.market;
+            next.submarket = inf.submarket;
+          }
+          if (s.contract_type) {
+            const infCat = inferTradeCategoryFromContract(s.contract_type);
+            const sub = resolveSubtypeDef(infCat.tradeCategory, infCat.tradeSubtype);
+            next.tradeCategory = infCat.tradeCategory;
+            next.tradeSubtype = infCat.tradeSubtype;
+            next.contractTypeSelection = s.contract_type;
+            next.thenPurchase = s.contract_type;
+            next.elsePurchase = sub.legs.find((l) => l.value !== s.contract_type)?.value || s.contract_type;
+          }
+          if (s.target_digit !== undefined && s.target_digit !== null) {
+            next.prediction = String(s.target_digit);
+          }
+          if (Number(s.stake_amount) > 0) {
+            next.stake = String(s.stake_amount);
+            if (next.assignments.some((a) => a.variable === 'initialStake')) {
+              next.assignments = setAssignmentVal(next.assignments, 'initialStake', String(s.stake_amount));
+            }
+          }
+          if (Number(s.max_stake) > 0) {
+            next.assignments = setAssignmentVal(next.assignments, 'maxStake', String(s.max_stake));
+          }
+          if (Number(s.take_profit) > 0) {
+            next.assignments = setAssignmentVal(next.assignments, 'profitThreshold', String(s.take_profit));
+          }
+          if (Number(s.stop_loss) > 0) {
+            next.assignments = setAssignmentVal(next.assignments, 'lossThreshold', String(s.stop_loss));
+          }
+          next.maxTrades = String(Math.max(1, Math.min(3, Number(s.max_trades) || 3)));
+          return next;
+        });
+      })
+      .catch(() => {});
+  }, [user?.id, isBotRunning, tradePreset, updateXmlState]);
+
   // Lightweight fallback sync only; live trade & status updates stream immediately via /ws
   useEffect(() => {
     pollStatus();
@@ -833,6 +885,13 @@ export const BotBuilderPage: React.FC = () => {
         ? 'single'
         : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');
 
+      const resolvedMaxTrades = Math.min(
+        3,
+        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 3)
+      );
+      const resolvedBaseStake = Number(overrides?.baseStake ?? baseStake) || 1;
+      const effectiveMaxStake = resolvedMaxStake ?? Math.max(resolvedBaseStake, 5);
+
       const payload = {
         strategyName: overrides?.strategyName ?? xmlState.strategyName,
         strategyType: overrides?.strategyType ?? xmlState.strategyType,
@@ -840,11 +899,11 @@ export const BotBuilderPage: React.FC = () => {
         contractType: resolvedContractType,
         contractSideMode: resolvedContractSideMode,
         tradeSide: resolvedTradeSide,
-        winStep: Number(overrides?.winStep ?? winStep) || 0,
-        maxWinSteps: Number(overrides?.maxWinSteps ?? maxWinSteps) || 3,
-        baseStake: Number(overrides?.baseStake ?? baseStake) || 1,
+        winStep: 0.5,
+        maxWinSteps: 3,
+        baseStake: resolvedBaseStake,
         barrier: resolvedRunBarrier,
-        originalPredictedDigit: String(resolvedRunBarrier ?? ''),
+        targetDigit: String(resolvedRunBarrier ?? '0'),
         originalContractType: resolvedContractType,
         duration: Number(overrides?.duration ?? xmlState.duration) || 1,
         durationUnit: overrides?.durationUnit ?? xmlState.durationUnit,
@@ -853,7 +912,7 @@ export const BotBuilderPage: React.FC = () => {
         martingale: Number(overrides?.martingale ?? xmlState.martingaleFactor) || 2.1,
         takeProfit: Number.isFinite(parsedTp) && parsedTp > 0 ? parsedTp : 0,
         stopLoss: Number.isFinite(parsedSl) && parsedSl > 0 ? parsedSl : 0,
-        maxStake: resolvedMaxStake,
+        maxStake: effectiveMaxStake,
         sellTickCount: resolvedSellTicks,
         sellByCountdown: overrides?.sellByCountdown ?? Boolean(xmlState.sellByCountdown),
         beforeHasIf: resolvedPredictionId ? false : overrides?.beforeHasIf ?? Boolean(xmlState.beforeHasIf),
@@ -867,15 +926,28 @@ export const BotBuilderPage: React.FC = () => {
         restartLastTradeOnError: overrides?.restartLastTradeOnError ?? xmlState.restartLastTradeOnError !== false,
         hasRestartRules: overrides?.hasRestartRules ?? Boolean(xmlState.hasRestartRules),
         maxLosses: resolvedMaxLosses,
-        maxTrades: Number(overrides?.maxTrades ?? xmlState.maxTrades) || 50,
+        maxTrades: resolvedMaxTrades,
+        executionIntervalMs: 3000,
         growthRate: overrides?.growthRate ?? xmlState.growthRate,
         analyserSync: resolvedAnalyserSync,
         quantumPredictionId: resolvedPredictionId,
         accountMode,
-        executionSpeed: 'fast',
+        executionSpeed: 'normal',
         executionMode: isLiveDerivUnlocked ? 'deriv' : 'virtual',
         connectedAccountId: activeConnectedAccount?.id || null,
       };
+      updateDbotSettings({
+        instrument: targetSymbol,
+        contract_type: resolvedContractType,
+        target_digit: String(resolvedRunBarrier ?? '0'),
+        stake_amount: resolvedBaseStake,
+        max_stake: effectiveMaxStake,
+        max_trades: resolvedMaxTrades,
+        take_profit: Number.isFinite(parsedTp) && parsedTp > 0 ? parsedTp : 0,
+        stop_loss: Number.isFinite(parsedSl) && parsedSl > 0 ? parsedSl : 0,
+        duration: Number(overrides?.duration ?? xmlState.duration) || 1,
+        duration_unit: overrides?.durationUnit ?? xmlState.durationUnit,
+      }).catch(() => {});
       const res = await apiFetch<{ telemetry: BotTelemetry }>('/api/bots/run', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -1269,17 +1341,17 @@ export const BotBuilderPage: React.FC = () => {
 
   const handleDownloadTransactions = () => {
     const rows = [
-      'Ref ID,Prediction ID,Symbol,Original Contract,Predicted Digit,Barrier,Settlement Digit,Entry Spot,Exit Spot,Buy Price,Settlement Status,Profit/Loss,Timestamp',
+      'Ref ID,Prediction ID,Symbol,Contract,Target Digit,Settlement Digit,Entry Spot,Exit Spot,Buy Price,Settlement Status,Profit/Loss,Timestamp',
       ...botOrders.map((o) => {
         const refId = o.deriv_contract_id || `4150${String(o.id).padStart(6, '0')}`;
         const exitSpot = o.exit_price ?? o.current_price ?? o.entry_price;
         const origContract = o.original_contract_type || o.contract_type;
-        const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
-        const settleDigit = String(o.actual_settlement_digit || '').trim();
+        const targetDigitVal = String(o.target_digit || o.barrier || '').trim();
+        const settleDigit = o.status === 'OPEN' ? '' : String(o.actual_settlement_digit || '').trim();
         const settleStatus =
           o.settlement_status ||
           (o.status === 'OPEN' ? 'OPEN' : Number(o.pnl || 0) > 0 ? 'WON' : 'LOST');
-        return `${refId},${o.quantum_prediction_id || ''},${o.symbol},${getContractDisplayLabel(origContract)},${origDigit},${o.barrier || ''},${settleDigit},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${settleStatus},${Number(o.pnl || 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
+        return `${refId},${o.quantum_prediction_id || ''},${o.symbol},${getContractDisplayLabel(origContract)},${targetDigitVal},${settleDigit},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${settleStatus},${Number(o.net_profit ?? o.pnl ?? 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
       }),
     ].join('\n');
     const blob = new Blob([rows], { type: 'text/csv' });
@@ -1750,34 +1822,52 @@ export const BotBuilderPage: React.FC = () => {
                         <div className="grid grid-cols-3 gap-2 items-center">
                           <div>
                             <p className="text-[#777d84] dark:text-slate-400">Total profit/loss:</p>
-                            <p
-                              className={`font-mono-num font-bold text-[13px] mt-0.5 ${
-                                (latestMetrics?.pnl ?? 0) >= 0 ? 'text-[#2A9D8F]' : 'text-[#ed4b5b]'
-                              }`}
-                            >
-                              {(latestMetrics?.pnl ?? 0) >= 0 ? '+' : ''}
-                              {(latestMetrics?.pnl ?? 0).toFixed(2)}{' '}
-                              {(latestMetrics?.pnl ?? 0) >= 0 ? '▲' : '▼'}
-                            </p>
+                            {latestBotOrder.status === 'OPEN' ? (
+                              <span className="mt-1.5 block w-16 h-3.5 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
+                            ) : (
+                              <p
+                                className={`font-mono-num font-bold text-[13px] mt-0.5 ${
+                                  (latestMetrics?.pnl ?? 0) >= 0 ? 'text-[#2A9D8F]' : 'text-[#ed4b5b]'
+                                }`}
+                              >
+                                {(latestMetrics?.pnl ?? 0) >= 0 ? '+' : ''}
+                                {(latestMetrics?.pnl ?? 0).toFixed(2)}{' '}
+                                {(latestMetrics?.pnl ?? 0) >= 0 ? '▲' : '▼'}
+                              </p>
+                            )}
                           </div>
                           <div>
                             <p className="text-[#777d84] dark:text-slate-400">Contract value:</p>
-                            <p
-                              className={`font-mono-num font-bold text-[13px] mt-0.5 ${
-                                (latestMetrics?.pnl ?? 0) >= 0 ? 'text-[#2A9D8F]' : 'text-[#ed4b5b]'
-                              }`}
-                            >
-                              {(latestMetrics?.pnl ?? 0) > 0
-                                ? (Number(latestBotOrder.stake) + (latestMetrics?.pnl ?? 0)).toFixed(2)
-                                : '0.00'}{' '}
-                              {(latestMetrics?.pnl ?? 0) > 0 ? '▲' : '▼'}
-                            </p>
+                            {latestBotOrder.status === 'OPEN' ? (
+                              <span className="mt-1.5 block w-16 h-3.5 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
+                            ) : (
+                              <p
+                                className={`font-mono-num font-bold text-[13px] mt-0.5 ${
+                                  (latestMetrics?.pnl ?? 0) >= 0 ? 'text-[#2A9D8F]' : 'text-[#ed4b5b]'
+                                }`}
+                              >
+                                {(latestMetrics?.pnl ?? 0) > 0
+                                  ? (Number(latestBotOrder.gross_payout ?? latestBotOrder.payout ?? (Number(latestBotOrder.stake) + (latestMetrics?.pnl ?? 0)))).toFixed(2)
+                                  : '0.00'}{' '}
+                                {(latestMetrics?.pnl ?? 0) > 0 ? '▲' : '▼'}
+                              </p>
+                            )}
                           </div>
                           <div className="text-right">
                             <p className="text-[#555] dark:text-slate-300 font-medium">
-                              Tick {latestBotOrder.duration || 1}
+                              {latestBotOrder.status === 'OPEN'
+                                ? `Tick 0 / ${latestBotOrder.duration || 1}`
+                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(3, telemetry?.maxTrades || 3)}`}
                             </p>
-                            <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#80aaa8] mt-1" />
+                            <span
+                              className={`inline-block w-2.5 h-2.5 rounded-full mt-1 ${
+                                latestBotOrder.status === 'OPEN'
+                                  ? 'bg-[#80aaa8] animate-pulse'
+                                  : (latestMetrics?.pnl ?? 0) > 0
+                                    ? 'bg-[#2A9D8F]'
+                                    : 'bg-[#ed4b5b]'
+                              }`}
+                            />
                           </div>
                         </div>
 
@@ -1792,7 +1882,7 @@ export const BotBuilderPage: React.FC = () => {
                             <p className="text-[#777d84] dark:text-slate-400">Potential payout:</p>
                             <p className="font-mono-num font-bold text-[13px] mt-0.5 text-[#111319] dark:text-white">
                               {(
-                                Number(latestBotOrder.payout || 0) ||
+                                Number(latestBotOrder.gross_payout || latestBotOrder.payout || 0) ||
                                 estimateContractPayout(
                                   latestBotOrder.contract_type,
                                   latestBotOrder.stake,
@@ -1805,7 +1895,12 @@ export const BotBuilderPage: React.FC = () => {
                               ).toFixed(2)}
                             </p>
                           </div>
-                          <div />
+                          <div className="text-right">
+                            <p className="text-[#777d84] dark:text-slate-400">Next stake:</p>
+                            <p className="font-mono-num font-bold text-[13px] mt-0.5 text-[#111319] dark:text-white">
+                              ${Number(telemetry?.nextStake ?? telemetry?.currentStake ?? latestBotOrder.stake ?? 1).toFixed(2)}
+                            </p>
+                          </div>
                         </div>
                       </div>
 
@@ -1897,11 +1992,11 @@ export const BotBuilderPage: React.FC = () => {
                         }
                       }
                       const origContract = o.original_contract_type || o.contract_type;
-                      const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
+                      const isProcessing = o.status === 'OPEN';
                       const actualDigit = String(o.actual_settlement_digit || '').trim();
                       const settleStatus =
                         o.settlement_status ||
-                        (o.status === 'OPEN' ? 'OPEN' : win ? 'WON' : 'LOST');
+                        (isProcessing ? 'OPEN' : win ? 'WON' : 'LOST');
                       return (
                         <React.Fragment key={o.id}>
                           {hasRunSeparator && (
@@ -1912,7 +2007,7 @@ export const BotBuilderPage: React.FC = () => {
                           )}
                           <div
                             onClick={() => setTxDetailOpen(true)}
-                            title={`${origContract}${origDigit ? ` (${origDigit})` : ''} · ${settleStatus}${o.quantum_prediction_id ? ` · ${o.quantum_prediction_id}` : ''}`}
+                            title={`${getContractDisplayLabel(origContract)} · ${settleStatus}${o.quantum_prediction_id ? ` · ${o.quantum_prediction_id}` : ''}`}
                             className="grid grid-cols-3 items-center px-4 py-3 text-[12px] border-b-[5px] border-[#f0f1f2] dark:border-[#0E1015] hover:bg-[#fafafa] dark:hover:bg-white/[0.02] cursor-pointer"
                           >
                             <div className="inline-flex items-center gap-1.5 min-w-0">
@@ -1920,44 +2015,53 @@ export const BotBuilderPage: React.FC = () => {
                                 symbol={o.symbol}
                                 contractType={origContract}
                                 side={o.side}
-                                barrier={origDigit || o.barrier}
+                                barrier={o.target_digit || o.barrier}
                                 size="sm"
                                 iconClassName="w-5 h-5 shrink-0"
                               />
-                              {/^\d$/.test(origDigit) && (
-                                <span
-                                  title={`Predicted digit: ${origDigit}`}
-                                  className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-[#eef2f5] dark:bg-white/10 text-[10px] font-mono-num font-bold text-[#374151] dark:text-slate-200 border border-slate-200/80 dark:border-white/15 shrink-0"
-                                >
-                                  {origDigit}
-                                </span>
-                              )}
                             </div>
 
-                            <div className="flex flex-col items-center font-mono-num tabular-nums space-y-0.5 text-[#525866] dark:text-slate-300">
-                              <div className="flex items-center gap-2">
-                                <span className="w-2.5 h-2.5 rounded-full border-2 border-[#e75c68] shrink-0" />
-                                <span>{Number(o.entry_price || 0).toFixed(2)}</span>
+                            {isProcessing ? (
+                              <div className="flex flex-col items-center space-y-1.5 animate-pulse">
+                                <div className="flex items-center gap-2">
+                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#FF444F] shrink-0" />
+                                  <span className="w-16 h-2.5 rounded bg-slate-200 dark:bg-white/10" />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-slate-400 shrink-0" />
+                                  <span className="w-16 h-2.5 rounded bg-slate-200 dark:bg-white/10" />
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5 text-[#62666b] dark:text-slate-400">
-                                <span className="w-2.5 h-2.5 rounded-full border-2 border-[#a9adb0] shrink-0" />
-                                <span>{exitVal.toFixed(2)}</span>
-                                {/^\d$/.test(actualDigit) && (
-                                  <span className="text-[9px] font-bold px-1 rounded bg-slate-100 dark:bg-white/10 text-[#475569] dark:text-slate-300">
-                                    D{actualDigit}
-                                  </span>
-                                )}
+                            ) : (
+                              <div className="flex flex-col items-center font-mono-num tabular-nums space-y-0.5 text-[#525866] dark:text-slate-300">
+                                <div className="flex items-center gap-2">
+                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#e75c68] shrink-0" />
+                                  <span>{Number(o.entry_price || 0).toFixed(2)}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 text-[#62666b] dark:text-slate-400">
+                                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#a9adb0] shrink-0" />
+                                  <span>{exitVal.toFixed(2)}</span>
+                                  {/^\d$/.test(actualDigit) && (
+                                    <span className="text-[9px] font-bold px-1 rounded bg-slate-100 dark:bg-white/10 text-[#475569] dark:text-slate-300">
+                                      D{actualDigit}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            </div>
+                            )}
 
                             <div className="text-right font-mono-num tabular-nums space-y-0.5">
                               <p className="text-[#525866] dark:text-slate-300">
                                 {Number(o.stake || 0).toFixed(2)} USD
                               </p>
-                              <p className={`font-semibold ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
-                                {win ? '+' : ''}
-                                {live.pnl.toFixed(2)} USD
-                              </p>
+                              {isProcessing ? (
+                                <span className="inline-block w-16 h-3 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
+                              ) : (
+                                <p className={`font-semibold ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
+                                  {win ? '+' : ''}
+                                  {live.pnl.toFixed(2)} USD
+                                </p>
+                              )}
                             </div>
                           </div>
                         </React.Fragment>
@@ -2185,11 +2289,12 @@ export const BotBuilderPage: React.FC = () => {
                 const refId = o.deriv_contract_id || `4150${String(o.id).padStart(6, '0')}`;
                 const exitVal = Number(o.exit_price ?? live.currentPrice ?? o.entry_price);
                 const origContract = o.original_contract_type || o.contract_type;
-                const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
-                const settleDigit = String(o.actual_settlement_digit || '').trim();
+                const isProcessing = o.status === 'OPEN';
+                const targetDigitVal = String(o.target_digit || o.barrier || '').trim();
+                const settleDigit = isProcessing ? '' : String(o.actual_settlement_digit || '').trim();
                 const settleStatus =
                   o.settlement_status ||
-                  (o.status === 'OPEN' ? 'OPEN' : live.pnl > 0 ? 'WON' : 'LOST');
+                  (isProcessing ? 'OPEN' : live.pnl > 0 ? 'WON' : 'LOST');
                 return (
                   <div
                     key={o.id}
@@ -2200,20 +2305,20 @@ export const BotBuilderPage: React.FC = () => {
                         symbol={o.symbol}
                         contractType={origContract}
                         side={o.side}
-                        barrier={origDigit || o.barrier}
+                        barrier={targetDigitVal || o.barrier}
                         size="md"
                         iconClassName="w-5 h-5 shrink-0"
                       />
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          settleStatus === 'OPEN'
+                          isProcessing
                             ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                             : settleStatus === 'WON'
                               ? 'bg-[#e2f5f2] text-[#2A9D8F] dark:bg-[#2A9D8F]/20'
                               : 'bg-[#f9dfe4] text-[#d66c72] dark:bg-[#FF444F]/20'
                         }`}
                       >
-                        {settleStatus}
+                        {isProcessing ? 'Contract bought' : settleStatus}
                       </span>
                     </div>
                     <div className="flex items-start justify-between gap-4">
@@ -2222,9 +2327,10 @@ export const BotBuilderPage: React.FC = () => {
                         <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">{refId}</p>
                       </div>
                       <div className="text-right">
-                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Predicted Digit</p>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Contract</p>
                         <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
-                          {origDigit || '—'}
+                          {getContractDisplayLabel(origContract)}
+                          {targetDigitVal ? ` (${targetDigitVal})` : ''}
                         </p>
                       </div>
                     </div>
@@ -2237,17 +2343,20 @@ export const BotBuilderPage: React.FC = () => {
                       </div>
                       <div className="text-right">
                         <p className="font-bold text-[#111319] dark:text-white text-[12px]">Settlement Digit</p>
-                        <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
-                          {settleDigit || '—'}
-                        </p>
+                        {isProcessing ? (
+                          <span className="mt-1.5 inline-block w-10 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
+                        ) : (
+                          <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
+                            {settleDigit || '—'}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Original Contract / Barrier</p>
-                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                          {getContractDisplayLabel(origContract)}
-                          {o.barrier ? ` (${o.barrier})` : ''}
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Account Mode</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px] uppercase">
+                          {o.account_mode || 'demo'}
                         </p>
                       </div>
                       <div className="text-right">
@@ -2260,15 +2369,23 @@ export const BotBuilderPage: React.FC = () => {
                     <div className="flex items-start justify-between gap-4">
                       <div>
                         <p className="font-bold text-[#111319] dark:text-white text-[12px]">Entry Spot</p>
-                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                          {Number(o.entry_price || 0).toFixed(2)}
-                        </p>
+                        {isProcessing ? (
+                          <span className="mt-1.5 inline-block w-16 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
+                        ) : (
+                          <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
+                            {Number(o.entry_price || 0).toFixed(2)}
+                          </p>
+                        )}
                       </div>
                       <div className="text-right">
                         <p className="font-bold text-[#111319] dark:text-white text-[12px]">Exit Spot</p>
-                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                          {exitVal.toFixed(2)}
-                        </p>
+                        {isProcessing ? (
+                          <span className="mt-1.5 inline-block w-16 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
+                        ) : (
+                          <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
+                            {exitVal.toFixed(2)}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-start justify-between gap-4">
@@ -2280,10 +2397,14 @@ export const BotBuilderPage: React.FC = () => {
                       </div>
                       <div className="text-right">
                         <p className="font-bold text-[#111319] dark:text-white text-[12px]">Profit / Loss</p>
-                        <p className={`font-mono-num font-bold mt-1 text-[13px] ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
-                          {win ? '+' : ''}
-                          {live.pnl.toFixed(2)} USD
-                        </p>
+                        {isProcessing ? (
+                          <span className="mt-1.5 inline-block w-20 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
+                        ) : (
+                          <p className={`font-mono-num font-bold mt-1 text-[13px] ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
+                            {win ? '+' : ''}
+                            {live.pnl.toFixed(2)} USD
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>

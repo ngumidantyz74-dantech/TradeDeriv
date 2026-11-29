@@ -11,11 +11,22 @@ import {
   classifyConnectedAccountBucket,
   type WalletBucket,
 } from '../trade-execution.ts';
-import { startBotSession, stopBotSession, closeAllBotOrders, getBotStatus } from '../bot-engine-service.ts';
+import {
+  startBotSession,
+  stopBotSession,
+  closeAllBotOrders,
+  getBotStatus,
+  getBotStatusFromDb,
+  getUserDbotSettings,
+  upsertUserDbotSettings,
+  BOT_MAX_TRADES_PER_RUN,
+  BOT_EXECUTION_INTERVAL_MS,
+} from '../bot-engine-service.ts';
 
 const router = Router();
 
-const ORDER_COLS = `id, user_id, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, payout, pnl, sl_usd, tp_usd, sl_price, tp_price, barrier, duration, duration_unit, execution_mode, connected_account_id, account_mode, wallet_bucket, source, strategy_key, timeframe, notes, quantum_prediction_id, original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status, deriv_contract_id, status, opened_at, closed_at`;
+// Public user-facing columns strictly omit internal `original_predicted_digit`
+const ORDER_COLS = `id, user_id, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, payout, gross_payout, pnl, net_profit, sl_usd, tp_usd, sl_price, tp_price, barrier, target_digit, duration, duration_unit, execution_mode, connected_account_id, account_mode, wallet_bucket, source, strategy_key, timeframe, notes, quantum_prediction_id, original_contract_type, actual_settlement_digit, settlement_status, deriv_contract_id, run_id, idempotency_key, is_demo_simulated, result_visible_until, execution_error, status, opened_at, closed_at`;
 
 const BOT_STRATEGIES_TTL_MS = 5 * 60 * 1000;
 let botStrategiesCache: any[] | null = null;
@@ -85,6 +96,7 @@ async function handleExecuteOrder(req: AuthRequest, res: any) {
       growthRate: body.growthRate !== undefined ? Number(body.growthRate) : undefined,
       isAnalyserSynced: Boolean(body.isAnalyserSynced || body.quantumPredictionId),
       quantumPredictionId: body.quantumPredictionId ? String(body.quantumPredictionId).trim() : null,
+      targetDigit: body.targetDigit !== undefined ? String(body.targetDigit) : undefined,
       originalPredictedDigit: body.originalPredictedDigit !== undefined ? String(body.originalPredictedDigit) : null,
       originalContractType: body.originalContractType !== undefined ? String(body.originalContractType) : null,
       slUsd: body.slUsd !== undefined ? Number(body.slUsd) : null,
@@ -500,10 +512,39 @@ router.get('/bots/strategies', async (_req, res) => {
   });
 });
 
+router.get('/bots/settings', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const settings = await getUserDbotSettings(req.user!.id);
+  res.json({ settings });
+});
+
+router.put('/bots/settings', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const b = req.body || {};
+  const settings = await upsertUserDbotSettings(req.user!.id, {
+    instrument: b.instrument !== undefined ? String(b.instrument) : undefined,
+    contract_type: b.contract_type !== undefined ? String(b.contract_type) : b.contractType !== undefined ? String(b.contractType) : undefined,
+    target_digit: b.target_digit !== undefined ? String(b.target_digit) : b.targetDigit !== undefined ? String(b.targetDigit) : undefined,
+    stake_amount: b.stake_amount !== undefined ? Number(b.stake_amount) : b.stakeAmount !== undefined ? Number(b.stakeAmount) : undefined,
+    duration: b.duration !== undefined ? Number(b.duration) : undefined,
+    duration_unit: b.duration_unit !== undefined ? String(b.duration_unit) : b.durationUnit !== undefined ? String(b.durationUnit) : undefined,
+    take_profit: b.take_profit !== undefined ? Number(b.take_profit) : b.takeProfit !== undefined ? Number(b.takeProfit) : undefined,
+    stop_loss: b.stop_loss !== undefined ? Number(b.stop_loss) : b.stopLoss !== undefined ? Number(b.stopLoss) : undefined,
+    max_stake: b.max_stake !== undefined ? Number(b.max_stake) : b.maxStake !== undefined ? Number(b.maxStake) : undefined,
+    max_trades: b.max_trades !== undefined ? Number(b.max_trades) : b.maxTrades !== undefined ? Number(b.maxTrades) : undefined,
+    auto_trade: b.auto_trade !== undefined ? Boolean(b.auto_trade) : b.autoTrade !== undefined ? Boolean(b.autoTrade) : undefined,
+    demo_net_profit_pct: b.demo_net_profit_pct !== undefined ? Number(b.demo_net_profit_pct) : b.demoNetProfitPct !== undefined ? Number(b.demoNetProfitPct) : undefined,
+  });
+  res.json({ settings });
+});
+
 router.post('/bots/run', requireDb, requireAuth, async (req: AuthRequest, res) => {
   try {
     const b = req.body || {};
     const sideModeNorm = String(b.contractSideMode || '').trim().toLowerCase() === 'single' ? 'single' : 'both';
+    const rawMaxTrades = Number(b.maxTrades ?? BOT_MAX_TRADES_PER_RUN);
+    const clampedMaxTrades = Math.min(
+      BOT_MAX_TRADES_PER_RUN,
+      Math.max(1, Number.isFinite(rawMaxTrades) && rawMaxTrades > 0 ? Math.floor(rawMaxTrades) : BOT_MAX_TRADES_PER_RUN)
+    );
     const telemetry = await startBotSession({
       userId: req.user!.id,
       strategyName: String(b.strategyName || 'Deriv Bot'),
@@ -520,6 +561,7 @@ router.post('/bots/run', requireDb, requireAuth, async (req: AuthRequest, res) =
       sellByCountdown: b.sellByCountdown !== undefined ? Boolean(b.sellByCountdown) : undefined,
       maxLosses: b.maxLosses !== undefined ? Number(b.maxLosses) : undefined,
       barrier: b.barrier !== undefined ? String(b.barrier) : '0',
+      targetDigit: b.targetDigit !== undefined ? String(b.targetDigit) : b.barrier !== undefined ? String(b.barrier) : undefined,
       duration: Number(b.duration || 1),
       durationUnit: String(b.durationUnit || 't'),
       candleInterval: b.candleInterval ? String(b.candleInterval) : undefined,
@@ -528,11 +570,16 @@ router.post('/bots/run', requireDb, requireAuth, async (req: AuthRequest, res) =
       martingale: b.martingale !== undefined ? Number(b.martingale) : 2.0,
       takeProfit: b.takeProfit !== undefined ? Number(b.takeProfit) : 0,
       stopLoss: b.stopLoss !== undefined ? Number(b.stopLoss) : 0,
-      maxTrades: Number(b.maxTrades || 50),
+      maxTrades: clampedMaxTrades,
+      executionIntervalMs: Math.max(
+        BOT_EXECUTION_INTERVAL_MS,
+        Number.isFinite(Number(b.executionIntervalMs)) ? Number(b.executionIntervalMs) : BOT_EXECUTION_INTERVAL_MS
+      ),
+      demoNetProfitPct: b.demoNetProfitPct !== undefined ? Number(b.demoNetProfitPct) : undefined,
       executionMode: b.executionMode || 'virtual',
       connectedAccountId: b.connectedAccountId ? Number(b.connectedAccountId) : null,
       accountMode: b.accountMode === 'real' ? 'real' : 'demo',
-      executionSpeed: b.executionSpeed === 'normal' ? 'normal' : 'fast',
+      executionSpeed: 'normal',
       analyserSync: Boolean(b.analyserSync),
       conditionType: b.conditionType,
       conditionDigit: b.conditionDigit !== undefined ? Number(b.conditionDigit) : undefined,
@@ -557,7 +604,7 @@ router.post('/bots/run', requireDb, requireAuth, async (req: AuthRequest, res) =
 router.post('/bots/stop', requireAuth, async (req: AuthRequest, res) => {
   const mode = req.body?.accountMode === 'real' ? 'real' : req.body?.accountMode === 'demo' ? 'demo' : undefined;
   const telemetry = await stopBotSession(req.user!.id, 'Stopped by trader', mode);
-  res.json({ telemetry: telemetry || getBotStatus(req.user!.id, mode || 'demo') });
+  res.json({ telemetry: telemetry || (await getBotStatusFromDb(req.user!.id, mode || 'demo')) });
 });
 
 router.post('/bots/close-all', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -566,9 +613,10 @@ router.post('/bots/close-all', requireDb, requireAuth, async (req: AuthRequest, 
   res.json(result);
 });
 
-router.get('/bots/status', requireAuth, (req: AuthRequest, res) => {
+router.get('/bots/status', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const mode = req.query?.accountMode === 'real' ? 'real' : req.query?.accountMode === 'demo' ? 'demo' : undefined;
-  res.json({ telemetry: getBotStatus(req.user!.id, mode) });
+  const telemetry = await getBotStatusFromDb(req.user!.id, mode);
+  res.json({ telemetry });
 });
 
 export default router;

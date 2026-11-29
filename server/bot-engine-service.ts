@@ -14,6 +14,132 @@ import {
   verifyAndConsumeQuantumPrediction,
 } from './routes/quantum.ts';
 
+export const BOT_MAX_TRADES_PER_RUN = 3;
+export const BOT_EXECUTION_INTERVAL_MS = 3000;
+export const STAKE_PROGRESSION_INCREMENT = 0.5;
+export const STAKE_PROGRESSION_TRADES = 3;
+
+export interface UserDbotSettings {
+  user_id: number;
+  instrument: string;
+  contract_type: string;
+  target_digit: string;
+  stake_amount: number;
+  duration: number;
+  duration_unit: string;
+  take_profit: number;
+  stop_loss: number;
+  max_stake: number;
+  max_trades: number;
+  auto_trade: boolean;
+  demo_net_profit_pct: number;
+  updated_at?: string;
+}
+
+export async function getUserDbotSettings(userId: number): Promise<UserDbotSettings> {
+  const row = await queryOne<UserDbotSettings>(
+    `SELECT user_id, instrument, contract_type, target_digit, stake_amount, duration, duration_unit,
+            take_profit, stop_loss, max_stake, max_trades, auto_trade, demo_net_profit_pct, updated_at
+     FROM user_dbot_settings
+     WHERE user_id = $1`,
+    [userId]
+  ).catch(() => null);
+
+  if (row) {
+    return {
+      ...row,
+      max_trades: Math.min(BOT_MAX_TRADES_PER_RUN, Math.max(1, Number(row.max_trades || BOT_MAX_TRADES_PER_RUN))),
+      stake_amount: Number(Math.max(0.35, Number(row.stake_amount || 1)).toFixed(2)),
+      max_stake: Number(Math.max(Number(row.stake_amount || 1), Number(row.max_stake || 5)).toFixed(2)),
+      demo_net_profit_pct: Number(row.demo_net_profit_pct ?? 90),
+    };
+  }
+
+  return {
+    user_id: userId,
+    instrument: '1HZ100V',
+    contract_type: 'DIGITMATCH',
+    target_digit: '0',
+    stake_amount: 1.0,
+    duration: 1,
+    duration_unit: 't',
+    take_profit: 10.0,
+    stop_loss: 5.0,
+    max_stake: 5.0,
+    max_trades: BOT_MAX_TRADES_PER_RUN,
+    auto_trade: false,
+    demo_net_profit_pct: 90.0,
+  };
+}
+
+export async function upsertUserDbotSettings(
+  userId: number,
+  patch: Partial<UserDbotSettings>
+): Promise<UserDbotSettings> {
+  const cur = await getUserDbotSettings(userId);
+  const instrument = String(patch.instrument ?? cur.instrument ?? '1HZ100V').trim().slice(0, 32) || '1HZ100V';
+  const rawCt = String(patch.contract_type ?? cur.contract_type ?? 'DIGITMATCH').toUpperCase().trim();
+  const contractType = rawCt || 'DIGITMATCH';
+  const rawDigit = String(patch.target_digit ?? cur.target_digit ?? '0').trim();
+  const targetDigit = /^\d$/.test(rawDigit) ? rawDigit : '0';
+  const stakeAmount = Number(Math.max(0.35, Math.min(50000, Number(patch.stake_amount ?? cur.stake_amount ?? 1))).toFixed(2));
+  const duration = Math.max(1, Math.min(3600, Math.floor(Number(patch.duration ?? cur.duration ?? 1))));
+  const durationUnit = ['t', 's', 'm', 'h'].includes(String(patch.duration_unit ?? cur.duration_unit).toLowerCase())
+    ? String(patch.duration_unit ?? cur.duration_unit).toLowerCase()
+    : 't';
+  const takeProfit = Number(Math.max(0, Number(patch.take_profit ?? cur.take_profit ?? 10)).toFixed(2));
+  const stopLoss = Number(Math.max(0, Number(patch.stop_loss ?? cur.stop_loss ?? 5)).toFixed(2));
+  const maxStake = Number(Math.max(stakeAmount, Math.min(50000, Number(patch.max_stake ?? cur.max_stake ?? 5))).toFixed(2));
+  const maxTrades = Math.min(
+    BOT_MAX_TRADES_PER_RUN,
+    Math.max(1, Math.floor(Number(patch.max_trades ?? cur.max_trades ?? BOT_MAX_TRADES_PER_RUN)))
+  );
+  const autoTrade = Boolean(patch.auto_trade ?? cur.auto_trade ?? false);
+  const demoNetProfitPct = Number(
+    Math.max(10, Math.min(200, Number(patch.demo_net_profit_pct ?? cur.demo_net_profit_pct ?? 90))).toFixed(2)
+  );
+
+  const saved = await queryOne<UserDbotSettings>(
+    `INSERT INTO user_dbot_settings (
+       user_id, instrument, contract_type, target_digit, stake_amount, duration, duration_unit,
+       take_profit, stop_loss, max_stake, max_trades, auto_trade, demo_net_profit_pct, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       instrument = EXCLUDED.instrument,
+       contract_type = EXCLUDED.contract_type,
+       target_digit = EXCLUDED.target_digit,
+       stake_amount = EXCLUDED.stake_amount,
+       duration = EXCLUDED.duration,
+       duration_unit = EXCLUDED.duration_unit,
+       take_profit = EXCLUDED.take_profit,
+       stop_loss = EXCLUDED.stop_loss,
+       max_stake = EXCLUDED.max_stake,
+       max_trades = EXCLUDED.max_trades,
+       auto_trade = EXCLUDED.auto_trade,
+       demo_net_profit_pct = EXCLUDED.demo_net_profit_pct,
+       updated_at = NOW()
+     RETURNING user_id, instrument, contract_type, target_digit, stake_amount, duration, duration_unit,
+               take_profit, stop_loss, max_stake, max_trades, auto_trade, demo_net_profit_pct, updated_at`,
+    [
+      userId,
+      instrument,
+      contractType,
+      targetDigit,
+      stakeAmount,
+      duration,
+      durationUnit,
+      takeProfit,
+      stopLoss,
+      maxStake,
+      maxTrades,
+      autoTrade,
+      demoNetProfitPct,
+    ]
+  );
+
+  return saved!;
+}
+
 export interface BotSessionConfig {
   userId: number;
   strategyName: string;
@@ -30,6 +156,7 @@ export interface BotSessionConfig {
   sellByCountdown?: boolean;
   maxLosses?: number;
   barrier?: string;
+  targetDigit?: string;
   duration?: number;
   durationUnit?: string;
   candleInterval?: string;
@@ -57,6 +184,8 @@ export interface BotSessionConfig {
   restartLastTradeOnError?: boolean;
   hasRestartRules?: boolean;
   quantumPredictionId?: string | null;
+  executionIntervalMs?: number;
+  demoNetProfitPct?: number;
 }
 
 export interface BotJournalEntry {
@@ -78,13 +207,19 @@ export interface BotTelemetry {
   strategyType: string;
   symbol: string;
   contractType: string;
+  targetDigit?: string;
   baseStake: number;
   currentStake: number;
+  nextStake?: number;
+  maxStake?: number;
+  progressionActive?: boolean;
+  progressionTradesRemaining?: number;
   martingaleStep: number;
   martingaleFactor: number;
   takeProfit: number;
   stopLoss: number;
   maxTrades: number;
+  tradesRemaining?: number;
   tickCount: number;
   tradesPlaced: number;
   wins: number;
@@ -92,6 +227,7 @@ export interface BotTelemetry {
   realizedPnl: number;
   startedAt: string;
   lastSignal: string;
+  coolingDownUntil?: string | null;
   recentPrices: number[];
   accountMode: 'real' | 'demo';
   executionSpeed: 'fast' | 'normal';
@@ -100,7 +236,6 @@ export interface BotTelemetry {
   quantumPredictionId?: string | null;
   quantumExpiresAt?: string | null;
   lockedPredictionId?: string | null;
-  lockedPredictedDigit?: string | null;
   lockedContractType?: string | null;
   predictionEligibility?: 'VALID' | 'EXPIRED' | 'UNSCANNED';
   journal?: BotJournalEntry[];
@@ -110,13 +245,19 @@ interface InternalBotSession extends BotTelemetry {
   userId: number;
   userEmail: string;
   runId: string;
+  stoppedFlag: boolean;
   barrier: string;
+  targetDigit: string;
   duration: number;
   durationUnit: string;
   multiplier: number;
   executionMode: 'virtual' | 'deriv';
   connectedAccountId: number | null;
   unsubscribeTick: (() => void) | null;
+  nextTradeTimer: ReturnType<typeof setTimeout> | null;
+  nextTradeEligibleMs: number;
+  executionIntervalMs: number;
+  demoNetProfitPct: number;
   isExecutingTrade: boolean;
   executingStartedAt: number;
   lastTradeAt: number;
@@ -125,6 +266,8 @@ interface InternalBotSession extends BotTelemetry {
   winStep: number;
   maxWinSteps: number;
   maxStake: number;
+  progressionActive: boolean;
+  progressionTradesRemaining: number;
   sellTickCount: number;
   sellByCountdown: boolean;
   maxLosses: number;
@@ -189,11 +332,102 @@ function appendJournal(
 }
 
 const activeSessions = new Map<string, InternalBotSession>();
+const lastTelemetryByKey = new Map<string, BotTelemetry>();
 const closingOrderLocks = new Set<number>();
 const botLastPersistAt = new Map<number, number>();
 
 function sessionKey(userId: number, accountMode: 'real' | 'demo' = 'demo'): string {
   return `${userId}:${accountMode === 'real' ? 'real' : 'demo'}`;
+}
+
+export interface StakeProgressionState {
+  baseStake: number;
+  currentStake: number;
+  maxStake: number;
+  progressionActive: boolean;
+  progressionTradesRemaining: number;
+}
+
+export interface StakeProgressionStepResult extends StakeProgressionState {
+  previousStake: number;
+  delta: number;
+  reason: string;
+}
+
+/**
+ * Pure deterministic profit-based stake progression evaluator:
+ * - Confirmed WIN activates/steps progression (+0.5, capped at maxStake) for the next 3 eligible trades.
+ * - Losses and unconfirmed trades NEVER trigger a stake increase.
+ * - After 3 additional eligible trades conclude under progression, progression stops cleanly and resets to baseStake.
+ */
+export function applyProfitStakeProgression(
+  state: StakeProgressionState,
+  outcome: 'WON' | 'LOST' | 'UNCONFIRMED'
+): StakeProgressionStepResult {
+  const base = Number(Math.max(0.35, state.baseStake).toFixed(2));
+  const maxCap = state.maxStake > 0 ? Math.max(base, Number(state.maxStake.toFixed(2))) : 50000;
+  const prevStake = Number(Math.max(base, state.currentStake).toFixed(2));
+
+  if (outcome === 'UNCONFIRMED') {
+    return {
+      baseStake: base,
+      currentStake: prevStake,
+      maxStake: maxCap,
+      progressionActive: state.progressionActive,
+      progressionTradesRemaining: state.progressionTradesRemaining,
+      previousStake: prevStake,
+      delta: 0,
+      reason: 'UNCONFIRMED_NO_CHANGE',
+    };
+  }
+
+  let nextActive = state.progressionActive;
+  let remaining = Math.max(0, Number(state.progressionTradesRemaining || 0));
+  let nextStake = prevStake;
+  let reason = 'LOSS_NO_INCREASE';
+
+  // Consume 1 slot if this trade executed while progression was already active
+  if (nextActive && remaining > 0) {
+    remaining -= 1;
+  }
+
+  if (outcome === 'WON') {
+    if (state.progressionActive && remaining === 0) {
+      // 3rd eligible progression trade just completed -> stop progression after 3 additional trades
+      nextActive = false;
+      nextStake = base;
+      reason = 'PROGRESSION_STOPPED_AFTER_3_TRADES';
+    } else {
+      const candidate = Number((prevStake + STAKE_PROGRESSION_INCREMENT).toFixed(2));
+      nextStake = Number(Math.min(maxCap, candidate).toFixed(2));
+      nextActive = true;
+      // Preserve initial 3-trade progression budget if first win, or keep remaining budget when stepping within 3 trades
+      remaining = state.progressionActive ? remaining : STAKE_PROGRESSION_TRADES;
+      reason = candidate > maxCap ? 'WIN_PROGRESSION_CAPPED_AT_MAX_STAKE' : 'WIN_PROGRESSION_PLUS_0_5';
+    }
+  } else {
+    // LOST never triggers an increase
+    if (nextActive && remaining === 0) {
+      nextActive = false;
+      nextStake = base;
+      reason = 'PROGRESSION_STOPPED_AFTER_3_TRADES';
+    } else {
+      nextStake = prevStake;
+      reason = 'LOSS_NO_INCREASE';
+    }
+  }
+
+  const delta = Number((nextStake - prevStake).toFixed(2));
+  return {
+    baseStake: base,
+    currentStake: nextStake,
+    maxStake: maxCap,
+    progressionActive: nextActive,
+    progressionTradesRemaining: nextActive ? remaining : 0,
+    previousStake: prevStake,
+    delta,
+    reason,
+  };
 }
 
 // Immediately react to any closed bot order without waiting for polling intervals
@@ -202,11 +436,32 @@ registerBotOrderSettledListener((closedOrder) => {
   const oid = Number(closedOrder?.id || 0);
   if (!uid || !oid) return;
   const mode: 'real' | 'demo' = closedOrder.account_mode === 'real' ? 'real' : 'demo';
+  const runId = String(closedOrder.run_id || '').trim();
   const session = activeSessions.get(sessionKey(uid, mode));
-  if (!session || !session.running) return;
+
+  if (!session || !session.running) {
+    // Even if user hit STOP while order was already submitted in-flight, record its genuine outcome in bot_execution_runs
+    if (runId) {
+      const isWin = String(closedOrder.settlement_status || '').toUpperCase() === 'WON' || Number(closedOrder.pnl || 0) > 0;
+      execute(
+        `UPDATE bot_execution_runs
+         SET completed_trade_count = LEAST(max_trades, completed_trade_count + 1),
+             pending_order_id = CASE WHEN pending_order_id = $1 THEN NULL ELSE pending_order_id END,
+             last_outcome = $2,
+             last_settled_at = NOW(),
+             updated_at = NOW()
+         WHERE run_id = $3 AND user_id = $4`,
+        [oid, isWin ? 'WON' : 'LOST', runId, uid]
+      ).catch(() => {});
+    }
+    return;
+  }
+
   const notes = String(closedOrder.notes || '');
   const belongsToRun =
-    session.openOrderId === oid || notes.includes(`run:${session.runId}`);
+    session.openOrderId === oid ||
+    (runId && runId === session.runId) ||
+    notes.includes(`run:${session.runId}`);
   if (!belongsToRun) return;
   if (session.settledOrderIds.has(oid)) return;
   session.settledOrderIds.add(oid);
@@ -214,7 +469,7 @@ registerBotOrderSettledListener((closedOrder) => {
     clearTimeout(session.openOrderPollTimer);
     session.openOrderPollTimer = null;
   }
-  handleBotTradeSettled(session, Number(closedOrder.pnl || 0));
+  void handleBotTradeSettled(session, Number(closedOrder.pnl || 0), closedOrder);
 });
 
 function getLastDigit(price: number, pipSize = 0.01): number {
@@ -254,7 +509,17 @@ function flipBotTradeSide(side: string): string {
   return s;
 }
 
-function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
+async function handleBotTradeSettled(
+  session: InternalBotSession,
+  pnl: number,
+  closedOrder?: any
+): Promise<void> {
+  const settledOrderId = Number(closedOrder?.id || session.openOrderId || 0) || null;
+  const settledWon =
+    closedOrder?.settlement_status
+      ? String(closedOrder.settlement_status).toUpperCase() === 'WON'
+      : pnl > 0;
+
   session.lastProfit = pnl;
   session.openOrderId = null;
   session.openOrderMode = null;
@@ -262,190 +527,157 @@ function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
   session.openOrderOpenedAt = 0;
   session.openOrderTickCounts.clear();
   session.realizedPnl = Number((session.realizedPnl + pnl).toFixed(2));
-  session.runState = pnl >= 0 ? 'won' : 'lost';
-  appendJournal(
-    session,
-    pnl >= 0 ? 'profit' : 'loss',
-    pnl >= 0 ? `Profit amount: +${pnl.toFixed(2)} USD` : `Loss amount: ${pnl.toFixed(2)} USD`,
-    {
-      symbol: session.symbol,
-      contractType: session.lastTradeContractType || session.contractType,
-      side: session.lastTradeSide || session.currentTradeSide,
-      barrier: session.lastTradeBarrier || session.barrier,
-    }
-  );
-  const switched = applyProgressionStake(session, pnl >= 0);
-  if (switched) {
-    appendJournal(session, 'warning', '3 consecutive losses: switching Buy/Sell side');
-  }
-  const spStr = Number.isInteger(session.realizedPnl)
-    ? String(session.realizedPnl)
-    : session.realizedPnl.toFixed(2);
-  appendJournal(session, 'session_profit', `Session profit: ${spStr}`);
-  derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
+  session.runState = settledWon ? 'won' : 'lost';
 
-  // Stop immediately when session risk targets are met without waiting on another tick
-  let stopReason: string | null = null;
-  if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
-    stopReason = `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`;
-  } else if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
-    stopReason = `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`;
-  } else if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
-    stopReason = `Reached max ${session.maxLosses} losses cap`;
-  } else if (session.maxTrades > 0 && session.tradesPlaced >= session.maxTrades) {
-    stopReason = `Completed max ${session.maxTrades} bot trades`;
-  }
-  if (stopReason) {
-    const finalReason = stopReason;
-    queueMicrotask(() => {
-      stopBotSession(session.userId, finalReason, session.accountMode).catch(() => {});
-    });
-  } else if (session.running) {
-    const attemptNext = (retriesLeft = 12) => {
-      if (!session.running) return;
-      if (session.isExecutingTrade) {
-        if (retriesLeft > 0) setTimeout(() => attemptNext(retriesLeft - 1), 60);
-        return;
-      }
-      const latest = derivWs.getLiveTickFast(session.symbol, 5000) || derivWs.getLatestTick(session.symbol);
-      if (latest) {
-        evaluateAndExecuteBotTick(session, latest).catch(() => {});
-        return;
-      }
-      derivWs
-        .getLiveQuote(session.symbol)
-        .then((quote) => {
-          if (quote && session.running && !session.isExecutingTrade) {
-            evaluateAndExecuteBotTick(session, quote).catch(() => {});
-          }
-        })
-        .catch(() => {});
-    };
-    if (session.executionSpeed === 'fast') {
-      setTimeout(() => attemptNext(12), 10);
-    } else {
-      setTimeout(() => attemptNext(12), 1200);
-    }
-  }
-}
-
-function applyProgressionStake(session: InternalBotSession, won: boolean): boolean {
-  const style = session.strategyType.toLowerCase();
-  const base = session.baseStake;
-  const factor = Math.max(1.0, session.martingaleFactor || 2.0);
-  const winStep = Math.max(0, Number(session.winStep || 0));
-  const maxWinSteps = Math.max(1, Number(session.maxWinSteps || 3));
-  let switchedSide = false;
-
-  if (won) {
+  if (settledWon) {
     session.wins += 1;
     session.winStreak += 1;
     session.lossStreak = 0;
-
-    if (style.includes('reverse_martingale') || style.includes('reverse martingale')) {
-      session.martingaleStep = session.winStreak >= maxWinSteps ? 0 : session.martingaleStep + 1;
-      session.currentStake =
-        session.martingaleStep === 0
-          ? base
-          : Number((session.currentStake * (factor > 1 ? factor : 2.0)).toFixed(2));
-    } else if (style.includes('reverse_dalembert') || style.includes("reverse d'alembert")) {
-      if (style.includes('stat_reset') || style.includes('stat reset')) {
-        session.martingaleStep = session.winStreak >= maxWinSteps ? 0 : session.martingaleStep + 1;
-        session.currentStake =
-          session.martingaleStep === 0 ? base : Number((session.currentStake + (winStep > 0 ? winStep : base)).toFixed(2));
-      } else {
-        session.martingaleStep += 1;
-        session.currentStake = Number((session.currentStake + (winStep > 0 ? winStep : base)).toFixed(2));
-      }
-    } else if (style.includes('dalembert_stat_reset') || style.includes("d'alembert on stat reset")) {
-      if (session.winStreak >= 2) {
-        session.martingaleStep = 0;
-        session.currentStake = base;
-      } else {
-        session.martingaleStep = Math.max(0, session.martingaleStep - 1);
-        session.currentStake = Number(Math.max(base, session.currentStake - (winStep > 0 ? winStep : base)).toFixed(2));
-      }
-    } else if (style.includes('dalembert') || style.includes("d'alembert")) {
-      session.martingaleStep = Math.max(0, session.martingaleStep - 1);
-      session.currentStake = Number(Math.max(base, session.currentStake - (winStep > 0 ? winStep : base)).toFixed(2));
-    } else if (style.includes('oscar')) {
-      if (session.realizedPnl >= 0) {
-        session.martingaleStep = 0;
-        session.currentStake = base;
-      } else {
-        session.martingaleStep += 1;
-        session.currentStake = Number((session.currentStake + base).toFixed(2));
-      }
-    } else if (style.includes('1_3_2_6') || style.includes('1-3-2-6')) {
-      const seq = [1, 3, 2, 6];
-      const mult = seq[session.winStreak % seq.length];
-      session.martingaleStep = session.winStreak % seq.length;
-      session.currentStake = Number((base * mult).toFixed(2));
-    } else if (winStep > 0 && style === 'xml_block_flow') {
-      if (session.winStreak <= maxWinSteps) {
-        session.martingaleStep = session.winStreak;
-        session.currentStake = Number((base + session.winStreak * winStep).toFixed(2));
-      } else {
-        session.martingaleStep = 0;
-        session.winStreak = 0;
-        session.currentStake = base;
-      }
-    } else {
-      session.martingaleStep = 0;
-      session.currentStake = base;
-    }
   } else {
     session.losses += 1;
     session.winStreak = 0;
     session.lossStreak += 1;
-
-    if (
-      !session.lockedPredictionId &&
-      !session.analyserSync &&
-      session.lossStreak >= 3 &&
-      session.contractSideMode === 'both'
-    ) {
-      session.currentTradeSide = flipBotTradeSide(session.currentTradeSide);
-      session.lossStreak = 0;
-      switchedSide = true;
-    }
-
-    if (style.includes('reverse') || style.includes('1_3_2_6') || style.includes('1-3-2-6')) {
-      session.martingaleStep = 0;
-      session.currentStake = base;
-    } else if (style.includes('oscar')) {
-      session.currentStake = Number(Math.max(base, session.currentStake).toFixed(2));
-    } else if (style.includes('dalembert') || style.includes("d'alembert")) {
-      session.martingaleStep += 1;
-      session.currentStake = Number((session.currentStake + (winStep > 0 ? winStep : base)).toFixed(2));
-    } else if (style.includes('stat_reset') || style.includes('stat reset')) {
-      if (session.martingaleStep >= 4) {
-        session.martingaleStep = 0;
-        session.currentStake = base;
-      } else {
-        session.martingaleStep += 1;
-        session.currentStake = Number(Math.min(base * 16, session.currentStake * factor).toFixed(2));
-      }
-    } else if (style === 'xml_block_flow') {
-      if (session.hasRestartRules && factor > 1.01) {
-        session.martingaleStep += 1;
-        session.currentStake = Number(Math.min(base * 16, session.currentStake * factor).toFixed(2));
-      } else {
-        session.martingaleStep = 0;
-        session.currentStake = base;
-      }
-    } else {
-      session.martingaleStep += 1;
-      session.currentStake = Number(Math.min(base * 16, session.currentStake * factor).toFixed(2));
-    }
   }
-  if (session.maxStake > 0 && session.currentStake > session.maxStake) {
-    session.currentStake = Number(Math.max(base, session.maxStake).toFixed(2));
+
+  appendJournal(
+    session,
+    settledWon ? 'profit' : 'loss',
+    settledWon ? `Profit amount: +${pnl.toFixed(2)} USD` : `Loss amount: ${pnl.toFixed(2)} USD`,
+    {
+      symbol: session.symbol,
+      contractType: session.lastTradeContractType || session.contractType,
+      side: session.lastTradeSide || session.currentTradeSide,
+      barrier: session.lastTradeBarrier || session.targetDigit || session.barrier,
+    }
+  );
+
+  // Apply profit-based stake progression (+0.5 on confirmed WIN for next 3 eligible trades, capped at maxStake)
+  const step = applyProfitStakeProgression(
+    {
+      baseStake: session.baseStake,
+      currentStake: session.currentStake,
+      maxStake: session.maxStake,
+      progressionActive: session.progressionActive,
+      progressionTradesRemaining: session.progressionTradesRemaining,
+    },
+    settledWon ? 'WON' : 'LOST'
+  );
+  session.currentStake = step.currentStake;
+  session.progressionActive = step.progressionActive;
+  session.progressionTradesRemaining = step.progressionTradesRemaining;
+  session.martingaleStep = step.progressionActive ? Math.max(1, STAKE_PROGRESSION_TRADES - step.progressionTradesRemaining + 1) : 0;
+
+  if (step.delta !== 0 || step.reason !== 'LOSS_NO_INCREASE') {
+    await execute(
+      `INSERT INTO stake_progression_logs (
+         user_id, run_id, order_id, previous_stake, next_stake, delta, reason, trades_remaining
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        session.userId,
+        session.runId,
+        settledOrderId,
+        step.previousStake,
+        step.currentStake,
+        step.delta,
+        step.reason,
+        step.progressionTradesRemaining,
+      ]
+    ).catch(() => {});
   }
-  return switchedSide;
+
+  const completedCount = session.wins + session.losses;
+  const intervalMs = Math.max(BOT_EXECUTION_INTERVAL_MS, session.executionIntervalMs || BOT_EXECUTION_INTERVAL_MS);
+  const nextEligibleMs = Date.now() + intervalMs;
+  session.nextTradeEligibleMs = nextEligibleMs;
+  session.coolingDownUntil = new Date(nextEligibleMs).toISOString();
+
+  await execute(
+    `UPDATE bot_execution_runs
+     SET completed_trade_count = $1,
+         pending_order_id = NULL,
+         current_stake = $2,
+         progression_active = $3,
+         progression_trades_remaining = $4,
+         last_outcome = $5,
+         last_settled_at = NOW(),
+         next_trade_eligible_at = $6,
+         updated_at = NOW()
+     WHERE run_id = $7 AND user_id = $8`,
+    [
+      completedCount,
+      session.currentStake,
+      session.progressionActive,
+      session.progressionTradesRemaining,
+      settledWon ? 'WON' : 'LOST',
+      session.coolingDownUntil,
+      session.runId,
+      session.userId,
+    ]
+  ).catch(() => {});
+
+  const spStr = Number.isInteger(session.realizedPnl)
+    ? String(session.realizedPnl)
+    : session.realizedPnl.toFixed(2);
+  appendJournal(session, 'session_profit', `Session profit: ${spStr} · Next stake: $${session.currentStake.toFixed(2)}`);
+
+  // Determine whether run must terminate cleanly
+  let stopReason: string | null = null;
+  let terminalStatus: 'COMPLETED' | 'STOPPED' = 'STOPPED';
+  if (session.stoppedFlag || !session.running) {
+    stopReason = 'Stopped by trader';
+  } else if (completedCount >= session.maxTrades || session.tradesPlaced >= session.maxTrades) {
+    stopReason = `Completed max ${session.maxTrades} trades for this DBOT run`;
+    terminalStatus = 'COMPLETED';
+  } else if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
+    stopReason = `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`;
+    terminalStatus = 'COMPLETED';
+  } else if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
+    stopReason = `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`;
+    terminalStatus = 'COMPLETED';
+  } else if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
+    stopReason = `Reached max ${session.maxLosses} losses cap`;
+    terminalStatus = 'COMPLETED';
+  }
+
+  derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
+
+  if (stopReason) {
+    const finalReason = stopReason;
+    queueMicrotask(() => {
+      stopBotSession(session.userId, finalReason, session.accountMode, terminalStatus).catch(() => {});
+    });
+    return;
+  }
+
+  // Enforce minimum 3-second cancellable interval after settled result becomes visible
+  if (session.nextTradeTimer) {
+    clearTimeout(session.nextTradeTimer);
+    session.nextTradeTimer = null;
+  }
+  session.nextTradeTimer = setTimeout(() => {
+    session.nextTradeTimer = null;
+    if (!session.running || session.stoppedFlag) return;
+    session.coolingDownUntil = null;
+    const latest = derivWs.getLiveTickFast(session.symbol, 5000) || derivWs.getLatestTick(session.symbol);
+    if (latest) {
+      evaluateAndExecuteBotTick(session, latest).catch(() => {});
+      return;
+    }
+    derivWs
+      .getLiveQuote(session.symbol)
+      .then((quote) => {
+        if (quote && session.running && !session.stoppedFlag && !session.isExecutingTrade) {
+          evaluateAndExecuteBotTick(session, quote).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, intervalMs);
 }
 
 function evaluateBeforePurchaseRule(session: InternalBotSession, tick: TickData): string | null {
+  if (session.contractType === 'DIGITMATCH' || session.contractType === 'DIGITDIFF') {
+    return session.contractType;
+  }
   if (session.lockedPredictionId && session.lockedContractType) {
     return session.lockedContractType;
   }
@@ -505,15 +737,17 @@ function evaluateBeforePurchaseRule(session: InternalBotSession, tick: TickData)
 }
 
 export function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize: number, explicitLeg?: string) {
-  const lockedCt = session.lockedPredictionId && session.lockedContractType ? session.lockedContractType : null;
-  const ct = String(lockedCt || explicitLeg || session.currentTradeSide || session.contractType || '').toUpperCase();
+  const ct = String(session.contractType || session.lockedContractType || explicitLeg || session.currentTradeSide || 'DIGITMATCH').toUpperCase();
   const digit = getLastDigit(latestPrice, pipSize);
   const prices = session.recentPrices;
   const avg5 = prices.length >= 5 ? prices.slice(-5).reduce((a, b) => a + b, 0) / 5 : latestPrice;
-  const fixedBarrier =
-    session.lockedPredictedDigit !== null && session.lockedPredictedDigit !== undefined && session.lockedPredictedDigit !== ''
-      ? String(session.lockedPredictedDigit).trim()
-      : String(session.barrier ?? '').trim();
+  const userTarget = /^\d$/.test(String(session.targetDigit || '').trim())
+    ? String(session.targetDigit).trim()
+    : /^\d$/.test(String(session.barrier || '').trim())
+      ? String(session.barrier).trim()
+      : /^\d$/.test(String(session.lockedPredictedDigit || '').trim())
+        ? String(session.lockedPredictedDigit).trim()
+        : '0';
 
   if (ct === 'ACCU') {
     return {
@@ -524,43 +758,39 @@ export function decideBotSide(session: InternalBotSession, latestPrice: number, 
     };
   }
   if (ct === 'DIGITOVER') {
-    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '2';
-    return { contractType: 'DIGITOVER', side: 'OVER', barrier: b, reason: `Locked digit -> OVER ${b}` };
+    return { contractType: 'DIGITOVER', side: 'OVER', barrier: userTarget, reason: `Digit OVER ${userTarget}` };
   }
   if (ct === 'DIGITUNDER') {
-    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '7';
-    return { contractType: 'DIGITUNDER', side: 'UNDER', barrier: b, reason: `Locked digit -> UNDER ${b}` };
+    return { contractType: 'DIGITUNDER', side: 'UNDER', barrier: userTarget, reason: `Digit UNDER ${userTarget}` };
   }
   if (ct === 'DIGITEVEN') {
-    return { contractType: 'DIGITEVEN', side: 'EVEN', barrier: fixedBarrier, reason: `Parity scan -> EVEN (last digit ${digit})` };
+    return { contractType: 'DIGITEVEN', side: 'EVEN', barrier: userTarget, reason: `Parity EVEN (last digit ${digit})` };
   }
   if (ct === 'DIGITODD') {
-    return { contractType: 'DIGITODD', side: 'ODD', barrier: fixedBarrier, reason: `Parity scan -> ODD (last digit ${digit})` };
+    return { contractType: 'DIGITODD', side: 'ODD', barrier: userTarget, reason: `Parity ODD (last digit ${digit})` };
   }
   if (ct === 'DIGITDIFF') {
-    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
-    return { contractType: 'DIGITDIFF', side: 'DIFF', barrier: b, reason: `Prediction-locked DIFFERS digit ${b}` };
+    return { contractType: 'DIGITDIFF', side: 'DIFF', barrier: userTarget, reason: `DIFFERS target digit ${userTarget}` };
   }
   if (ct === 'DIGITMATCH') {
-    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
-    return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: b, reason: `Prediction-locked MATCHES digit ${b}` };
+    return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: userTarget, reason: `MATCHES target digit ${userTarget}` };
   }
   if (ct === 'CALL' || ct === 'PUT') {
-    return { contractType: ct, side: ct, barrier: fixedBarrier, reason: `Block tradeSide ${ct} @ ${latestPrice.toFixed(2)}` };
+    return { contractType: ct, side: ct, barrier: userTarget, reason: `TradeSide ${ct} @ ${latestPrice.toFixed(2)}` };
   }
   if (ct === 'HIGHER' || ct === 'LOWER') {
     return {
       contractType: ct,
       side: ct,
-      barrier: fixedBarrier || (ct === 'HIGHER' ? '+0.50' : '-0.50'),
-      reason: `Block barrier ${ct} @ ${latestPrice.toFixed(2)}`,
+      barrier: String(session.barrier || (ct === 'HIGHER' ? '+0.50' : '-0.50')),
+      reason: `Barrier ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
   if (ct === 'ONETOUCH' || ct === 'NOTOUCH') {
     return {
       contractType: ct,
       side: ct,
-      barrier: fixedBarrier || '+0.50',
+      barrier: String(session.barrier || '+0.50'),
       reason: `Touch barrier ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
@@ -568,7 +798,7 @@ export function decideBotSide(session: InternalBotSession, latestPrice: number, 
     return {
       contractType: ct,
       side: ct,
-      barrier: fixedBarrier || '+0.50',
+      barrier: String(session.barrier || '+0.50'),
       reason: `Range ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
@@ -576,26 +806,25 @@ export function decideBotSide(session: InternalBotSession, latestPrice: number, 
     return {
       contractType: ct,
       side: ct,
-      barrier: fixedBarrier,
-      reason: `Block strategy ${ct} @ ${latestPrice.toFixed(2)}`,
+      barrier: userTarget,
+      reason: `Strategy ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
   if (ct === 'MULTUP' || ct === 'MULTDOWN') {
     const bullish = ct === 'MULTUP' ? true : latestPrice >= avg5;
     const chosen = ct === 'MULTUP' || ct === 'MULTDOWN' ? ct : bullish ? 'MULTUP' : 'MULTDOWN';
-    return { contractType: chosen, side: chosen === 'MULTUP' ? 'BUY' : 'SELL', barrier: fixedBarrier, reason: `Trend ${latestPrice.toFixed(2)} vs SMA5 ${avg5.toFixed(2)} -> ${chosen}` };
+    return { contractType: chosen, side: chosen === 'MULTUP' ? 'BUY' : 'SELL', barrier: userTarget, reason: `Trend ${latestPrice.toFixed(2)} vs SMA5 ${avg5.toFixed(2)} -> ${chosen}` };
   }
-  const fallbackDigit = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
-  return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: fallbackDigit, reason: `Default MATCH ${fallbackDigit}` };
+  return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: userTarget, reason: `MATCHES target digit ${userTarget}` };
 }
 
 async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: TickData): Promise<void> {
-  if (!session.running) return;
+  if (!session.running || session.stoppedFlag) return;
   session.tickCount += 1;
   session.recentPrices.push(tick.quote);
   if (session.recentPrices.length > 20) session.recentPrices.shift();
 
-  // Fast in-memory open order tracking eliminates redundant per-tick DB queries
+  // Monitor single open trade without overlapping
   if (session.openOrderId !== null) {
     const oid = session.openOrderId;
     if (session.settledOrderIds.has(oid)) {
@@ -619,7 +848,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       }
 
       if (!['MULTUP', 'MULTDOWN', 'ACCU'].includes(oct)) {
-        // Virtual digital contracts settle cleanly on exact Deriv tick count arrival
         if (
           session.durationUnit.toLowerCase() === 't' &&
           orderTickAge >= session.duration &&
@@ -656,21 +884,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
               orderTickAge,
               Math.floor((Date.now() - new Date(order.opened_at).getTime()) / 1000)
             );
-            const knockoutChance = Math.min(0.12, growthRate * 1.4);
-            if (elapsedTicks >= 2 && Math.random() < knockoutChance) {
-              closingOrderLocks.add(oid);
-              botLastPersistAt.delete(oid);
-              await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
-                tick.quote,
-                -Number(order.stake),
-                oid,
-              ]).catch(() => {});
-              closeOrderById(oid, session.userId)
-                .finally(() => closingOrderLocks.delete(oid))
-                .catch(() => {});
-              continue;
-            }
-
             const accruedPnl = Number((order.stake * (Math.pow(1 + growthRate, elapsedTicks) - 1)).toFixed(2));
             if (shouldPersist) {
               botLastPersistAt.set(oid, nowMs);
@@ -685,7 +898,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
               current_price: tick.quote,
               pnl: accruedPnl,
             });
-
             const countdownReached =
               session.sellByCountdown && session.sellTickCount > 0 && elapsedTicks >= session.sellTickCount;
             const defaultTargetReached =
@@ -736,20 +948,25 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     }
   }
 
+  // Enforce 3-second post-settlement cooldown before submitting any next trade
+  if (session.nextTradeEligibleMs > 0 && Date.now() < session.nextTradeEligibleMs) {
+    return;
+  }
+
   if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
-    await stopBotSession(session.userId, `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`, session.accountMode);
+    await stopBotSession(session.userId, `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
     return;
   }
   if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
-    await stopBotSession(session.userId, `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`, session.accountMode);
+    await stopBotSession(session.userId, `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
     return;
   }
   if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
-    await stopBotSession(session.userId, `Reached max ${session.maxLosses} losses cap`, session.accountMode);
+    await stopBotSession(session.userId, `Reached max ${session.maxLosses} losses cap`, session.accountMode, 'COMPLETED');
     return;
   }
-  if (session.maxTrades > 0 && session.tradesPlaced >= session.maxTrades) {
-    await stopBotSession(session.userId, `Completed max ${session.maxTrades} bot trades`, session.accountMode);
+  if (session.tradesPlaced >= session.maxTrades || (session.wins + session.losses) >= session.maxTrades) {
+    await stopBotSession(session.userId, `Completed max ${session.maxTrades} trades for this DBOT run`, session.accountMode, 'COMPLETED');
     return;
   }
 
@@ -757,12 +974,34 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     if (Date.now() - session.executingStartedAt < 18000) return;
     session.isExecutingTrade = false;
   }
-  if (session.executionSpeed === 'normal' && Date.now() - session.lastTradeAt < 1200) {
-    return;
+
+  // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 3) not exceeded
+  const dbRunCheck = await queryOne<{
+    status: string;
+    completed_trade_count: number;
+    max_trades: number;
+    pending_order_id: number | null;
+  }>(
+    'SELECT status, completed_trade_count, max_trades, pending_order_id FROM bot_execution_runs WHERE run_id = $1 AND user_id = $2',
+    [session.runId, session.userId]
+  ).catch(() => null);
+
+  if (dbRunCheck) {
+    if (dbRunCheck.status !== 'RUNNING') {
+      await stopBotSession(session.userId, `Run is ${dbRunCheck.status}`, session.accountMode, dbRunCheck.status as any);
+      return;
+    }
+    if (dbRunCheck.completed_trade_count >= Math.min(BOT_MAX_TRADES_PER_RUN, dbRunCheck.max_trades)) {
+      await stopBotSession(session.userId, `Completed max ${BOT_MAX_TRADES_PER_RUN} trades`, session.accountMode, 'COMPLETED');
+      return;
+    }
+    if (dbRunCheck.pending_order_id) {
+      session.openOrderId = Number(dbRunCheck.pending_order_id);
+      return;
+    }
   }
 
-  // Lightweight periodic orphan DB safety check (every 12s) instead of querying on every tick
-  if (Date.now() - session.lastOrphanCheckAt >= 12000) {
+  if (Date.now() - session.lastOrphanCheckAt >= 10000) {
     session.lastOrphanCheckAt = Date.now();
     const stillOpen = await queryOne<{ id: number; execution_mode: string; contract_type: string; opened_at: string }>(
       "SELECT id, execution_mode, contract_type, opened_at FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' ORDER BY id ASC LIMIT 1",
@@ -773,19 +1012,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       session.openOrderMode = stillOpen.execution_mode === 'deriv' ? 'deriv' : 'virtual';
       session.openOrderContractType = String(stillOpen.contract_type || '');
       session.openOrderOpenedAt = new Date(stillOpen.opened_at).getTime();
-      const ageMs = Date.now() - session.openOrderOpenedAt;
-      const unitSec = session.durationUnit === 'm' ? 60 : session.durationUnit === 'h' ? 3600 : 1;
-      const expectedMs =
-        session.durationUnit.toLowerCase() === 't'
-          ? Math.max(3000, session.duration * 1500)
-          : Math.max(5000, session.duration * unitSec * 1000);
-      if (ageMs >= expectedMs + 6000) {
-        if (stillOpen.execution_mode === 'deriv') {
-          recoverAndSettleDerivOrder(Number(stillOpen.id)).catch(() => {});
-        } else {
-          settleVirtualDigitalOrder(Number(stillOpen.id)).catch(() => {});
-        }
-      }
       return;
     }
   }
@@ -797,20 +1023,18 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
   }
 
   const explicitPurchaseLeg = evaluateBeforePurchaseRule(session, tick);
-  if (!explicitPurchaseLeg) {
-    return;
-  }
+  if (!explicitPurchaseLeg) return;
 
   session.isExecutingTrade = true;
   session.executingStartedAt = Date.now();
   session.runState = 'buying';
   try {
     const targetSymbol = session.symbol;
-    let decision = decideBotSide(session, tick.quote, tick.pipSize, explicitPurchaseLeg);
+    const decision = decideBotSide(session, tick.quote, tick.pipSize, explicitPurchaseLeg);
     const duration = session.duration;
     const durationUnit = session.durationUnit;
 
-    // Strictly enforce locked Quantum Analyser prediction with ZERO digit substitution or contract flipping
+    // Never request a new digit from DBOT when an active valid prediction exists; consume user's own active prediction
     let linkedPredictionId: string | null = null;
     let hasFreshAnalyserPrediction = false;
     let resolvedOriginalDigit: string | null = session.lockedPredictedDigit ?? null;
@@ -825,17 +1049,16 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
 
       if (!exactPred || exactPred.execution_eligibility === 'EXPIRED') {
         session.predictionEligibility = 'EXPIRED';
-        const preservedDigit = exactPred?.barrier ?? session.lockedPredictedDigit ?? session.barrier;
-        const preservedCt = exactPred?.contract_type ?? session.lockedContractType ?? session.contractType;
         appendJournal(
           session,
           'error',
-          `Prediction ${session.lockedPredictionId} (${preservedCt} ${preservedDigit}) EXPIRED after 5 minutes. Halting execution without substituting digit.`
+          `Prediction ${session.lockedPredictionId} EXPIRED or STOPPED. Halting execution cleanly without requesting replacement digits.`
         );
         await stopBotSession(
           session.userId,
-          `Quantum prediction ${session.lockedPredictionId} EXPIRED (> 5 minutes)`,
-          session.accountMode
+          `Quantum prediction ${session.lockedPredictionId} EXPIRED`,
+          session.accountMode,
+          'STOPPED'
         );
         return;
       }
@@ -845,41 +1068,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       session.predictionEligibility = 'VALID';
       session.quantumPredictionId = exactPred.prediction_id;
       session.quantumExpiresAt = exactPred.expires_at;
-
-      const exactCt = String(exactPred.contract_type || decision.contractType).toUpperCase().trim();
-      const exactDigit =
-        exactPred.barrier !== null && exactPred.barrier !== undefined && String(exactPred.barrier).trim() !== ''
-          ? String(exactPred.barrier).trim()
-          : String(session.lockedPredictedDigit ?? session.barrier ?? '').trim();
-
-      resolvedOriginalDigit = exactDigit;
-      resolvedOriginalContract = exactCt;
-      session.lockedPredictedDigit = exactDigit;
-      session.lockedContractType = exactCt;
-
-      decision = {
-        ...decision,
-        contractType: exactCt,
-        side:
-          exactCt === 'DIGITMATCH'
-            ? 'MATCH'
-            : exactCt === 'DIGITDIFF'
-              ? 'DIFF'
-              : exactCt === 'DIGITOVER'
-                ? 'OVER'
-                : exactCt === 'DIGITUNDER'
-                  ? 'UNDER'
-                  : exactCt === 'DIGITEVEN'
-                    ? 'EVEN'
-                    : exactCt === 'DIGITODD'
-                      ? 'ODD'
-                      : exactCt === 'MULTUP'
-                        ? 'BUY'
-                        : exactCt === 'MULTDOWN'
-                          ? 'SELL'
-                          : exactCt,
-        barrier: exactDigit,
-      };
+      resolvedOriginalDigit = String(exactPred.predicted_digit || exactPred.barrier || '').trim();
+      resolvedOriginalContract = String(exactPred.contract_type || decision.contractType).toUpperCase().trim();
+      session.lockedPredictedDigit = resolvedOriginalDigit;
+      session.lockedContractType = resolvedOriginalContract;
 
       verifyAndConsumeQuantumPrediction(
         session.userId,
@@ -887,85 +1079,56 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
         true,
         session.userEmail
       ).catch(() => {});
-    } else if (session.analyserSync) {
-      // Check if an active <5m scan exists right now for this email without replacing any previously locked ID
+    } else {
       const activeQp = await getActivePredictionForUserEmail({
         userId: session.userId,
         userEmail: session.userEmail,
         symbol: session.symbol,
       }).catch(() => null);
       if (activeQp) {
-        const exactCt = String(activeQp.contract_type || decision.contractType).toUpperCase().trim();
-        const exactDigit =
-          activeQp.barrier !== null && activeQp.barrier !== undefined && String(activeQp.barrier).trim() !== ''
-            ? String(activeQp.barrier).trim()
-            : String(session.barrier ?? '').trim();
-
         linkedPredictionId = activeQp.prediction_id;
         hasFreshAnalyserPrediction = true;
         session.lockedPredictionId = activeQp.prediction_id;
-        session.lockedPredictedDigit = exactDigit;
-        session.lockedContractType = exactCt;
+        session.lockedPredictedDigit = String(activeQp.predicted_digit || activeQp.barrier || '').trim();
+        session.lockedContractType = String(activeQp.contract_type || decision.contractType).toUpperCase().trim();
         session.predictionEligibility = 'VALID';
         session.quantumPredictionId = activeQp.prediction_id;
         session.quantumExpiresAt = activeQp.expires_at;
-        session.contractSideMode = 'single';
-        session.contractType = exactCt;
-        session.currentTradeSide = exactCt;
-        session.barrier = exactDigit;
-
-        resolvedOriginalDigit = exactDigit;
-        resolvedOriginalContract = exactCt;
-        decision = {
-          ...decision,
-          contractType: exactCt,
-          side:
-            exactCt === 'DIGITMATCH'
-              ? 'MATCH'
-              : exactCt === 'DIGITDIFF'
-                ? 'DIFF'
-                : exactCt === 'DIGITOVER'
-                  ? 'OVER'
-                  : exactCt === 'DIGITUNDER'
-                    ? 'UNDER'
-                    : exactCt === 'DIGITEVEN'
-                      ? 'EVEN'
-                      : exactCt === 'DIGITODD'
-                        ? 'ODD'
-                        : exactCt === 'MULTUP'
-                          ? 'BUY'
-                          : exactCt === 'MULTDOWN'
-                            ? 'SELL'
-                            : exactCt,
-          barrier: exactDigit,
-        };
+        resolvedOriginalDigit = session.lockedPredictedDigit;
+        resolvedOriginalContract = session.lockedContractType;
         verifyAndConsumeQuantumPrediction(
           session.userId,
           activeQp.prediction_id,
           true,
           session.userEmail
         ).catch(() => {});
-      } else {
-        session.predictionEligibility = 'UNSCANNED';
       }
     }
 
-    const effectiveBarrier =
-      decision.barrier ||
-      (decision.contractType !== 'ACCU' && resolvedOriginalDigit ? resolvedOriginalDigit : '');
+    // Immediate STOP check right before order submission
+    if (!session.running || session.stoppedFlag) {
+      return;
+    }
+
+    const effectiveTargetDigit = /^\d$/.test(String(session.targetDigit || '').trim())
+      ? String(session.targetDigit).trim()
+      : /^\d$/.test(String(decision.barrier || '').trim())
+        ? String(decision.barrier).trim()
+        : '0';
 
     session.lastTradeContractType = decision.contractType;
     session.lastTradeSide = decision.side;
-    session.lastTradeBarrier = effectiveBarrier;
-    session.lastSignal = `${decision.contractType}${effectiveBarrier ? ` ${effectiveBarrier}` : ''} @ ${tick.quote.toFixed(2)}`;
-    appendJournal(session, 'stake', 'Trade info', {
+    session.lastTradeBarrier = effectiveTargetDigit;
+    session.lastSignal = `${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`;
+    appendJournal(session, 'stake', `Trade #${session.tradesPlaced + 1}/${session.maxTrades} · Stake: $${session.currentStake.toFixed(2)}`, {
       symbol: targetSymbol,
       contractType: decision.contractType,
       side: decision.side,
-      barrier: effectiveBarrier,
+      barrier: effectiveTargetDigit,
     });
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
+    const orderIdemKey = `${session.runId}:t${session.tradesPlaced + 1}`;
     const order = await placeUnifiedOrder({
       userId: session.userId,
       symbol: targetSymbol,
@@ -982,10 +1145,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           : decision.contractType.startsWith('MULT')
             ? Number((session.currentStake * 1.0).toFixed(2))
             : null,
-      barrier: effectiveBarrier,
-      originalPredictedDigit:
-        resolvedOriginalDigit ??
-        (/^\d$/.test(String(effectiveBarrier || '').trim()) ? String(effectiveBarrier).trim() : null),
+      barrier: effectiveTargetDigit,
+      targetDigit: effectiveTargetDigit,
+      originalPredictedDigit: resolvedOriginalDigit,
       originalContractType: resolvedOriginalContract || decision.contractType,
       duration,
       durationUnit,
@@ -993,9 +1155,12 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       connectedAccountId: session.connectedAccountId,
       accountMode: session.accountMode,
       strategyKey: session.strategyType,
+      runId: session.runId,
+      idempotencyKey: orderIdemKey,
+      demoNetProfitPct: session.demoNetProfitPct,
       isAnalyserSynced: hasFreshAnalyserPrediction,
       quantumPredictionId: linkedPredictionId,
-      notes: hasFreshAnalyserPrediction ? `run:${session.runId}` : `run:${session.runId} | no_fresh_analyser`,
+      notes: hasFreshAnalyserPrediction ? `run:${session.runId}` : `run:${session.runId} | dbot_run`,
       source: 'bot',
     });
 
@@ -1007,15 +1172,23 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.openOrderContractType = decision.contractType;
     session.openOrderOpenedAt = Date.now();
     session.runState = 'bought';
+
+    await execute(
+      `UPDATE bot_execution_runs
+       SET pending_order_id = $1, prediction_id = COALESCE(NULLIF($2, ''), prediction_id), updated_at = NOW()
+       WHERE run_id = $3 AND user_id = $4`,
+      [Number(order.id), linkedPredictionId || '', session.runId, session.userId]
+    ).catch(() => {});
+
     appendJournal(
       session,
       'bought',
-      `Bought: Contract purchased (ID: ${order.deriv_contract_id || order.id})`,
+      `Contract bought (ID: ${order.deriv_contract_id || order.id})`,
       {
         symbol: targetSymbol,
         contractType: decision.contractType,
         side: decision.side,
-        barrier: effectiveBarrier,
+        barrier: effectiveTargetDigit,
       }
     );
     derivWs.emitUserEvent(session.userId, 'bot_order_opened', {
@@ -1040,16 +1213,16 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       }
       session.openOrderPollTimer = setTimeout(async () => {
         session.openOrderPollTimer = null;
-        if (!session.running || session.settledOrderIds.has(orderIdNum)) return;
+        if (session.settledOrderIds.has(orderIdNum)) return;
         try {
-          const row = await queryOne<{ status: string; pnl: number; execution_mode: string }>(
-            'SELECT status, pnl, execution_mode FROM virtual_orders WHERE id = $1',
+          const row = await queryOne<any>(
+            'SELECT id, status, pnl, settlement_status, execution_mode FROM virtual_orders WHERE id = $1',
             [orderIdNum]
           );
           if (!row || row.status === 'CLOSED') {
             if (row && session.running && !session.settledOrderIds.has(orderIdNum)) {
               session.settledOrderIds.add(orderIdNum);
-              handleBotTradeSettled(session, Number(row.pnl || 0));
+              await handleBotTradeSettled(session, Number(row.pnl || 0), row);
             }
             return;
           }
@@ -1087,10 +1260,26 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.lastSignal = isInsuff
       ? 'Your account balance is insufficient to buy this contract.'
       : rawMsg;
+
+    await execute(
+      `UPDATE bot_execution_runs
+       SET failed_trade_count = failed_trade_count + 1, updated_at = NOW()
+       WHERE run_id = $1 AND user_id = $2`,
+      [session.runId, session.userId]
+    ).catch(() => {});
+
+    // Unconfirmed / failed trade NEVER increases stake
+    await execute(
+      `INSERT INTO stake_progression_logs (
+         user_id, run_id, order_id, previous_stake, next_stake, delta, reason, trades_remaining
+       ) VALUES ($1, $2, NULL, $3, $3, 0, 'UNCONFIRMED_NO_CHANGE', $4)`,
+      [session.userId, session.runId, session.currentStake, session.progressionTradesRemaining]
+    ).catch(() => {});
+
     appendJournal(session, 'error', session.lastSignal);
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
     if (!session.restartLastTradeOnError || isInsuff || isFatalAuth || session.consecutiveErrors >= 3) {
-      await stopBotSession(session.userId, session.lastSignal, session.accountMode);
+      await stopBotSession(session.userId, session.lastSignal, session.accountMode, 'FAILED');
     }
   } finally {
     session.isExecutingTrade = false;
@@ -1099,6 +1288,16 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
 }
 
 function serializeTelemetry(s: InternalBotSession): BotTelemetry {
+  const stepPreview = applyProfitStakeProgression(
+    {
+      baseStake: s.baseStake,
+      currentStake: s.currentStake,
+      maxStake: s.maxStake,
+      progressionActive: s.progressionActive,
+      progressionTradesRemaining: s.progressionTradesRemaining,
+    },
+    'WON'
+  );
   return {
     running: s.running,
     runId: s.runId,
@@ -1107,20 +1306,27 @@ function serializeTelemetry(s: InternalBotSession): BotTelemetry {
     strategyType: s.strategyType,
     symbol: s.symbol,
     contractType: s.contractType,
+    targetDigit: s.targetDigit,
     baseStake: s.baseStake,
     currentStake: s.currentStake,
+    nextStake: s.currentStake,
+    maxStake: s.maxStake,
+    progressionActive: s.progressionActive,
+    progressionTradesRemaining: s.progressionTradesRemaining,
     martingaleStep: s.martingaleStep,
     martingaleFactor: s.martingaleFactor,
     takeProfit: s.takeProfit,
     stopLoss: s.stopLoss,
     maxTrades: s.maxTrades,
+    tradesRemaining: Math.max(0, s.maxTrades - (s.wins + s.losses)),
     tickCount: s.tickCount,
     tradesPlaced: s.tradesPlaced,
     wins: s.wins,
     losses: s.losses,
     realizedPnl: s.realizedPnl,
     startedAt: s.startedAt,
-    lastSignal: s.lastSignal,
+    lastSignal: `${s.lastSignal}${s.progressionActive ? ` · Next max if win: $${stepPreview.currentStake.toFixed(2)}` : ''}`,
+    coolingDownUntil: s.coolingDownUntil || null,
     recentPrices: s.recentPrices,
     accountMode: s.accountMode,
     executionSpeed: s.executionSpeed,
@@ -1129,7 +1335,6 @@ function serializeTelemetry(s: InternalBotSession): BotTelemetry {
     quantumPredictionId: s.quantumPredictionId,
     quantumExpiresAt: s.quantumExpiresAt,
     lockedPredictionId: s.lockedPredictionId,
-    lockedPredictedDigit: s.lockedPredictedDigit,
     lockedContractType: s.lockedContractType,
     predictionEligibility: s.predictionEligibility,
     journal: s.journal,
@@ -1158,12 +1363,14 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     throw new Error('Trading is currently frozen on your account by Administrator controls.');
   }
 
+  const savedSettings = await getUserDbotSettings(cfg.userId);
   const targetMode: 'real' | 'demo' = cfg.accountMode === 'real' ? 'real' : 'demo';
   const sKey = sessionKey(cfg.userId, targetMode);
   if (activeSessions.has(sKey)) {
-    await stopBotSession(cfg.userId, 'Replaced by new bot run', targetMode);
+    await stopBotSession(cfg.userId, 'Replaced by new bot run', targetMode, 'STOPPED');
   }
-  // Settle any orphaned OPEN bot orders in this specific mode from an interrupted run
+
+  // Reconcile any lingering OPEN orders for this user+mode cleanly without faking outcomes
   const orphanBotOrder = await queryOne<{ id: number }>(
     "SELECT id FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' LIMIT 1",
     [cfg.userId, targetMode]
@@ -1172,20 +1379,21 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     await bulkCloseOrders(cfg.userId, 'bot', targetMode).catch(() => {});
   }
 
-  derivWs.ensureSymbolSubscribed(cfg.symbol).catch(() => {});
-  const bufferedPrices = derivWs.getSparkline(cfg.symbol, 25);
-  const immediateQuote = derivWs.getLiveTickFast(cfg.symbol, 5000) || derivWs.getLatestTick(cfg.symbol);
+  const effectiveSymbolInput = String(cfg.symbol || savedSettings.instrument || '1HZ100V').trim();
+  derivWs.ensureSymbolSubscribed(effectiveSymbolInput).catch(() => {});
+  const bufferedPrices = derivWs.getSparkline(effectiveSymbolInput, 25);
+  const immediateQuote = derivWs.getLiveTickFast(effectiveSymbolInput, 5000) || derivWs.getLatestTick(effectiveSymbolInput);
   const seedPrices =
     bufferedPrices.length >= 10
       ? bufferedPrices
       : immediateQuote
-        ? (derivWs.fetchTickHistory(cfg.symbol, 25).catch(() => []), bufferedPrices)
+        ? (derivWs.fetchTickHistory(effectiveSymbolInput, 25).catch(() => []), bufferedPrices)
         : await Promise.race([
-            derivWs.fetchTickHistory(cfg.symbol, 25).catch(() => bufferedPrices),
+            derivWs.fetchTickHistory(effectiveSymbolInput, 25).catch(() => bufferedPrices),
             new Promise<number[]>((resolve) => setTimeout(() => resolve(bufferedPrices), 250)),
           ]);
-  const latestTick = immediateQuote || derivWs.getLatestTick(cfg.symbol) || {
-    symbol: cfg.symbol,
+  const latestTick = immediateQuote || derivWs.getLatestTick(effectiveSymbolInput) || {
+    symbol: effectiveSymbolInput,
     quote: seedPrices[seedPrices.length - 1] || 1000,
     bid: seedPrices[seedPrices.length - 1] || 1000,
     ask: seedPrices[seedPrices.length - 1] || 1000,
@@ -1249,70 +1457,136 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     }
     if (exactPred.execution_eligibility === 'EXPIRED') {
       throw new Error(
-        `Prediction ${exactPred.prediction_id} (${exactPred.contract_type} ${exactPred.barrier}) has EXPIRED after 5 minutes. Run a new Quantum scan.`
+        `Prediction ${exactPred.prediction_id} (${exactPred.contract_type}) has EXPIRED or STOPPED. Run a new Quantum scan.`
       );
     }
     initialLockedPred = exactPred;
     initialEligibility = 'VALID';
-  } else if (cfg.analyserSync) {
+  } else {
+    // Always consume user's existing active valid prediction if one exists — never request a new digit from DBOT
     initialLockedPred = await getActivePredictionForUserEmail({
       userId: cfg.userId,
       userEmail: normalizedEmail,
-      symbol: cfg.symbol,
+      symbol: effectiveSymbolInput,
     }).catch(() => null);
     initialEligibility = initialLockedPred ? 'VALID' : 'UNSCANNED';
   }
 
   const rawCt = String(
-    initialLockedPred?.contract_type || cfg.contractType || ''
+    cfg.contractType || initialLockedPred?.contract_type || savedSettings.contract_type || 'DIGITMATCH'
   )
     .toUpperCase()
     .trim();
   const normalizedCt = !rawCt || rawCt === 'BOTH' ? 'DIGITMATCH' : rawCt;
-  const rawSide = String(
-    initialLockedPred?.contract_type || cfg.tradeSide || cfg.thenPurchase || normalizedCt
-  )
+  const rawSide = String(cfg.tradeSide || cfg.thenPurchase || normalizedCt)
     .toUpperCase()
     .trim();
   const initialTradeSide = !rawSide || rawSide === 'BOTH' ? normalizedCt : rawSide;
-  const normalizedSideMode: 'both' | 'single' = initialLockedPred
-    ? 'single'
-    : String(cfg.contractSideMode || '').trim().toLowerCase() === 'single'
+  const normalizedSideMode: 'both' | 'single' =
+    normalizedCt === 'DIGITMATCH' || normalizedCt === 'DIGITDIFF' || initialLockedPred
       ? 'single'
-      : 'both';
-  const lockedBarrier =
-    initialLockedPred?.barrier !== undefined &&
-    initialLockedPred?.barrier !== null &&
-    String(initialLockedPred.barrier).trim() !== ''
-      ? String(initialLockedPred.barrier).trim()
-      : null;
-  const effectiveSymbol = requestedPredId && initialLockedPred?.instrument ? initialLockedPred.instrument : cfg.symbol;
-  const effectiveBarrier = lockedBarrier ?? (cfg.barrier ?? '0');
+      : String(cfg.contractSideMode || '').trim().toLowerCase() === 'single'
+        ? 'single'
+        : 'both';
 
+  // Separate user-selected target digit from internal analyser predicted_digit
+  const rawTargetDigit = String(
+    cfg.targetDigit ?? cfg.barrier ?? savedSettings.target_digit ?? ''
+  ).trim();
+  const lockedPredDigit =
+    initialLockedPred?.predicted_digit !== undefined && initialLockedPred?.predicted_digit !== null
+      ? String(initialLockedPred.predicted_digit).trim()
+      : initialLockedPred?.barrier
+        ? String(initialLockedPred.barrier).trim()
+        : null;
+  const resolvedTargetDigit = /^\d$/.test(rawTargetDigit)
+    ? rawTargetDigit
+    : /^\d$/.test(String(initialLockedPred?.target_digit || '').trim())
+      ? String(initialLockedPred?.target_digit).trim()
+      : /^\d$/.test(String(lockedPredDigit || '').trim())
+        ? String(lockedPredDigit).trim()
+        : '0';
+
+  const effectiveSymbol = requestedPredId && initialLockedPred?.instrument ? initialLockedPred.instrument : effectiveSymbolInput;
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const rawStake = Number(cfg.baseStake);
+  const rawStake = Number(cfg.baseStake ?? savedSettings.stake_amount ?? 1);
   const clampedStake = Number(Math.max(0.35, Number.isFinite(rawStake) && rawStake > 0 ? rawStake : 1).toFixed(2));
+  const rawMaxStake = Number(cfg.maxStake ?? savedSettings.max_stake ?? Math.max(clampedStake, 5));
+  const clampedMaxStake = Number(Math.max(clampedStake, Number.isFinite(rawMaxStake) && rawMaxStake > 0 ? rawMaxStake : clampedStake * 5).toFixed(2));
   const safeMartingale = Number.isFinite(Number(cfg.martingale)) && Number(cfg.martingale) > 0 ? Number(cfg.martingale) : 2.0;
-  const safeTakeProfit = Number.isFinite(Number(cfg.takeProfit)) && Number(cfg.takeProfit) >= 0 ? Number(cfg.takeProfit) : 0;
-  const safeStopLoss = Number.isFinite(Number(cfg.stopLoss)) && Number(cfg.stopLoss) >= 0 ? Number(cfg.stopLoss) : 0;
-  const safeMaxTrades = Number.isFinite(Number(cfg.maxTrades)) && Number(cfg.maxTrades) > 0 ? Number(cfg.maxTrades) : 50;
+  const safeTakeProfit = Number.isFinite(Number(cfg.takeProfit)) && Number(cfg.takeProfit) >= 0 ? Number(cfg.takeProfit) : savedSettings.take_profit;
+  const safeStopLoss = Number.isFinite(Number(cfg.stopLoss)) && Number(cfg.stopLoss) >= 0 ? Number(cfg.stopLoss) : savedSettings.stop_loss;
+  // Enforce DBOT maximum 3 completed trades per run unconditionally
+  const requestedMaxTrades = Number(cfg.maxTrades ?? savedSettings.max_trades ?? BOT_MAX_TRADES_PER_RUN);
+  const safeMaxTrades = Math.min(
+    BOT_MAX_TRADES_PER_RUN,
+    Math.max(1, Number.isFinite(requestedMaxTrades) && requestedMaxTrades > 0 ? Math.floor(requestedMaxTrades) : BOT_MAX_TRADES_PER_RUN)
+  );
+  const safeIntervalMs = Math.max(
+    BOT_EXECUTION_INTERVAL_MS,
+    Number.isFinite(Number(cfg.executionIntervalMs)) ? Number(cfg.executionIntervalMs) : BOT_EXECUTION_INTERVAL_MS
+  );
+  const safeDemoNetPct = Number(cfg.demoNetProfitPct ?? savedSettings.demo_net_profit_pct ?? 90);
+
+  // Persist user's active DBOT settings & create durable bot_execution_runs record
+  await upsertUserDbotSettings(cfg.userId, {
+    instrument: effectiveSymbol,
+    contract_type: normalizedCt,
+    target_digit: resolvedTargetDigit,
+    stake_amount: clampedStake,
+    duration: Number.isFinite(Number(cfg.duration)) && Number(cfg.duration) > 0 ? Number(cfg.duration) : savedSettings.duration,
+    duration_unit: cfg.durationUnit || savedSettings.duration_unit || 't',
+    take_profit: safeTakeProfit,
+    stop_loss: safeStopLoss,
+    max_stake: clampedMaxStake,
+    max_trades: safeMaxTrades,
+    demo_net_profit_pct: safeDemoNetPct,
+  }).catch(() => {});
+
+  await execute(
+    `INSERT INTO bot_execution_runs (
+       run_id, user_id, account_mode, execution_mode, symbol, contract_type, target_digit, prediction_id,
+       status, completed_trade_count, failed_trade_count, max_trades, initial_stake, current_stake, max_stake,
+       progression_active, progression_trades_remaining, started_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'RUNNING', 0, 0, $9, $10, $10, $11, FALSE, 0, NOW(), NOW())`,
+    [
+      runId,
+      cfg.userId,
+      targetMode,
+      resolvedExecutionMode,
+      effectiveSymbol,
+      normalizedCt,
+      resolvedTargetDigit,
+      initialLockedPred?.prediction_id || requestedPredId || '',
+      safeMaxTrades,
+      clampedStake,
+      clampedMaxStake,
+    ]
+  );
 
   const session: InternalBotSession = {
     userId: cfg.userId,
     userEmail: normalizedEmail,
     runId,
     running: true,
-    strategyName: cfg.strategyName || 'Deriv Bot',
-    strategyType: cfg.strategyType || 'Martingale',
+    stoppedFlag: false,
+    strategyName: cfg.strategyName || 'Quantum DBOT',
+    strategyType: cfg.strategyType || 'QuantumProfitProgression',
     symbol: effectiveSymbol,
     contractType: normalizedCt,
+    targetDigit: resolvedTargetDigit,
     baseStake: clampedStake,
     currentStake: clampedStake,
+    nextStake: clampedStake,
+    maxStake: clampedMaxStake,
+    progressionActive: false,
+    progressionTradesRemaining: 0,
     martingaleStep: 0,
     martingaleFactor: safeMartingale,
     takeProfit: safeTakeProfit,
     stopLoss: safeStopLoss,
     maxTrades: safeMaxTrades,
+    tradesRemaining: safeMaxTrades,
     tickCount: 0,
     tradesPlaced: 0,
     wins: 0,
@@ -1320,10 +1594,11 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     realizedPnl: 0,
     startedAt: new Date().toISOString(),
     lastSignal: initialLockedPred
-      ? `Locked ${initialLockedPred.contract_type} ${effectiveBarrier} (${initialLockedPred.prediction_id})`
-      : 'Evaluating entry signal',
+      ? `Synced prediction ${initialLockedPred.prediction_id} · ${normalizedCt} target ${resolvedTargetDigit}`
+      : `${normalizedCt} target ${resolvedTargetDigit} ready`,
+    coolingDownUntil: null,
     recentPrices: seedPrices.slice(-20),
-    barrier: effectiveBarrier,
+    barrier: resolvedTargetDigit,
     duration: Number.isFinite(Number(cfg.duration)) && Number(cfg.duration) > 0 ? Number(cfg.duration) : 1,
     durationUnit: cfg.durationUnit || 't',
     multiplier: Number.isFinite(Number(cfg.multiplier)) && Number(cfg.multiplier) > 0 ? Number(cfg.multiplier) : 100,
@@ -1331,17 +1606,20 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     executionMode: resolvedExecutionMode,
     connectedAccountId: resolvedConnectedAccountId,
     accountMode: targetMode,
-    executionSpeed: cfg.executionSpeed === 'normal' ? 'normal' : 'fast',
+    executionSpeed: 'normal',
     analyserSync: Boolean(cfg.analyserSync ?? initialLockedPred?.prediction_id),
     unsubscribeTick: null,
+    nextTradeTimer: null,
+    nextTradeEligibleMs: 0,
+    executionIntervalMs: safeIntervalMs,
+    demoNetProfitPct: safeDemoNetPct,
     isExecutingTrade: false,
     executingStartedAt: 0,
     lastTradeAt: 0,
     winStreak: 0,
     lossStreak: 0,
-    winStep: Number(cfg.winStep || 0),
-    maxWinSteps: Number(cfg.maxWinSteps || 3),
-    maxStake: Number(cfg.maxStake || 0),
+    winStep: STAKE_PROGRESSION_INCREMENT,
+    maxWinSteps: STAKE_PROGRESSION_TRADES,
     sellTickCount: Number(cfg.sellTickCount || 0),
     sellByCountdown: Boolean(cfg.sellByCountdown),
     maxLosses: Number(cfg.maxLosses || 0),
@@ -1354,11 +1632,9 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     ifLeftVar: String(cfg.ifLeftVar || 'tradeSide'),
     ifOperator: cfg.ifOperator || 'EQ',
     ifCompareValue: String(cfg.ifCompareValue ?? 'CALL'),
-    thenPurchase: initialLockedPred ? normalizedCt : String(cfg.thenPurchase || initialTradeSide).toUpperCase(),
-    elseEnabled: initialLockedPred ? false : Boolean(cfg.elseEnabled),
-    elsePurchase: initialLockedPred
-      ? normalizedCt
-      : String(cfg.elsePurchase || flipBotTradeSide(initialTradeSide)).toUpperCase(),
+    thenPurchase: normalizedCt,
+    elseEnabled: false,
+    elsePurchase: normalizedCt,
     restartBuySellOnError: Boolean(cfg.restartBuySellOnError),
     restartLastTradeOnError: cfg.restartLastTradeOnError !== false,
     hasRestartRules: Boolean(cfg.hasRestartRules),
@@ -1374,7 +1650,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     quantumPredictionId: initialLockedPred?.prediction_id || requestedPredId || null,
     quantumExpiresAt: initialLockedPred?.expires_at || null,
     lockedPredictionId: initialLockedPred?.prediction_id || null,
-    lockedPredictedDigit: lockedBarrier,
+    lockedPredictedDigit: lockedPredDigit,
     lockedContractType: initialLockedPred ? normalizedCt : null,
     predictionEligibility: initialEligibility,
     runState: 'idle',
@@ -1386,26 +1662,26 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     'info',
     matchingAcc && !resolvedIsDbLocked && resolvedDerivLoginId
       ? targetMode === 'real'
-        ? `You are using your live Real Deriv account (${resolvedDerivLoginId}).`
-        : `You are using your live Demo Deriv account (${resolvedDerivLoginId}).`
-      : `You are using your ${targetMode === 'real' ? 'Real' : 'Demo'} USD account.`
+        ? `Using live Real Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
+        : `Using live Demo Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
+      : `Using ${targetMode === 'real' ? 'Real' : 'Demo'} USD account · Max ${safeMaxTrades} trades · 3s cadence.`
   );
   if (initialLockedPred) {
     appendJournal(
       session,
       'info',
-      `Prediction-locked execution active: ${initialLockedPred.prediction_id} · ${normalizedCt} digit ${effectiveBarrier} (no digit/contract substitution).`,
+      `Prediction-linked run ${runId}: ${initialLockedPred.prediction_id} · ${normalizedCt} target ${resolvedTargetDigit}.`,
       {
         symbol: effectiveSymbol,
         contractType: normalizedCt,
         side: normalizedCt,
-        barrier: effectiveBarrier,
+        barrier: resolvedTargetDigit,
       }
     );
   }
 
   session.unsubscribeTick = derivWs.onTick((tick) => {
-    if (tick.symbol === session.symbol && session.running) {
+    if (tick.symbol === session.symbol && session.running && !session.stoppedFlag) {
       evaluateAndExecuteBotTick(session, tick).catch(() => {});
     }
   });
@@ -1414,7 +1690,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   addNotification(
     cfg.userId,
     'Bot Started',
-    `[${session.accountMode.toUpperCase()}] ${session.strategyName} active on ${session.symbol} (${session.contractType}, $${session.baseStake}).`,
+    `[${session.accountMode.toUpperCase()}] ${session.strategyName} active on ${session.symbol} (${session.contractType}, $${session.baseStake}, max ${safeMaxTrades} trades).`,
     'bot'
   ).catch(() => {});
 
@@ -1422,14 +1698,17 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     evaluateAndExecuteBotTick(session, latestTick),
     new Promise<void>((resolve) => setTimeout(resolve, 2500)),
   ]);
-  derivWs.emitUserEvent(cfg.userId, 'bot_status', serializeTelemetry(session));
-  return serializeTelemetry(session);
+  const snap = serializeTelemetry(session);
+  lastTelemetryByKey.set(sKey, snap);
+  derivWs.emitUserEvent(cfg.userId, 'bot_status', snap);
+  return snap;
 }
 
 export async function stopBotSession(
   userId: number,
   reason = 'Stopped by trader',
-  accountMode?: 'real' | 'demo'
+  accountMode?: 'real' | 'demo',
+  terminalStatus: 'STOPPED' | 'COMPLETED' | 'FAILED' = 'STOPPED'
 ): Promise<BotTelemetry | null> {
   const keysToStop: string[] = accountMode
     ? [sessionKey(userId, accountMode)]
@@ -1438,15 +1717,25 @@ export async function stopBotSession(
   let lastSnap: BotTelemetry | null = null;
   for (const key of keysToStop) {
     const session = activeSessions.get(key);
-    if (!session) continue;
-    session.running = false;
-    const isManualOrReplace =
-      reason.toLowerCase().includes('stopped by trader') ||
-      reason.toLowerCase().includes('replaced by');
-    if (isManualOrReplace || (session.runState !== 'won' && session.runState !== 'lost')) {
-      session.runState = 'idle';
+    if (!session) {
+      // Also ensure any lingering RUNNING run in DB for this user+mode is marked STOPPED immediately
+      const modeOnly = key.endsWith(':real') ? 'real' : 'demo';
+      await execute(
+        `UPDATE bot_execution_runs
+         SET status = $1, stop_reason = $2, completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
+         WHERE user_id = $3 AND account_mode = $4 AND status = 'RUNNING'`,
+        [terminalStatus, reason, userId, modeOnly]
+      ).catch(() => {});
+      continue;
     }
-    session.lastSignal = reason;
+
+    session.stoppedFlag = true;
+    session.running = false;
+    session.coolingDownUntil = null;
+    if (session.nextTradeTimer) {
+      clearTimeout(session.nextTradeTimer);
+      session.nextTradeTimer = null;
+    }
     if (session.unsubscribeTick) {
       session.unsubscribeTick();
       session.unsubscribeTick = null;
@@ -1455,15 +1744,48 @@ export async function stopBotSession(
       clearTimeout(session.openOrderPollTimer);
       session.openOrderPollTimer = null;
     }
+
+    const isManualOrReplace =
+      reason.toLowerCase().includes('stopped by trader') ||
+      reason.toLowerCase().includes('replaced by');
+    if (isManualOrReplace || (session.runState !== 'won' && session.runState !== 'lost')) {
+      session.runState = 'idle';
+    }
+    session.lastSignal = reason;
+
+    await execute(
+      `UPDATE bot_execution_runs
+       SET status = $1,
+           stop_reason = $2,
+           completed_trade_count = $3,
+           current_stake = $4,
+           progression_active = $5,
+           progression_trades_remaining = $6,
+           completed_at = COALESCE(completed_at, NOW()),
+           updated_at = NOW()
+       WHERE run_id = $7 AND user_id = $8`,
+      [
+        terminalStatus,
+        reason,
+        session.wins + session.losses,
+        session.currentStake,
+        session.progressionActive,
+        session.progressionTradesRemaining,
+        session.runId,
+        userId,
+      ]
+    ).catch(() => {});
+
     const snap = serializeTelemetry(session);
+    lastTelemetryByKey.set(key, snap);
     activeSessions.delete(key);
     derivWs.emitUserEvent(userId, 'bot_status', snap);
     await addNotification(
       userId,
-      'Bot Stopped',
+      terminalStatus === 'COMPLETED' ? 'Bot Run Completed' : 'Bot Stopped',
       `[${session.accountMode.toUpperCase()}] ${session.strategyName}: ${reason}. Net P/L: $${session.realizedPnl.toFixed(2)}`,
       'bot'
-    );
+    ).catch(() => {});
     lastSnap = snap;
   }
   if (botLastPersistAt.size > 500) botLastPersistAt.clear();
@@ -1478,27 +1800,37 @@ export function getBotStatus(userId: number, accountMode?: 'real' | 'demo'): Bot
   if (accountMode) {
     const session = activeSessions.get(sessionKey(userId, accountMode));
     if (session) return serializeTelemetry(session);
+    const cached = lastTelemetryByKey.get(sessionKey(userId, accountMode));
+    if (cached) return cached;
   } else {
     const activeReal = activeSessions.get(sessionKey(userId, 'real'));
     if (activeReal) return serializeTelemetry(activeReal);
     const activeDemo = activeSessions.get(sessionKey(userId, 'demo'));
     if (activeDemo) return serializeTelemetry(activeDemo);
+    const cachedDemo = lastTelemetryByKey.get(sessionKey(userId, 'demo'));
+    if (cachedDemo) return cachedDemo;
   }
   return {
     running: false,
     runId: '',
     runState: 'idle',
     strategyName: '',
-    strategyType: 'Martingale',
+    strategyType: 'QuantumProfitProgression',
     symbol: '1HZ100V',
     contractType: 'DIGITMATCH',
+    targetDigit: '0',
     baseStake: 1,
     currentStake: 1,
+    nextStake: 1,
+    maxStake: 5,
+    progressionActive: false,
+    progressionTradesRemaining: 0,
     martingaleStep: 0,
     martingaleFactor: 2.0,
-    takeProfit: 25,
-    stopLoss: 50,
-    maxTrades: 50,
+    takeProfit: 10,
+    stopLoss: 5,
+    maxTrades: BOT_MAX_TRADES_PER_RUN,
+    tradesRemaining: BOT_MAX_TRADES_PER_RUN,
     tickCount: 0,
     tradesPlaced: 0,
     wins: 0,
@@ -1506,11 +1838,154 @@ export function getBotStatus(userId: number, accountMode?: 'real' | 'demo'): Bot
     realizedPnl: 0,
     startedAt: '',
     lastSignal: 'Idle',
+    coolingDownUntil: null,
     recentPrices: [],
     accountMode: accountMode === 'real' ? 'real' : 'demo',
-    executionSpeed: 'fast',
+    executionSpeed: 'normal',
     analyserSync: false,
     growthRate: 0.02,
     journal: [],
   };
+}
+
+export async function getBotStatusFromDb(userId: number, accountMode?: 'real' | 'demo'): Promise<BotTelemetry> {
+  const mem = getBotStatus(userId, accountMode);
+  if (mem.running) return mem;
+
+  const settings = await getUserDbotSettings(userId);
+  const modeFilter = accountMode === 'real' ? 'real' : accountMode === 'demo' ? 'demo' : null;
+  const latestRun = await queryOne<any>(
+    `SELECT * FROM bot_execution_runs
+     WHERE user_id = $1 ${modeFilter ? 'AND account_mode = $2' : ''}
+     ORDER BY started_at DESC
+     LIMIT 1`,
+    modeFilter ? [userId, modeFilter] : [userId]
+  ).catch(() => null);
+
+  if (!latestRun) {
+    return {
+      ...mem,
+      symbol: settings.instrument,
+      contractType: settings.contract_type,
+      targetDigit: settings.target_digit,
+      baseStake: settings.stake_amount,
+      currentStake: settings.stake_amount,
+      nextStake: settings.stake_amount,
+      maxStake: settings.max_stake,
+      takeProfit: settings.take_profit,
+      stopLoss: settings.stop_loss,
+      maxTrades: settings.max_trades,
+      tradesRemaining: settings.max_trades,
+    };
+  }
+
+  const runAgg = await queryOne<{ wins: number; losses: number; pnl: number; total_placed: number }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'CLOSED' AND pnl > 0)::int as wins,
+       COUNT(*) FILTER (WHERE status = 'CLOSED' AND pnl <= 0)::int as losses,
+       COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE 0 END), 0) as pnl,
+       COUNT(*)::int as total_placed
+     FROM virtual_orders
+     WHERE user_id = $1 AND run_id = $2`,
+    [userId, latestRun.run_id]
+  ).catch(() => null);
+
+  const maxTrades = Math.min(BOT_MAX_TRADES_PER_RUN, Math.max(1, Number(latestRun.max_trades || BOT_MAX_TRADES_PER_RUN)));
+  const wins = Number(runAgg?.wins || 0);
+  const losses = Number(runAgg?.losses || 0);
+
+  return {
+    ...mem,
+    running: false,
+    runId: latestRun.run_id,
+    runState: wins + losses > 0 ? (latestRun.last_outcome === 'WON' ? 'won' : 'lost') : 'idle',
+    symbol: latestRun.symbol || settings.instrument,
+    contractType: latestRun.contract_type || settings.contract_type,
+    targetDigit: latestRun.target_digit || settings.target_digit,
+    baseStake: Number(latestRun.initial_stake ?? settings.stake_amount),
+    currentStake: Number(latestRun.current_stake ?? settings.stake_amount),
+    nextStake: Number(latestRun.current_stake ?? settings.stake_amount),
+    maxStake: Number(latestRun.max_stake ?? settings.max_stake),
+    progressionActive: Boolean(latestRun.progression_active),
+    progressionTradesRemaining: Number(latestRun.progression_trades_remaining || 0),
+    takeProfit: settings.take_profit,
+    stopLoss: settings.stop_loss,
+    maxTrades,
+    tradesRemaining: Math.max(0, maxTrades - (wins + losses)),
+    tradesPlaced: Number(runAgg?.total_placed || latestRun.completed_trade_count || 0),
+    wins,
+    losses,
+    realizedPnl: Number(Number(runAgg?.pnl || 0).toFixed(2)),
+    startedAt: latestRun.started_at ? new Date(latestRun.started_at).toISOString() : '',
+    lastSignal: latestRun.stop_reason || `Last run ${latestRun.status}`,
+    accountMode: latestRun.account_mode === 'real' ? 'real' : 'demo',
+    quantumPredictionId: latestRun.prediction_id || null,
+  };
+}
+
+/**
+ * Recover interrupted bot runs & open bot orders cleanly after application restart:
+ * - Settles any orphaned virtual OPEN orders or recovers real Deriv contracts without fabricating outcomes.
+ * - Updates completed_trade_count and ensures max_trades <= 3 is never exceeded.
+ * - Marks interrupted RUNNING runs STOPPED/COMPLETED safely so duplicate background loops never spawn.
+ */
+export async function restoreBotRunsOnStartup(): Promise<{ recoveredRuns: number; settledOrders: number }> {
+  let recoveredRuns = 0;
+  let settledOrders = 0;
+
+  const runningRuns = await query<any>(
+    `SELECT * FROM bot_execution_runs WHERE status = 'RUNNING' ORDER BY started_at ASC`
+  ).catch(() => []);
+
+  for (const run of runningRuns) {
+    recoveredRuns += 1;
+    if (run.pending_order_id) {
+      const ord = await queryOne<{ id: number; status: string; execution_mode: string }>(
+        'SELECT id, status, execution_mode FROM virtual_orders WHERE id = $1',
+        [run.pending_order_id]
+      ).catch(() => null);
+      if (ord && ord.status === 'OPEN') {
+        if (ord.execution_mode === 'deriv') {
+          await recoverAndSettleDerivOrder(ord.id).catch(() => {});
+        } else {
+          await settleVirtualDigitalOrder(ord.id).catch(() => {});
+        }
+        settledOrders += 1;
+      }
+    }
+
+    const agg = await queryOne<{ settled_count: number; last_pnl: number | null }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'CLOSED')::int as settled_count,
+         MAX(id) as max_id
+       FROM virtual_orders
+       WHERE user_id = $1 AND run_id = $2`,
+      [run.user_id, run.run_id]
+    ).catch(() => ({ settled_count: Number(run.completed_trade_count || 0), last_pnl: null }));
+
+    const settledCount = Math.min(
+      BOT_MAX_TRADES_PER_RUN,
+      Math.max(Number(run.completed_trade_count || 0), Number(agg?.settled_count || 0))
+    );
+    const maxAllowed = Math.min(BOT_MAX_TRADES_PER_RUN, Math.max(1, Number(run.max_trades || BOT_MAX_TRADES_PER_RUN)));
+    const nextStatus = settledCount >= maxAllowed ? 'COMPLETED' : 'STOPPED';
+    const nextReason =
+      settledCount >= maxAllowed
+        ? `Completed max ${maxAllowed} trades`
+        : 'Interrupted by server restart — state preserved';
+
+    await execute(
+      `UPDATE bot_execution_runs
+       SET status = $1,
+           stop_reason = $2,
+           completed_trade_count = $3,
+           pending_order_id = NULL,
+           completed_at = COALESCE(completed_at, NOW()),
+           updated_at = NOW()
+       WHERE run_id = $4`,
+      [nextStatus, nextReason, settledCount, run.run_id]
+    ).catch(() => {});
+  }
+
+  return { recoveredRuns, settledOrders };
 }

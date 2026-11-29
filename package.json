@@ -15,6 +15,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@google/genai": "^3.6.1",
     "@noble/hashes": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
