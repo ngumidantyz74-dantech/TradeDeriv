@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { config } from '../config.ts';
+import { config, parseSingleHostname, resolveValidatedRequestHost } from '../config.ts';
 import { queryOne, logAdminAction } from '../db.ts';
 import {
   type AdminContext,
@@ -125,27 +125,36 @@ export function extractRawToken(req: Request, allowAdminCookie = false): { token
 function passesCsrfOriginCheck(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
-  const expectedHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+
+  const validated = resolveValidatedRequestHost(req);
+  const expectedHostname = validated.valid && validated.host ? parseSingleHostname(validated.host) : null;
+  if (!expectedHostname) return false;
+
   const origin = String(req.get('origin') || '').trim();
   if (origin) {
     try {
-      const originHost = new URL(origin).host.toLowerCase();
-      if (!expectedHost || originHost === expectedHost) return true;
-      return false;
+      const originHostname = parseSingleHostname(new URL(origin).hostname);
+      return Boolean(originHostname && originHostname === expectedHostname);
     } catch {
       return false;
     }
   }
-  const xrw = String(req.get('x-requested-with') || '').toLowerCase();
-  if (xrw === 'xmlhttprequest') return true;
+
   const referer = String(req.get('referer') || '').trim();
-  if (referer && expectedHost) {
+  if (referer) {
     try {
-      return new URL(referer).host.toLowerCase() === expectedHost;
+      const refererHostname = parseSingleHostname(new URL(referer).hostname);
+      return Boolean(refererHostname && refererHostname === expectedHostname);
     } catch {
       return false;
     }
   }
+
+  const secFetchSite = String(req.get('sec-fetch-site') || '').trim().toLowerCase();
+  if (secFetchSite === 'same-origin') {
+    return true;
+  }
+
   return false;
 }
 

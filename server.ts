@@ -12,6 +12,8 @@ import {
   config,
   resolveValidatedRequestHost,
   isQuantumHost,
+  isMainSiteHost,
+  isApprovedRequestHost,
   getMainSitePublicUrl,
   parseSingleHostname,
   isLoopbackOrPrivateHost,
@@ -59,21 +61,38 @@ async function bootstrapServer() {
 
   const isProdMode = config.nodeEnv === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'));
 
-  const configuredOriginHosts = new Set<string>();
+  const configuredMainOriginHosts = new Set<string>();
   for (const rawOrigin of [
     config.frontendUrl,
     config.appUrl,
+    config.mainSiteDomain ? `https://${config.mainSiteDomain}` : '',
     process.env.RENDER_EXTERNAL_URL || '',
-    ...config.corsAllowedOrigins,
   ]) {
     if (!rawOrigin) continue;
     try {
       const parsed = new URL(rawOrigin);
-      configuredOriginHosts.add(parsed.host.toLowerCase());
-      configuredOriginHosts.add(parsed.hostname.toLowerCase());
+      const h = parseSingleHostname(parsed.hostname);
+      if (h && !isQuantumHost(h)) {
+        configuredMainOriginHosts.add(parsed.host.toLowerCase());
+        configuredMainOriginHosts.add(h);
+      }
     } catch {
       const h = parseSingleHostname(rawOrigin);
-      if (h) configuredOriginHosts.add(h);
+      if (h && !isQuantumHost(h)) configuredMainOriginHosts.add(h);
+    }
+  }
+
+  const explicitCorsOriginHosts = new Set<string>();
+  for (const rawOrigin of config.corsAllowedOrigins) {
+    if (!rawOrigin) continue;
+    try {
+      const parsed = new URL(rawOrigin);
+      explicitCorsOriginHosts.add(parsed.host.toLowerCase());
+      const h = parseSingleHostname(parsed.hostname);
+      if (h) explicitCorsOriginHosts.add(h);
+    } catch {
+      const h = parseSingleHostname(rawOrigin);
+      if (h) explicitCorsOriginHosts.add(h);
     }
   }
 
@@ -82,18 +101,39 @@ async function bootstrapServer() {
     try {
       const parsed = new URL(originHeader);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-      const originHostname = parsed.hostname.toLowerCase();
+      const originHostname = parseSingleHostname(parsed.hostname);
       const originHost = parsed.host.toLowerCase();
+      if (!originHostname) return false;
 
+      // Always allow strict same-host origin
       if (validatedReqHost && (originHostname === validatedReqHost || originHost === validatedReqHost)) {
         return true;
       }
-      if (isQuantumHost(originHostname)) {
+
+      // Allow explicitly configured CORS overrides only
+      if (explicitCorsOriginHosts.has(originHost) || explicitCorsOriginHosts.has(originHostname)) {
         return true;
       }
-      if (configuredOriginHosts.has(originHost) || configuredOriginHosts.has(originHostname)) {
+
+      const reqIsQuantum = isQuantumHost(validatedReqHost);
+      const originIsQuantum = isQuantumHost(originHostname);
+
+      // Isolate Quantum Analyser origin from main site endpoints and vice versa
+      if (reqIsQuantum) {
+        return originIsQuantum;
+      }
+      if (originIsQuantum) {
+        return false;
+      }
+
+      if (
+        isMainSiteHost(originHostname) ||
+        configuredMainOriginHosts.has(originHost) ||
+        configuredMainOriginHosts.has(originHostname)
+      ) {
         return true;
       }
+
       if (config.nodeEnv !== 'production') {
         if (isLoopbackOrPrivateHost(originHostname) || originHostname.endsWith('.run.app')) {
           return true;
@@ -144,6 +184,7 @@ async function bootstrapServer() {
 
   function isQuantumAllowedAssetPath(reqPath: string, prodMode: boolean): boolean {
     if (
+      reqPath === '/sitemap.xml' ||
       reqPath.startsWith('/assets/') ||
       reqPath.startsWith('/src/assets/') ||
       /^\/(?:favicon|matches|falling|even_odd|over_under|rising)\.svg$/i.test(reqPath)
@@ -215,15 +256,29 @@ async function bootstrapServer() {
     })
   );
 
-  // Validate request Host / X-Forwarded-Host before CORS & routing (prevents host spoofing)
+  // Validate request Host / X-Forwarded-Host and enforce strict host allowlist before CORS & routing
   app.use((req, res, next) => {
     const hostCheck = resolveValidatedRequestHost(req);
-    if (!hostCheck.valid) {
+    if (!hostCheck.valid || !hostCheck.host) {
       res.status(400).json({ error: hostCheck.reason || 'Invalid Host header' });
+      return;
+    }
+    if (!isApprovedRequestHost(hostCheck.host, req.path)) {
+      if (req.path.startsWith('/api')) {
+        res.status(421).json({ error: 'Unknown or unauthorized hostname' });
+      } else {
+        res
+          .status(421)
+          .type('text/html')
+          .send(
+            '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>421 Misdirected Request</title></head><body style="font-family:sans-serif;background:#0B0E14;color:#fff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;"><div style="text-align:center;"><h1 style="margin:0 0 8px;font-size:22px;">421 — Domain Not Authorized</h1><p style="margin:0;color:#94A3B8;font-size:14px;">This hostname is not configured for this service.</p></div></body></html>'
+          );
+      }
       return;
     }
     res.locals.validatedHost = hostCheck.host;
     res.locals.isQuantumHost = isQuantumHost(hostCheck.host);
+    res.locals.isMainSiteHost = !res.locals.isQuantumHost;
     next();
   });
 
@@ -242,6 +297,48 @@ async function bootstrapServer() {
   });
   app.use(express.json({ limit: '25mb' }));
 
+  // Host-aware robots.txt & sitemap.xml so search crawlers index the right host routes
+  app.get('/robots.txt', (req, res) => {
+    res.vary('Host');
+    const host = String(res.locals.validatedHost || config.mainSiteDomain || 'app.dqianalyser.site');
+    const proto = isLoopbackOrPrivateHost(host) && req.protocol === 'http' ? 'http' : 'https';
+    if (res.locals.isQuantumHost) {
+      res
+        .type('text/plain')
+        .send(`User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${proto}://${host}/sitemap.xml\n`);
+      return;
+    }
+    res
+      .type('text/plain')
+      .send(
+        `User-agent: *\nAllow: /\nDisallow: /api/admin/\nDisallow: /${config.adminPrivateSlug}\n\nSitemap: ${proto}://${host}/sitemap.xml\n`
+      );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    res.vary('Host');
+    const host = String(res.locals.validatedHost || config.mainSiteDomain || 'app.dqianalyser.site');
+    const proto = isLoopbackOrPrivateHost(host) && req.protocol === 'http' ? 'http' : 'https';
+    const base = `${proto}://${host}`;
+    const lastmod = new Date().toISOString().slice(0, 10);
+    if (res.locals.isQuantumHost) {
+      res.type('application/xml').send(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${base}/</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>\n  <url>\n    <loc>${base}/quantum</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>0.8</priority>\n  </url>\n</urlset>\n`
+      );
+      return;
+    }
+    const urls = ['/', '/#options', '/#bot_builder', '/#smart_trader', '/#deriv_trader', '/#cfds', '/#exchange', '/quantum'];
+    const entries = urls
+      .map(
+        (u, idx) =>
+          `  <url>\n    <loc>${base}${u}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${idx < 5 ? 'daily' : 'weekly'}</changefreq>\n    <priority>${idx === 0 ? '1.0' : idx < 5 ? '0.9' : '0.8'}</priority>\n  </url>`
+      )
+      .join('\n');
+    res.type('application/xml').send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`
+    );
+  });
+
   // Server-enforced host-based isolation for dqianalyser.site
   app.use((req, res, next) => {
     if (!res.locals.isQuantumHost) {
@@ -249,10 +346,6 @@ async function bootstrapServer() {
       return;
     }
 
-    if (req.path === '/robots.txt') {
-      res.type('text/plain').send('User-agent: *\nAllow: /\n');
-      return;
-    }
     if (req.path === '/callback' || req.path === '/callback/') {
       res.status(404).send('Not Found');
       return;
@@ -403,14 +496,18 @@ async function bootstrapServer() {
     next();
   });
 
-  // Realtime WebSocket /ws with Origin verification
+  // Realtime WebSocket /ws with validated Host allowlist & host-scoped Origin verification
   const wss = new WebSocketServer({
     server,
     path: '/ws',
     verifyClient: (info, done) => {
       const hostRes = resolveValidatedRequestHost(info.req);
-      if (!hostRes.valid) {
+      if (!hostRes.valid || !hostRes.host) {
         done(false, 400, 'Invalid Host');
+        return;
+      }
+      if (!isApprovedRequestHost(hostRes.host, '/ws')) {
+        done(false, 421, 'Host not authorized');
         return;
       }
       if (!isAllowedOrigin(info.origin, hostRes.host)) {
@@ -538,7 +635,11 @@ async function bootstrapServer() {
     });
 
     app.use(express.static(distPath, { index: false }));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (/\.(?:js|mjs|css|map|svg|png|jpg|jpeg|webp|ico|woff2?|json|xml|txt)$/i.test(req.path)) {
+        res.status(404).send('Not Found');
+        return;
+      }
       res.vary('Host');
       res.setHeader('Cache-Control', 'no-cache');
       res.type('text/html').send(injectQuantumHtmlMeta(cachedDistIndexHtml, Boolean(res.locals.isQuantumHost)));

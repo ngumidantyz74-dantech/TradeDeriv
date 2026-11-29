@@ -32,7 +32,9 @@ services:
       - key: DERIV_WS_URL
         value: wss://red.derivws.com/websockets/v3
       - key: FRONTEND_URL
-        sync: false
+        value: https://app.dqianalyser.site
+      - key: APP_URL
+        value: https://app.dqianalyser.site
       - key: VITE_DERIV_APP_ID
         sync: false
       - key: ADMIN_PRIVATE_SLUG
@@ -51,3 +53,7 @@ services:
         value: DERIV
       - key: QUANTUM_DOMAIN
         value: dqianalyser.site
+      - key: MAIN_SITE_DOMAIN
+        value: app.dqianalyser.site
+      - key: ALLOWED_HOSTS
+        sync: false

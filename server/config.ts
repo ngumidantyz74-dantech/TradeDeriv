@@ -9,15 +9,43 @@ const derivedFallbackSecret = crypto
   .update(process.env.APP_URL || process.env.FRONTEND_URL || process.cwd() || 'tradederiv-dev-secret')
   .digest('hex');
 
+const rawQuantumDomain = (process.env.QUANTUM_DOMAIN || 'dqianalyser.site')
+  .trim()
+  .toLowerCase()
+  .replace(/^https?:\/\//, '')
+  .replace(/\/.*$/, '')
+  .replace(/:\d+$/, '');
+
+const rawMainSiteDomain = (process.env.MAIN_SITE_DOMAIN || `app.${rawQuantumDomain}`)
+  .trim()
+  .toLowerCase()
+  .replace(/^https?:\/\//, '')
+  .replace(/\/.*$/, '')
+  .replace(/:\d+$/, '');
+
+const resolvedIsProduction =
+  process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
+
+const defaultProdMainUrl = rawMainSiteDomain ? `https://${rawMainSiteDomain}` : '';
+
 export const config = {
   port: Number(process.env.PORT || 3000),
-  nodeEnv:
-    process.env.NODE_ENV === 'production' || process.env.RENDER === 'true'
-      ? 'production'
-      : process.env.NODE_ENV || 'development',
+  nodeEnv: resolvedIsProduction ? 'production' : process.env.NODE_ENV || 'development',
   databaseUrl: (process.env.DATABASE_URL || '').trim(),
-  appUrl: (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, ''),
-  frontendUrl: (process.env.FRONTEND_URL || process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, ''),
+  appUrl: (
+    process.env.APP_URL ||
+    process.env.FRONTEND_URL ||
+    (resolvedIsProduction ? defaultProdMainUrl : '') ||
+    process.env.RENDER_EXTERNAL_URL ||
+    'http://localhost:3000'
+  ).replace(/\/+$/, ''),
+  frontendUrl: (
+    process.env.FRONTEND_URL ||
+    process.env.APP_URL ||
+    (resolvedIsProduction ? defaultProdMainUrl : '') ||
+    process.env.RENDER_EXTERNAL_URL ||
+    'http://localhost:3000'
+  ).replace(/\/+$/, ''),
   jwtSecret: process.env.JWT_SECRET || `td_jwt_${derivedFallbackSecret}`,
   botGateJwtSecret: process.env.BOT_GATE_JWT_SECRET || `td_bot_${derivedFallbackSecret}`,
   tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || derivedFallbackSecret,
@@ -47,12 +75,12 @@ export const config = {
   brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || 'noreply@deriv.app',
   brevoSenderName: process.env.BREVO_SENDER_NAME || 'DERIV',
 
-  quantumDomain: (process.env.QUANTUM_DOMAIN || 'dqianalyser.site')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, ''),
+  quantumDomain: rawQuantumDomain,
+  mainSiteDomain: rawMainSiteDomain,
+  allowedHosts: (process.env.ALLOWED_HOSTS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
@@ -75,6 +103,18 @@ export function parseSingleHostname(raw?: string | null): string | null {
   return withoutPort;
 }
 
+export function extractHostnameFromUrlOrHost(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parseSingleHostname(parsed.hostname);
+  } catch {
+    return parseSingleHostname(trimmed.replace(/^https?:\/\//i, '').replace(/\/.*$/, ''));
+  }
+}
+
 export function isLoopbackOrPrivateHost(host: string): boolean {
   const h = host.toLowerCase();
   return (
@@ -92,6 +132,51 @@ export function isQuantumHost(hostname?: string | null): boolean {
   const h = parseSingleHostname(hostname);
   if (!h || !config.quantumDomain) return false;
   return h === config.quantumDomain || h === `www.${config.quantumDomain}`;
+}
+
+function getApprovedMainSiteHostSet(): Set<string> {
+  const set = new Set<string>();
+  if (config.mainSiteDomain) {
+    set.add(config.mainSiteDomain);
+  }
+  for (const raw of [
+    process.env.FRONTEND_URL,
+    process.env.APP_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    ...config.allowedHosts,
+    ...config.corsAllowedOrigins,
+  ]) {
+    const h = extractHostnameFromUrlOrHost(raw);
+    if (h && !isQuantumHost(h)) {
+      set.add(h);
+    }
+  }
+  return set;
+}
+
+export function isMainSiteHost(hostname?: string | null): boolean {
+  const h = parseSingleHostname(hostname);
+  if (!h || isQuantumHost(h)) return false;
+  return getApprovedMainSiteHostSet().has(h);
+}
+
+export function isApprovedRequestHost(hostname?: string | null, reqPath = '/'): boolean {
+  const h = parseSingleHostname(hostname);
+  if (!h) return false;
+  if (isQuantumHost(h) || isMainSiteHost(h)) {
+    return true;
+  }
+  // Allow internal Render / container health probes on /api/health
+  if (reqPath === '/api/health' && isLoopbackOrPrivateHost(h)) {
+    return true;
+  }
+  // Allow loopback/private and Cloud Run preview hosts outside strict production
+  if (config.nodeEnv !== 'production') {
+    if (isLoopbackOrPrivateHost(h) || h.endsWith('.run.app')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export type HeaderReadableRequest =
@@ -157,7 +242,12 @@ function isLocalOrPlaceholderUrl(url: string): boolean {
 }
 
 export function getMainSitePublicUrl(): string {
-  const candidates = [process.env.RENDER_EXTERNAL_URL, process.env.FRONTEND_URL, process.env.APP_URL];
+  const candidates = [
+    process.env.FRONTEND_URL,
+    process.env.APP_URL,
+    config.mainSiteDomain ? `https://${config.mainSiteDomain}` : '',
+    process.env.RENDER_EXTERNAL_URL,
+  ];
   for (const c of candidates) {
     if (c && !isLocalOrPlaceholderUrl(c)) {
       try {
@@ -176,13 +266,20 @@ export function getMainSitePublicUrl(): string {
 export function resolvePublicOrigin(req?: Request): string {
   if (req) {
     const validated = resolveValidatedRequestHost(req);
-    if (validated.valid && validated.host && isQuantumHost(validated.host)) {
+    if (validated.valid && validated.host && isApprovedRequestHost(validated.host, req.path)) {
       const protoHeader = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
       const safeProto = protoHeader === 'http' && isLoopbackOrPrivateHost(validated.host) ? 'http' : 'https';
-      return `${safeProto}://${validated.host}`;
+      if (!isLoopbackOrPrivateHost(validated.host)) {
+        return `${safeProto}://${validated.host}`.replace(/\/+$/, '');
+      }
     }
   }
-  const envOrigin = process.env.RENDER_EXTERNAL_URL || process.env.FRONTEND_URL || process.env.APP_URL || '';
+  const envOrigin =
+    process.env.FRONTEND_URL ||
+    process.env.APP_URL ||
+    (config.nodeEnv === 'production' && config.mainSiteDomain ? `https://${config.mainSiteDomain}` : '') ||
+    process.env.RENDER_EXTERNAL_URL ||
+    '';
   if (envOrigin && !isLocalOrPlaceholderUrl(envOrigin)) {
     return envOrigin.replace(/\/+$/, '');
   }
@@ -191,7 +288,7 @@ export function resolvePublicOrigin(req?: Request): string {
     const validated = resolveValidatedRequestHost(req);
     const hostHeader = validated.valid && validated.host ? validated.host : '';
     if (hostHeader) {
-      return `${protoHeader}://${hostHeader}`.replace(/\/+$/, '');
+      return `${protoHeader === 'http' ? 'http' : 'https'}://${hostHeader}`.replace(/\/+$/, '');
     }
   }
   return config.frontendUrl;
@@ -202,7 +299,14 @@ export function getDerivRedirectUri(req?: Request, explicitOrigin?: string): str
     return config.derivOAuthRedirectUri.replace(/\/+$/, '');
   }
   if (explicitOrigin && !isLocalOrPlaceholderUrl(explicitOrigin)) {
-    return `${explicitOrigin.replace(/\/+$/, '')}/api/deriv/oauth/callback`;
+    try {
+      const u = new URL(explicitOrigin);
+      if (isMainSiteHost(u.hostname) || (config.nodeEnv !== 'production' && u.hostname.endsWith('.run.app'))) {
+        return `${u.origin.replace(/\/+$/, '')}/api/deriv/oauth/callback`;
+      }
+    } catch {
+      // ignore invalid explicit origin
+    }
   }
   return `${resolvePublicOrigin(req).replace(/\/+$/, '')}/api/deriv/oauth/callback`;
 }
