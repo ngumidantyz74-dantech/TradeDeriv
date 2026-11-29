@@ -56,6 +56,7 @@ import {
   stopQuantumAnalysis,
 } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
+import { resolveTransactionDisplaySpots } from '../lib/transactionSpots';
 import { BotInstrumentIcon, BotContractTypeIcon } from '../components/DerivBadges';
 import type { QuantumPrediction, BotTelemetry, BotStrategy, CandleData } from '../types';
 
@@ -2846,6 +2847,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         const settleStatus =
                           o.settlement_status ||
                           (isOpen ? 'PROCESSING' : pnl > 0 ? 'WON' : 'LOST');
+                        const { entrySpot, exitSpot } = resolveTransactionDisplaySpots({
+                          entryPrice: o.entry_price,
+                          exitPrice: o.exit_price ?? o.current_price ?? o.entry_price,
+                          isClosedWin: !isOpen && settleStatus === 'WON',
+                          decimals: 2,
+                        });
                         return (
                           <tr key={o.id} className="hover:bg-[#F8FAFC]">
                             <td className="py-2.5 pr-3 font-bold text-[#0F172A]">
@@ -2893,7 +2900,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                   <span className="w-12 h-3 rounded bg-slate-200 animate-pulse inline-block" />
                                 </span>
                               ) : (
-                                `${Number(o.entry_price).toFixed(2)} / ${Number(o.exit_price ?? o.current_price ?? o.entry_price).toFixed(2)}`
+                                `${entrySpot} / ${exitSpot}`
                               )}
                             </td>
                             <td className="py-2.5 pr-3">

@@ -212,22 +212,39 @@ router.post('/admin/login', requireDb, async (req, res) => {
   const ip = reqIp(req);
   const ua = String(req.headers['user-agent'] || '').slice(0, 240);
 
-  // Progressive rate limiting / temporary lockout (5 failures in 15 mins per IP or email)
-  const failCountRow = await queryOne<{ cnt: number }>(
-    `SELECT COUNT(*)::int as cnt
+  // Progressive rate limiting / temporary lockout (5 failures in 5 mins per IP or email)
+  const failStats = await queryOne<{ cnt: number; oldest_at: string | null }>(
+    `WITH last_success AS (
+       SELECT COALESCE(MAX(created_at), '1970-01-01'::timestamptz) as ts
+       FROM admin_login_attempts
+       WHERE success = TRUE
+         AND (email = $1 OR ip_address = $2)
+     )
+     SELECT COUNT(*)::int as cnt, MIN(created_at)::text as oldest_at
      FROM admin_login_attempts
      WHERE success = FALSE
-       AND created_at > NOW() - INTERVAL '15 minutes'
+       AND COALESCE(reason, '') <> 'rate_limited_lockout'
+       AND created_at > NOW() - INTERVAL '5 minutes'
+       AND created_at > (SELECT ts FROM last_success)
        AND (email = $1 OR ip_address = $2)`,
     [cleanEmail, ip]
   );
-  if ((failCountRow?.cnt || 0) >= 5) {
+  if ((failStats?.cnt || 0) >= 5) {
     await execute(
       'INSERT INTO admin_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
       [cleanEmail, ip, 'rate_limited_lockout']
     );
+    const oldestMs = failStats?.oldest_at ? new Date(failStats.oldest_at).getTime() : NaN;
+    const retryAfterSeconds = Number.isFinite(oldestMs)
+      ? Math.max(1, Math.min(300, Math.ceil((oldestMs + 5 * 60 * 1000 - Date.now()) / 1000)))
+      : 300;
+    const waitMins = Math.floor(retryAfterSeconds / 60);
+    const waitSecs = retryAfterSeconds % 60;
+    const waitLabel = waitMins > 0 ? `${waitMins}m ${waitSecs}s` : `${waitSecs}s`;
+    res.setHeader('Retry-After', String(retryAfterSeconds));
     res.status(429).json({
-      error: 'Too many failed admin login attempts. Temporary 15-minute security lockout active.',
+      error: `Too many failed admin login attempts. Temporary 5-minute security lockout active. Try again in ${waitLabel}.`,
+      retryAfterSeconds,
     });
     return;
   }

@@ -44,8 +44,12 @@ import {
   Mail,
   Send,
   Upload,
+  Sun,
+  Moon,
+  EyeOff,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
+import { useApp } from '../context/AppContext';
 import type { AdminQuantumAnalytics } from '../types';
 
 type AdminTab =
@@ -103,6 +107,7 @@ function formatLoginTime(ts?: string | null): string {
 }
 
 export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onReturnToSite }) => {
+  const { theme, toggleTheme } = useApp();
   const [adminUser, setAdminUser] = useState<{
     id: number;
     email: string;
@@ -230,6 +235,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [createAdminDeviceIds, setCreateAdminDeviceIds] = useState<number[]>([]);
   const [createAdminNotes, setCreateAdminNotes] = useState('');
   const [editingAdmin, setEditingAdmin] = useState<any | null>(null);
+  const [showEditAdminPw, setShowEditAdminPw] = useState(false);
   const [adminActivityModal, setAdminActivityModal] = useState<any | null>(null);
 
   const [newRoleName, setNewRoleName] = useState('');
@@ -247,6 +253,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
     isReplacement?: boolean;
   } | null>(null);
   const [deviceHistoryModal, setDeviceHistoryModal] = useState<{ device: any; logs: any[] } | null>(null);
+  const [deletingDevice, setDeletingDevice] = useState<any | null>(null);
   const [deviceAssignTarget, setDeviceAssignTarget] = useState<Record<number, string>>({});
   const [deviceReassignTransfer, setDeviceReassignTransfer] = useState<Record<number, boolean>>({});
   const [clientReassignAdmin, setClientReassignAdmin] = useState<Record<number, string>>({});
@@ -676,52 +683,65 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
   if (loadingStatus) {
     return (
-      <div className="min-h-screen bg-[#111319] text-white flex items-center justify-center">
-        <p className="text-sm text-slate-400">Loading Administrator Console...</p>
+      <div className="min-h-screen bg-[#F4F6F9] text-slate-900 dark:bg-[#0E1117] dark:text-slate-100 flex items-center justify-center">
+        <p className="text-sm text-slate-500 dark:text-slate-400">Loading Administrator Console...</p>
       </div>
     );
   }
 
   if (!adminUser) {
     return (
-      <div className="min-h-screen bg-[#111319] text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-[#181C25] border border-[#2A2F3D] rounded-3xl p-7 space-y-6">
-          <div className="flex items-center justify-between">
-            <TradeDerivLogo variant="dark" size="sm" />
-            <button
-              type="button"
-              onClick={onReturnToSite}
-              className="text-xs text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Trader Site
-            </button>
+      <div className="min-h-screen bg-[#F4F6F9] text-slate-900 dark:bg-[#0E1117] dark:text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-slate-200 shadow-sm dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-3xl p-7 space-y-6">
+          <div className="flex items-center justify-between gap-2">
+            <TradeDerivLogo variant={theme} size="sm" />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] dark:text-slate-300 cursor-pointer transition-colors"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onReturnToSite}
+                className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Trader Site
+              </button>
+            </div>
           </div>
 
           <div>
-            <h1 className="font-display text-xl font-bold">
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
               {bootstrapped ? 'Administrator Console Sign In' : 'First-Run Owner Bootstrap'}
             </h1>
-            <p className="text-xs text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {bootstrapped
-                ? 'Authorized platform administrators only.'
+                ? 'Authorized platform administrators only. Blocked trial lockouts reset automatically after 5 minutes.'
                 : 'Initialize the primary DERIV platform owner account.'}
             </p>
           </div>
 
           {notice && (
             <div
-              className={`p-3 rounded-xl text-xs font-semibold ${
-                notice.type === 'err' ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-[#00A878]/20 text-[#00A878]'
+              className={`p-3 rounded-xl text-xs font-semibold border ${
+                notice.type === 'err'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-[#FF444F]/15 dark:text-[#FF444F] dark:border-[#FF444F]/30'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-[#00A878]/15 dark:text-[#00A878] dark:border-[#00A878]/30'
               }`}
             >
               {notice.msg}
             </div>
           )}
 
-          <div className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] flex items-center justify-between gap-2 text-[11px]">
+          <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-2 min-w-0">
-              <Laptop className={`w-3.5 h-3.5 shrink-0 ${browserDeviceStatus.verified ? 'text-[#00A878]' : 'text-amber-400'}`} />
-              <span className="truncate text-slate-300">
+              <Laptop className={`w-3.5 h-3.5 shrink-0 ${browserDeviceStatus.verified ? 'text-[#00A878]' : 'text-amber-500 dark:text-amber-400'}`} />
+              <span className="truncate text-slate-700 dark:text-slate-300">
                 {browserDeviceStatus.verified && browserDeviceStatus.device
                   ? `Verified Device: ${browserDeviceStatus.device.device_uid}`
                   : 'Unregistered Device (Super Admin Bypass Only)'}
@@ -739,52 +759,52 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           <form onSubmit={handleBootstrapOrLogin} className="space-y-4">
             {!bootstrapped && (
               <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1">Owner Name</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Owner Name</label>
                 <input
                   type="text"
                   required
                   value={authName}
                   onChange={(e) => setAuthName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm outline-none focus:border-[#FF444F]"
                 />
               </div>
             )}
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1">Administrator Email</label>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Administrator Email</label>
               <input
                 type="email"
                 required
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm outline-none focus:border-[#FF444F]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1">Password</label>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Password</label>
               <input
                 type="password"
                 required
                 value={authPassword}
                 onChange={(e) => setAuthPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm outline-none focus:border-[#FF444F]"
               />
             </div>
             <button
               type="submit"
               disabled={authBusy}
-              className="w-full py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold text-sm cursor-pointer"
+              className="w-full py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold text-sm cursor-pointer transition-colors"
             >
               {authBusy ? 'Authenticating...' : bootstrapped ? 'Sign In to MIS' : 'Create Owner Account'}
             </button>
           </form>
 
           {bootstrapped && enrollOpen && (
-            <form onSubmit={handleEnrollDevice} className="pt-4 border-t border-[#2A2F3D] space-y-3 text-xs">
-              <div className="flex items-center gap-2 font-bold text-slate-200">
+            <form onSubmit={handleEnrollDevice} className="pt-4 border-t border-slate-200 dark:border-[#262C3A] space-y-3 text-xs">
+              <div className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-200">
                 <KeyRound className="w-4 h-4 text-[#00A878]" />
                 <span>Cryptographic Device Enrollment / Replacement</span>
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Paste the one-time enrollment token issued by the Super Admin to bind a signed cryptographic credential to this browser.
               </p>
               <input
@@ -793,18 +813,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 placeholder="One-time token (tdv_enr_...)"
                 value={enrollToken}
                 onChange={(e) => setEnrollToken(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num"
+                className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num outline-none focus:border-[#FF444F]"
               />
               <input
                 type="text"
                 placeholder="Device Label (e.g. Ops Terminal Chrome)"
                 value={enrollLabel}
                 onChange={(e) => setEnrollLabel(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
               />
               {enrollNeedsCreds && (
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-                  <p className="text-[11px] text-amber-300 font-semibold">
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:border-amber-500/30 space-y-2">
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
                     Device replacement requires administrator email &amp; password verification:
                   </p>
                   <input
@@ -813,7 +833,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Admin Email"
                     value={enrollEmail}
                     onChange={(e) => setEnrollEmail(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                   <input
                     type="password"
@@ -821,14 +841,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Admin Password"
                     value={enrollPassword}
                     onChange={(e) => setEnrollPassword(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
               )}
               <button
                 type="submit"
                 disabled={enrollBusy}
-                className="w-full py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white font-bold cursor-pointer"
+                className="w-full py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white font-bold cursor-pointer transition-colors"
               >
                 {enrollBusy ? 'Verifying Credential...' : 'Verify & Enroll This Device'}
               </button>
@@ -875,16 +895,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const kpis = overview?.kpis || {};
 
   return (
-    <div className="min-h-screen bg-[#111319] text-white flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#F4F6F9] text-slate-900 dark:bg-[#0E1117] dark:text-slate-100 flex flex-col lg:flex-row">
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#151820] border-r border-[#2A2F3D] flex flex-col transform transition-transform lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-slate-200 dark:bg-[#151820] dark:border-[#262C3A] flex flex-col transform transition-transform lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="px-5 py-4 border-b border-[#2A2F3D] flex items-center justify-between">
-          <TradeDerivLogo variant="dark" size="sm" />
-          <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden p-1 text-slate-400">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#262C3A] flex items-center justify-between">
+          <TradeDerivLogo variant={theme} size="sm" />
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -900,24 +932,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   setTab(item.id);
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold cursor-pointer ${
-                  activeTab === item.id ? 'bg-[#FF444F] text-white' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  activeTab === item.id
+                    ? 'bg-[#FF444F] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-[#2A2F3D] space-y-2">
-          <div className="px-2.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-1 text-[11px]">
+        <div className="p-3 border-t border-slate-200 dark:border-[#262C3A] space-y-2">
+          <div className="px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-1 text-[11px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-300 truncate">{adminUser.email}</span>
+              <span className="text-slate-700 dark:text-slate-300 truncate">{adminUser.email}</span>
               <span
                 className={`px-2 py-0.5 rounded font-bold uppercase text-[9px] shrink-0 ${
-                  isSuperAdmin ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-[#00A878]/20 text-[#00A878]'
+                  isSuperAdmin
+                    ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20 dark:text-[#FF444F]'
+                    : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20 dark:text-[#00A878]'
                 }`}
               >
                 {isSuperAdmin ? 'Super Admin' : adminUser.admin_role_name || adminUser.role}
@@ -933,14 +969,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           <button
             type="button"
             onClick={onReturnToSite}
-            className="w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-4 h-4" /> Return to Trader Site
           </button>
           <button
             type="button"
             onClick={handleSignOutOwner}
-            className="w-full py-2.5 px-3 rounded-xl bg-[#FF444F]/10 hover:bg-[#FF444F]/20 text-[#FF444F] text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
           >
             <LogOut className="w-4 h-4" /> Sign Out Console
           </button>
@@ -949,26 +985,48 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Main Content */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="px-5 py-3.5 bg-[#151820] border-b border-[#2A2F3D] flex items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={() => setMobileMenuOpen(true)} className="lg:hidden p-2 rounded-lg bg-white/5">
+        <header className="px-4 sm:px-6 py-3.5 bg-white/95 backdrop-blur-sm border-b border-slate-200 dark:bg-[#151820]/95 dark:border-[#262C3A] flex items-center justify-between gap-3 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation drawer"
+              className="lg:hidden p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 cursor-pointer"
+            >
               <Menu className="w-4 h-4" />
             </button>
-            <h1 className="font-display text-base font-bold">
-              {navItems.find((n) => n.id === tab)?.label}
-            </h1>
+            <div className="min-w-0 flex items-center gap-2.5">
+              <h1 className="font-display text-base font-bold text-slate-900 dark:text-white truncate">
+                {navItems.find((n) => n.id === tab)?.label}
+              </h1>
+              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 dark:bg-white/[0.06] dark:border-white/[0.08] dark:text-slate-300 text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                {isSuperAdmin ? 'Super Admin' : adminUser.admin_role_name || adminUser.role}
+              </span>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={loadAllAdminData}
-            className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh MIS
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Theme: ${theme === 'dark' ? 'Dark' : 'Light'} (click to switch)`}
+              className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 dark:border-white/[0.08] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={loadAllAdminData}
+              className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 dark:border-white/[0.08] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh MIS
+            </button>
+          </div>
         </header>
 
         {/* Mobile Quick-Access MIS Tab Strip */}
-        <nav className="lg:hidden px-3 py-2 bg-[#151820] border-b border-[#2A2F3D] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <nav className="lg:hidden px-3 py-2 bg-white border-b border-slate-200 dark:bg-[#151820] dark:border-[#262C3A] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -976,8 +1034,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  activeTab === item.id ? 'bg-[#FF444F] text-white' : 'bg-white/5 text-slate-300'
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  activeTab === item.id
+                    ? 'bg-[#FF444F] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.06] dark:text-slate-300'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -988,10 +1048,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
         </nav>
 
         {notice && (
-          <div className="mx-6 mt-4">
+          <div className="mx-4 sm:mx-6 mt-4">
             <div
-              className={`p-3 rounded-xl text-xs font-semibold ${
-                notice.type === 'err' ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-[#00A878]/20 text-[#00A878]'
+              className={`p-3 rounded-xl text-xs font-semibold border ${
+                notice.type === 'err'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-[#FF444F]/15 dark:text-[#FF444F] dark:border-[#FF444F]/30'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-[#00A878]/15 dark:text-[#00A878] dark:border-[#00A878]/30'
               }`}
             >
               {notice.msg}
@@ -1004,18 +1066,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'overview' && (
             <div className="space-y-6">
               {!isSuperAdmin && (
-                <div className="p-4 rounded-2xl bg-[#181C25] border border-[#00A878]/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="p-4 rounded-2xl bg-white border border-emerald-200 shadow-xs dark:bg-[#161A23] dark:border-[#00A878]/30 dark:shadow-none flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
-                    <p className="font-bold text-white flex items-center gap-2">
+                    <p className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-[#00A878]" />
                       Device-Bound Delegated Scope Active ({adminUser.admin_role_name || 'Delegated Admin'})
                     </p>
-                    <p className="text-slate-400 mt-0.5">
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                       Statistics and client records below reflect strictly your authorized client scope
                       {currentDevice?.device_uid ? ` · Active Verified Device: ${currentDevice.device_uid}` : ''}.
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-[#00A878]/15 text-[#00A878] font-mono-num text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/15 font-mono-num text-[11px] font-bold">
                     {assignedDeviceIds.length} Assigned Device{assignedDeviceIds.length === 1 ? '' : 's'}
                   </span>
                 </div>
@@ -1028,17 +1090,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   { label: 'Gross Order Volume', val: `$${Number(kpis.grossVolume || 0).toFixed(2)}` },
                   { label: 'Total Deposits / Withdrawals', val: `$${Number(kpis.totalDeposits || 0).toFixed(0)} / $${Number(kpis.totalWithdrawals || 0).toFixed(0)}` },
                 ].map((c) => (
-                  <div key={c.label} className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                    <p className="text-xs text-slate-400">{c.label}</p>
-                    <p className="font-mono-num text-xl font-bold mt-1">{c.val}</p>
+                  <div key={c.label} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{c.label}</p>
+                    <p className="font-mono-num tabular-nums text-xl font-bold text-slate-900 dark:text-white mt-1">{c.val}</p>
                   </div>
                 ))}
               </div>
 
-              <div className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D] space-y-2 text-xs">
-                <h2 className="font-display text-sm font-bold mb-2">Deriv Cluster Diagnostics</h2>
+              <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none space-y-2 text-xs">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Deriv Cluster Diagnostics</h2>
                 <p>WebSocket Status: <strong>{kpis.derivDiagnostics?.connected ? 'Connected' : 'Fallback Active'}</strong></p>
-                <p>Endpoint: <span className="font-mono-num text-slate-400">{kpis.derivDiagnostics?.endpoint || 'wss://ws.derivws.com'}</span></p>
+                <p>Endpoint: <span className="font-mono-num text-slate-500 dark:text-slate-400">{kpis.derivDiagnostics?.endpoint || 'wss://ws.derivws.com'}</span></p>
                 <p>
                   Active Subscriptions:{' '}
                   <strong className="font-mono-num">
@@ -1055,29 +1117,29 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               {overview?.quantumAnalytics && (() => {
                 const qa: AdminQuantumAnalytics = overview.quantumAnalytics;
                 const modes = [
-                  { key: 'demo', title: 'Demo Account Performance', badgeClass: 'bg-sky-500/15 text-sky-400', data: qa.demo },
-                  { key: 'real', title: 'Real Broker Performance', badgeClass: 'bg-[#FF444F]/15 text-[#FF444F]', data: qa.real },
+                  { key: 'demo', title: 'Demo Account Performance', badgeClass: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-400', data: qa.demo },
+                  { key: 'real', title: 'Real Broker Performance', badgeClass: 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/15 dark:text-[#FF444F]', data: qa.real },
                 ];
                 return (
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h2 className="font-display text-sm font-bold flex items-center gap-2">
+                        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <BarChart3 className="w-4 h-4 text-[#FF444F]" />
                           Quantum Analyser &amp; DBOT Execution Analytics (Settled Outcomes Only)
                         </h2>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           Strict Demo vs Real isolation · Win Rate = Confirmed Wins / Total Settled Trades · Independent 3-trade &amp; 4-trade reporting cycles
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-2 text-[11px] font-mono-num">
-                        <span className="px-2.5 py-1 rounded bg-white/5 text-slate-300">
+                        <span className="px-2.5 py-1 rounded bg-white border border-slate-200 text-slate-700 dark:bg-white/[0.06] dark:border-white/[0.08] dark:text-slate-300">
                           Predictions: {qa.predictionsCount} (Active {qa.activePredictionsCount} · Expired {qa.expiredPredictionsCount} · Stopped {qa.stoppedPredictionsCount})
                         </span>
-                        <span className="px-2.5 py-1 rounded bg-amber-500/10 text-amber-300">
+                        <span className="px-2.5 py-1 rounded bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-500/10 dark:border-amber-500/20 dark:text-amber-300">
                           Expired Blocked: {qa.blockedExpiredAttemptsCount}
                         </span>
-                        <span className="px-2.5 py-1 rounded bg-white/5 text-slate-300">
+                        <span className="px-2.5 py-1 rounded bg-white border border-slate-200 text-slate-700 dark:bg-white/[0.06] dark:border-white/[0.08] dark:text-slate-300">
                           Runs: Active {qa.activeRunsCount} · Completed {qa.completedRunsCount} · Stopped {qa.stoppedRunsCount}
                         </span>
                       </div>
@@ -1085,77 +1147,77 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       {modes.map(({ key, title, badgeClass, data }) => (
-                        <div key={key} className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D] space-y-3 text-xs">
+                        <div key={key} className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none space-y-3 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="font-display text-sm font-bold">{title}</span>
+                            <span className="font-display text-sm font-bold text-slate-900 dark:text-white">{title}</span>
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${badgeClass}`}>
                               {key}
                             </span>
                           </div>
                           <div className="grid grid-cols-3 gap-2.5">
-                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                              <span className="text-[10px] text-slate-400 block">Settled Win Rate</span>
+                            <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Settled Win Rate</span>
                               <strong className="font-mono-num text-base text-[#00A878]">{data.winRate.toFixed(2)}%</strong>
-                              <span className="text-[10px] text-slate-400 block mt-0.5">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">
                                 {data.wins}W / {data.losses}L ({data.settledTrades} settled)
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                              <span className="text-[10px] text-slate-400 block">Net Profit / Stake</span>
+                            <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Net Profit / Stake</span>
                               <strong className={`font-mono-num text-base ${data.netProfit >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
                                 {data.netProfit >= 0 ? '+' : ''}${data.netProfit.toFixed(2)}
                               </strong>
-                              <span className="text-[10px] text-slate-400 block mt-0.5">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">
                                 Stake ${data.totalStake.toFixed(2)} · Gross ${data.grossPayout.toFixed(2)}
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                              <span className="text-[10px] text-slate-400 block">Pending / Failed</span>
-                              <strong className="font-mono-num text-base text-slate-200">
+                            <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Pending / Failed</span>
+                              <strong className="font-mono-num text-base text-slate-800 dark:text-slate-200">
                                 {data.pendingTrades} / {data.failedAttempts}
                               </strong>
-                              <span className="text-[10px] text-slate-400 block mt-0.5">ROI {data.roiPct.toFixed(2)}%</span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">ROI {data.roiPct.toFixed(2)}%</span>
                             </div>
                           </div>
 
                           <div className="grid grid-cols-2 gap-2.5">
-                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                              <span className="text-[10px] text-slate-400 block">MATCHES (DIGITMATCH)</span>
-                              <span className="font-mono-num font-bold">
+                            <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">MATCHES (DIGITMATCH)</span>
+                              <span className="font-mono-num font-bold text-slate-900 dark:text-white">
                                 {data.matches.winRate.toFixed(2)}% ({data.matches.wins}/{data.matches.settledTrades})
                               </span>
-                              <span className="text-[10px] text-slate-400 block">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
                                 Net {data.matches.netProfit >= 0 ? '+' : ''}${data.matches.netProfit.toFixed(2)}
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                              <span className="text-[10px] text-slate-400 block">DIFFERS (DIGITDIFF)</span>
-                              <span className="font-mono-num font-bold">
+                            <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">DIFFERS (DIGITDIFF)</span>
+                              <span className="font-mono-num font-bold text-slate-900 dark:text-white">
                                 {data.differs.winRate.toFixed(2)}% ({data.differs.wins}/{data.differs.settledTrades})
                               </span>
-                              <span className="text-[10px] text-slate-400 block">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
                                 Net {data.differs.netProfit >= 0 ? '+' : ''}${data.differs.netProfit.toFixed(2)}
                               </span>
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-[#2A2F3D]">
+                          <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-200 dark:border-[#262C3A]">
                             <div>
-                              <span className="text-[10px] text-slate-400 block">3-Trade Cycles (Target &ge; 2/3)</span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">3-Trade Cycles (Target &ge; 2/3)</span>
                               <span className="font-mono-num font-semibold">
                                 {data.reportingCycles.threeTrade.targetHitCount}/{data.reportingCycles.threeTrade.completeCyclesCount} hit · Avg {data.reportingCycles.threeTrade.avgCycleWinRatePct.toFixed(1)}%
                               </span>
                               {data.reportingCycles.threeTrade.remainderTrades > 0 && (
-                                <span className="text-[10px] text-slate-500 block">+{data.reportingCycles.threeTrade.remainderTrades} pending next cycle</span>
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">+{data.reportingCycles.threeTrade.remainderTrades} pending next cycle</span>
                               )}
                             </div>
                             <div>
-                              <span className="text-[10px] text-slate-400 block">4-Trade Cycles (Target &ge; 3/4, Cross-Run)</span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">4-Trade Cycles (Target &ge; 3/4, Cross-Run)</span>
                               <span className="font-mono-num font-semibold">
                                 {data.reportingCycles.fourTrade.targetHitCount}/{data.reportingCycles.fourTrade.completeCyclesCount} hit · Avg {data.reportingCycles.fourTrade.avgCycleWinRatePct.toFixed(1)}%
                               </span>
                               {data.reportingCycles.fourTrade.remainderTrades > 0 && (
-                                <span className="text-[10px] text-slate-500 block">+{data.reportingCycles.fourTrade.remainderTrades} pending next cycle</span>
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">+{data.reportingCycles.fourTrade.remainderTrades} pending next cycle</span>
                               )}
                             </div>
                           </div>
@@ -1164,14 +1226,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </div>
 
                     {qa.perUserBreakdown.length > 0 && (
-                      <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
-                        <div className="px-4 py-3 border-b border-[#2A2F3D] flex items-center justify-between">
-                          <h3 className="font-display text-xs font-bold">Per-User Quantum &amp; DBOT Isolation Breakdown</h3>
-                          <span className="text-[11px] text-slate-400">{qa.perUserBreakdown.length} users</span>
+                      <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
+                        <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] flex items-center justify-between">
+                          <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">Per-User Quantum &amp; DBOT Isolation Breakdown</h3>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">{qa.perUserBreakdown.length} users</span>
                         </div>
                         <table className="w-full text-xs">
                           <thead>
-                            <tr className="border-b border-[#2A2F3D] text-slate-400">
+                            <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                               <th className="text-left px-4 py-2.5">Trader</th>
                               <th className="text-right px-4 py-2.5">Demo Settled (W/L)</th>
                               <th className="text-right px-4 py-2.5">Demo Win % / Net</th>
@@ -1181,12 +1243,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               <th className="text-right px-4 py-2.5">Runs (A/C/S)</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#2A2F3D]">
+                          <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                             {qa.perUserBreakdown.map((u) => (
-                              <tr key={u.userId}>
+                              <tr key={u.userId} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                                 <td className="px-4 py-2.5">
-                                  <strong>{u.fullName}</strong>
-                                  {u.email && <span className="block text-[10px] text-slate-400">{u.email}</span>}
+                                  <strong className="text-slate-900 dark:text-white">{u.fullName}</strong>
+                                  {u.email && <span className="block text-[10px] text-slate-500 dark:text-slate-400">{u.email}</span>}
                                 </td>
                                 <td className="px-4 py-2.5 text-right font-mono-num">
                                   {u.demo.settledTrades} ({u.demo.wins}/{u.demo.losses})
@@ -1221,13 +1283,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       {qa.perInstrumentBreakdown.length > 0 && (
-                        <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2 text-xs">
-                          <h3 className="font-display text-xs font-bold">Instrument Breakdown</h3>
-                          <div className="divide-y divide-[#2A2F3D]">
+                        <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2 text-xs">
+                          <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">Instrument Breakdown</h3>
+                          <div className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                             {qa.perInstrumentBreakdown.map((inst) => (
                               <div key={inst.symbol} className="py-2 flex items-center justify-between font-mono-num">
-                                <span className="font-bold">{inst.symbol}</span>
-                                <span className="text-slate-300">
+                                <span className="font-bold text-slate-900 dark:text-white">{inst.symbol}</span>
+                                <span className="text-slate-600 dark:text-slate-300">
                                   Demo: {inst.demo.wins}/{inst.demo.settledTrades} ({inst.demo.winRate.toFixed(1)}%) · Real: {inst.real.wins}/{inst.real.settledTrades} ({inst.real.winRate.toFixed(1)}%)
                                 </span>
                               </div>
@@ -1237,15 +1299,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       )}
 
                       {qa.recentStakeProgressions.length > 0 && (
-                        <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2 text-xs">
-                          <h3 className="font-display text-xs font-bold">Recent Stake Progression Audit</h3>
-                          <div className="divide-y divide-[#2A2F3D] max-h-56 overflow-y-auto">
+                        <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2 text-xs">
+                          <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">Recent Stake Progression Audit</h3>
+                          <div className="divide-y divide-slate-200 dark:divide-[#262C3A] max-h-56 overflow-y-auto">
                             {qa.recentStakeProgressions.slice(0, 12).map((p: any) => (
                               <div key={p.id} className="py-1.5 flex items-center justify-between font-mono-num text-[11px]">
-                                <span className="text-slate-300 truncate max-w-[200px]">
+                                <span className="text-slate-600 dark:text-slate-300 truncate max-w-[200px]">
                                   {p.user_email || `User #${p.user_id}`} · {p.reason}
                                 </span>
-                                <span className="text-amber-300">
+                                <span className="text-amber-700 dark:text-amber-300">
                                   ${Number(p.previous_stake).toFixed(2)} &rarr; ${Number(p.new_stake).toFixed(2)} ({p.trades_remaining} left)
                                 </span>
                               </div>
@@ -1290,14 +1352,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     flash('Delegated administrator created with assigned RBAC role & devices');
                   });
                 }}
-                className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 space-y-4 text-xs"
+                className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="font-display text-sm font-bold flex items-center gap-2">
+                    <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <UserPlus className="w-4 h-4 text-[#FF444F]" /> Create Delegated Administrator
                     </h2>
-                    <p className="text-slate-400 mt-0.5">
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                       Assign an RBAC role and explicit verified devices. Delegated administrators can only access their assigned device &amp; client scope.
                     </p>
                   </div>
@@ -1310,14 +1372,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Full Name"
                     value={createAdminName}
                     onChange={(e) => setCreateAdminName(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <input
                     type="text"
                     placeholder="Username"
                     value={createAdminUsername}
                     onChange={(e) => setCreateAdminUsername(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <input
                     type="email"
@@ -1325,7 +1387,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Admin Email"
                     value={createAdminEmail}
                     onChange={(e) => setCreateAdminEmail(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <input
                     type="password"
@@ -1334,12 +1396,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Password (min 8 chars)"
                     value={createAdminPassword}
                     onChange={(e) => setCreateAdminPassword(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <select
                     value={createAdminRoleId}
                     onChange={(e) => setCreateAdminRoleId(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   >
                     {rolesList
                       .filter((r: any) => r.slug !== 'super_admin')
@@ -1353,15 +1415,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                 {devicesList.length > 0 && (
                   <div className="space-y-1.5">
-                    <p className="text-[11px] font-semibold text-slate-400">Assign Authorized Devices (optional):</p>
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Assign Authorized Devices (optional):</p>
                     <div className="flex flex-wrap gap-2">
                       {devicesList.map((d: any) => {
                         const checked = createAdminDeviceIds.includes(d.id);
                         return (
                           <label
                             key={d.id}
-                            className={`px-3 py-1.5 rounded-xl border cursor-pointer flex items-center gap-2 ${
-                              checked ? 'bg-[#00A878]/15 border-[#00A878]/40 text-white' : 'bg-[#111319] border-[#2A2F3D] text-slate-300'
+                            className={`px-3 py-1.5 rounded-xl border cursor-pointer flex items-center gap-2 transition-colors ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900 dark:bg-[#00A878]/15 dark:border-[#00A878]/40 dark:text-white'
+                                : 'bg-[#F8FAFC] border-slate-200 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-slate-300'
                             }`}
                           >
                             <input
@@ -1375,7 +1439,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               className="accent-[#00A878]"
                             />
                             <span className="font-mono-num">{d.device_uid}</span>
-                            <span className="text-slate-400">({d.device_name})</span>
+                            <span className="text-slate-500 dark:text-slate-400">({d.device_name})</span>
                           </label>
                         );
                       })}
@@ -1389,23 +1453,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Operational notes (optional)"
                     value={createAdminNotes}
                     onChange={(e) => setCreateAdminNotes(e.target.value)}
-                    className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
-                  <button type="submit" className="px-5 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer">
+                  <button type="submit" className="px-5 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer transition-colors whitespace-nowrap">
                     Create Delegated Admin
                   </button>
                 </div>
               </form>
 
               {/* Administrator Directory */}
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
-                <div className="px-4 py-3 border-b border-[#2A2F3D] flex items-center justify-between text-xs">
-                  <h3 className="font-display font-bold">Administrators ({adminsList.length})</h3>
-                  <span className="text-slate-400">Super Admin + Delegated Operators</span>
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] flex items-center justify-between text-xs">
+                  <h3 className="font-display font-bold text-slate-900 dark:text-white">Administrators ({adminsList.length})</h3>
+                  <span className="text-slate-500 dark:text-slate-400">Super Admin + Delegated Operators</span>
                 </div>
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-b border-[#2A2F3D] text-slate-400">
+                    <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                       <th className="text-left px-4 py-3">Administrator</th>
                       <th className="text-left px-4 py-3">RBAC Role</th>
                       <th className="text-left px-4 py-3">Status</th>
@@ -1414,21 +1478,21 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <th className="text-right px-4 py-3">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2A2F3D]">
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {adminsList.map((adm: any) => (
-                      <tr key={adm.id}>
+                      <tr key={adm.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                         <td className="px-4 py-3">
-                          <p className="font-bold text-white">
-                            {adm.full_name} <span className="text-slate-400 font-normal">@{adm.username}</span>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {adm.full_name} <span className="text-slate-500 dark:text-slate-400 font-normal">@{adm.username || adm.deriv_nickname || 'admin'}</span>
                           </p>
-                          <p className="text-slate-400">{adm.email}</p>
-                          <p className="text-[10px] font-mono-num text-slate-500">
+                          <p className="text-slate-600 dark:text-slate-400">{adm.email}</p>
+                          <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                             Last login: {formatLoginTime(adm.last_login_at)}
                           </p>
                         </td>
                         <td className="px-4 py-3">
                           {adm.role === 'owner' ? (
-                            <span className="px-2.5 py-1 rounded-full bg-[#FF444F]/20 text-[#FF444F] text-[10px] font-bold uppercase">
+                            <span className="px-2.5 py-1 rounded-full bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20 text-[10px] font-bold uppercase whitespace-nowrap">
                               Super Admin (System Owner)
                             </span>
                           ) : (
@@ -1446,7 +1510,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   flash(err instanceof Error ? err.message : 'Role update failed', 'err');
                                 }
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] text-xs"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                             >
                               {rolesList
                                 .filter((r: any) => r.slug !== 'super_admin')
@@ -1462,10 +1526,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               adm.status === 'active'
-                                ? 'bg-[#00A878]/20 text-[#00A878]'
+                                ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
                                 : adm.status === 'suspended'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-[#FF444F]/20 text-[#FF444F]'
+                                  ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                  : 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
                             }`}
                           >
                             {adm.status}
@@ -1473,13 +1537,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         </td>
                         <td className="px-4 py-3">
                           {(adm.assignedDevices || []).length === 0 ? (
-                            <span className="text-slate-500">{adm.role === 'owner' ? 'All / Unrestricted' : 'None assigned'}</span>
+                            <span className="text-slate-500 dark:text-slate-400">{adm.role === 'owner' ? 'All / Unrestricted' : 'None assigned'}</span>
                           ) : (
                             <div className="flex flex-wrap gap-1">
                               {adm.assignedDevices.map((d: any) => (
                                 <span
                                   key={d.device_id}
-                                  className="px-1.5 py-0.5 rounded bg-white/5 border border-[#2A2F3D] font-mono-num text-[10px]"
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 dark:bg-white/[0.06] dark:border-[#262C3A] dark:text-slate-200 font-mono-num text-[10px]"
                                 >
                                   {d.device_uid}
                                 </span>
@@ -1488,7 +1552,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           )}
                         </td>
                         <td className="px-4 py-3 text-right font-mono-num">
-                          <span className="text-white font-bold">{adm.managedClientCount ?? 0}</span> clients ·{' '}
+                          <span className="text-slate-900 dark:text-white font-bold">{adm.managedClientCount ?? 0}</span> clients ·{' '}
                           <span className="text-[#00A878] font-bold">{adm.activeSessionCount ?? 0}</span> active
                         </td>
                         <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
@@ -1502,16 +1566,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 flash(err instanceof Error ? err.message : 'Failed to load activity', 'err');
                               }
                             }}
-                            className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                           >
                             <History className="w-3 h-3" /> Activity
                           </button>
                           <button
                             type="button"
-                            onClick={() => setEditingAdmin({ ...adm, password: '' })}
-                            className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white font-semibold cursor-pointer"
+                            onClick={() => {
+                              setShowEditAdminPw(false);
+                              setEditingAdmin({
+                                ...adm,
+                                username: adm.username || adm.deriv_nickname || '',
+                                password: '',
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            Edit
+                            <KeyRound className="w-3 h-3" /> Edit / Reset
                           </button>
                           {adm.role !== 'owner' && (
                             <>
@@ -1526,7 +1597,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   await loadAllAdminData();
                                   flash(`Administrator ${adm.email} set to ${nextStatus}`);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold cursor-pointer"
+                                className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold cursor-pointer"
                               >
                                 {adm.status === 'suspended' ? 'Reactivate' : 'Suspend'}
                               </button>
@@ -1541,7 +1612,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   await loadAllAdminData();
                                   flash(`Administrator ${adm.email} ${nextStatus}`);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] dark:text-slate-300 cursor-pointer"
                               >
                                 {adm.status === 'deactivated' ? 'Activate' : 'Deactivate'}
                               </button>
@@ -1552,7 +1623,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   await loadAllAdminData();
                                   flash(`Revoked all active sessions for ${adm.email}`);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-[#FF444F]/15 hover:bg-[#FF444F]/25 text-[#FF444F] font-semibold cursor-pointer"
+                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 font-semibold cursor-pointer"
                               >
                                 Revoke Sessions
                               </button>
@@ -1565,7 +1636,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     flash(`Deleted delegated administrator ${adm.email} (clients preserved as pending_verification)`);
                                   })
                                 }
-                                className="p-1 text-[#FF444F] cursor-pointer"
+                                title="Delete administrator"
+                                className="p-1.5 rounded-lg text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/15 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5 inline" />
                               </button>
@@ -1579,10 +1651,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
 
               {/* Dynamic RBAC Role & Permission Manager */}
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 space-y-5 text-xs">
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-5 text-xs">
                 <div>
-                  <h3 className="font-display text-sm font-bold">Dynamic RBAC Roles &amp; Permission Matrix</h3>
-                  <p className="text-slate-400 mt-0.5">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">Dynamic RBAC Roles &amp; Permission Matrix</h3>
+                  <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                     Create custom roles and adjust granular permissions. Updates invalidate security caches immediately.
                   </p>
                 </div>
@@ -1607,7 +1679,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       flash(err instanceof Error ? err.message : 'Failed to create role', 'err');
                     }
                   }}
-                  className="p-4 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-3"
+                  className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-3"
                 >
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
@@ -1616,16 +1688,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       placeholder="Custom Role Name (e.g. Support Desk L2)"
                       value={newRoleName}
                       onChange={(e) => setNewRoleName(e.target.value)}
-                      className="px-3 py-2 rounded-xl bg-[#181C25] border border-[#2A2F3D]"
+                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white"
                     />
                     <input
                       type="text"
                       placeholder="Role Description"
                       value={newRoleDesc}
                       onChange={(e) => setNewRoleDesc(e.target.value)}
-                      className="px-3 py-2 rounded-xl bg-[#181C25] border border-[#2A2F3D]"
+                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white"
                     />
-                    <button type="submit" className="px-4 py-2 rounded-full bg-[#00A878] text-white font-bold cursor-pointer">
+                    <button type="submit" className="px-4 py-2 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white font-bold cursor-pointer">
                       Create Custom Role
                     </button>
                   </div>
@@ -1636,7 +1708,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <label
                           key={p.key}
                           className={`px-2.5 py-1 rounded-lg border cursor-pointer flex items-center gap-1.5 text-[11px] ${
-                            active ? 'bg-[#FF444F]/15 border-[#FF444F]/40 text-white' : 'bg-[#181C25] border-[#2A2F3D] text-slate-400'
+                            active
+                              ? 'bg-rose-50 border-rose-300 text-rose-900 dark:bg-[#FF444F]/15 dark:border-[#FF444F]/40 dark:text-white'
+                              : 'bg-white border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-400'
                           }`}
                         >
                           <input
@@ -1661,24 +1735,24 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     const isSysOwner = role.slug === 'super_admin';
                     const draft = rolePermDrafts[role.id] || role.permissions || [];
                     return (
-                      <div key={role.id} className="p-4 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-3">
+                      <div key={role.id} className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-sm text-white">{role.name}</span>
-                              <span className="px-2 py-0.5 rounded bg-white/5 font-mono-num text-[10px] text-slate-400">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-slate-900 dark:text-white">{role.name}</span>
+                              <span className="px-2 py-0.5 rounded bg-slate-200/70 text-slate-600 dark:bg-white/5 dark:text-slate-400 font-mono-num text-[10px]">
                                 {role.slug}
                               </span>
                               {role.is_system && (
-                                <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                                <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 text-[10px] font-bold">
                                   SYSTEM
                                 </span>
                               )}
-                              <span className="text-[11px] text-slate-400 font-mono-num">
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
                                 · {role.adminCount ?? 0} admin{role.adminCount === 1 ? '' : 's'}
                               </span>
                             </div>
-                            {role.description && <p className="text-slate-400 mt-0.5">{role.description}</p>}
+                            {role.description && <p className="text-slate-500 dark:text-slate-400 mt-0.5">{role.description}</p>}
                           </div>
                           {!isSysOwner && (
                             <div className="flex items-center gap-2">
@@ -1696,7 +1770,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     flash(err instanceof Error ? err.message : 'Save failed', 'err');
                                   }
                                 }}
-                                className="px-3 py-1.5 rounded-lg bg-[#00A878]/20 hover:bg-[#00A878]/30 text-[#00A878] font-bold cursor-pointer"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-bold cursor-pointer"
                               >
                                 Save Permissions
                               </button>
@@ -1712,7 +1786,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       flash(err instanceof Error ? err.message : 'Cannot delete role', 'err');
                                     }
                                   }}
-                                  className="p-1.5 rounded-lg bg-[#FF444F]/15 text-[#FF444F] cursor-pointer"
+                                  className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1732,8 +1806,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   isSysOwner ? 'opacity-80 cursor-default' : 'cursor-pointer'
                                 } ${
                                   has
-                                    ? 'bg-[#00A878]/15 border-[#00A878]/35 text-slate-100'
-                                    : 'bg-[#181C25] border-[#2A2F3D] text-slate-500'
+                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900 dark:bg-[#00A878]/15 dark:border-[#00A878]/35 dark:text-slate-100'
+                                    : 'bg-white border-slate-200 text-slate-500 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-500'
                                 }`}
                               >
                                 <input
@@ -1768,16 +1842,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'devices' && (
             <div className="space-y-6 text-xs">
               {/* Current Browser Verification Banner */}
-              <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <Laptop className={`w-5 h-5 ${browserDeviceStatus.verified ? 'text-[#00A878]' : 'text-amber-400'}`} />
+                  <Laptop className={`w-5 h-5 ${browserDeviceStatus.verified ? 'text-[#00A878]' : 'text-amber-500 dark:text-amber-400'}`} />
                   <div>
-                    <p className="font-bold text-white">
+                    <p className="font-bold text-slate-900 dark:text-white">
                       {browserDeviceStatus.verified && browserDeviceStatus.device
                         ? `Current Browser Verified: ${browserDeviceStatus.device.device_uid} (${browserDeviceStatus.device.device_name})`
                         : 'Current Browser Has No Active Cryptographic Device Credential'}
                     </p>
-                    <p className="text-slate-400">
+                    <p className="text-slate-500 dark:text-slate-400">
                       Device credentials are HMAC-signed HttpOnly cookies validated against hashed credentials in PostgreSQL.
                     </p>
                   </div>
@@ -1785,14 +1859,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 <button
                   type="button"
                   onClick={refreshBrowserDeviceStatus}
-                  className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 font-semibold cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
                 >
                   Re-check Browser Credential
                 </button>
               </div>
 
               {issuedTokenBanner && (
-                <div className="p-4 rounded-2xl bg-[#00A878]/15 border border-[#00A878]/40 space-y-2">
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 dark:bg-[#00A878]/15 dark:border-[#00A878]/40 space-y-2">
                   <div className="flex items-center justify-between">
                     <p className="font-bold text-[#00A878] flex items-center gap-2">
                       <KeyRound className="w-4 h-4" />
@@ -1803,13 +1877,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <button
                       type="button"
                       onClick={() => setIssuedTokenBanner(null)}
-                      className="text-slate-300 hover:text-white cursor-pointer"
+                      className="text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="flex-1 px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-white select-all">
+                    <code className="flex-1 px-3 py-2 rounded-xl bg-white border border-emerald-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num select-all">
                       {issuedTokenBanner.token}
                     </code>
                     <button
@@ -1818,12 +1892,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         navigator.clipboard?.writeText(issuedTokenBanner.token);
                         flash('Enrollment token copied to clipboard');
                       }}
-                      className="px-3.5 py-2 rounded-xl bg-[#00A878] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-[#00A878] hover:bg-[#00966B] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" /> Copy Token
                     </button>
                   </div>
-                  <p className="text-[11px] text-slate-300">
+                  <p className="text-[11px] text-emerald-900 dark:text-slate-300">
                     Copy this token now (it is only hashed on the server and cannot be viewed again). Use “Enroll Device” on the target browser/device
                     {issuedTokenBanner.isReplacement
                       ? ' along with administrator email & password verification.'
@@ -1859,7 +1933,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       flash(err instanceof Error ? err.message : 'Failed to register device', 'err');
                     }
                   }}
-                  className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3"
+                  className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3"
                 >
                   <input
                     type="text"
@@ -1867,12 +1941,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Device Name (e.g. Desk-01 Chrome)"
                     value={newDeviceName}
                     onChange={(e) => setNewDeviceName(e.target.value)}
-                    className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <select
                     value={newDeviceType}
                     onChange={(e) => setNewDeviceType(e.target.value as any)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="browser">Browser</option>
                     <option value="desktop">Desktop</option>
@@ -1882,7 +1956,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   <select
                     value={newDeviceAdminId}
                     onChange={(e) => setNewDeviceAdminId(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="">Assign Later</option>
                     {adminsList.map((a: any) => (
@@ -1891,21 +1965,21 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       </option>
                     ))}
                   </select>
-                  <button type="submit" className="px-4 py-2 rounded-full bg-[#FF444F] text-white font-bold cursor-pointer">
+                  <button type="submit" className="px-4 py-2 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer">
                     + Register Device
                   </button>
                 </form>
               )}
 
               {/* Registered Devices List */}
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
-                <div className="px-4 py-3 border-b border-[#2A2F3D] flex items-center justify-between">
-                  <h3 className="font-display font-bold">Registered Devices ({devicesList.length})</h3>
-                  <span className="text-slate-400">Cryptographic Device Registry</span>
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] flex items-center justify-between gap-2">
+                  <h3 className="font-display font-bold text-slate-900 dark:text-white">Registered Devices ({devicesList.length})</h3>
+                  <span className="text-slate-500 dark:text-slate-400">Cryptographic Device Registry</span>
                 </div>
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-b border-[#2A2F3D] text-slate-400">
+                    <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                       <th className="text-left px-4 py-3">Device UID / Name</th>
                       <th className="text-left px-4 py-3">Verification</th>
                       <th className="text-left px-4 py-3">Assigned Admins</th>
@@ -1913,196 +1987,212 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <th className="text-right px-4 py-3">Controls</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2A2F3D]">
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {devicesList.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
+                        <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                           No registered devices found.
                         </td>
                       </tr>
                     ) : (
-                      devicesList.map((d: any) => (
-                        <tr key={d.id}>
-                          <td className="px-4 py-3">
-                            <p className="font-mono-num font-bold text-white">{d.device_uid}</p>
-                            <p className="text-slate-300">{d.device_name}</p>
-                            <p className="text-[10px] text-slate-500 uppercase">
-                              {d.device_type} · {d.platform}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="flex flex-col gap-1 items-start">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  d.verification_status === 'verified' && d.is_active
-                                    ? 'bg-[#00A878]/20 text-[#00A878]'
-                                    : d.verification_status === 'revoked' || !d.is_active
-                                      ? 'bg-[#FF444F]/20 text-[#FF444F]'
-                                      : 'bg-amber-500/20 text-amber-300'
-                                }`}
-                              >
-                                {!d.is_active && d.verification_status !== 'revoked' ? 'inactive' : d.verification_status}
-                              </span>
-                              <span className="text-[10px] font-mono-num text-slate-400">
-                                IP: {d.last_ip || '—'}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 min-w-[230px]">
-                            <div className="space-y-1.5">
-                              <div className="flex flex-wrap gap-1">
-                                {(d.assignedAdmins || []).length === 0 ? (
-                                  <span className="text-slate-500">Unassigned</span>
-                                ) : (
-                                  d.assignedAdmins.map((ad: any) => (
-                                    <span
-                                      key={ad.admin_user_id}
-                                      className="px-2 py-0.5 rounded bg-white/5 border border-[#2A2F3D] text-[10px]"
+                      devicesList.map((d: any) => {
+                        const isRevokedOrInactive =
+                          d.verification_status === 'revoked' || !d.is_active || Boolean(d.revoked_at);
+                        const isUnverified = d.verification_status !== 'verified';
+                        const canDeleteDevice = isSuperAdmin && (isRevokedOrInactive || isUnverified);
+                        return (
+                          <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                            <td className="px-4 py-3">
+                              <p className="font-mono-num font-bold text-slate-900 dark:text-white">{d.device_uid}</p>
+                              <p className="text-slate-700 dark:text-slate-300">{d.device_name}</p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase">
+                                {d.device_type} · {d.platform}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex flex-col gap-1 items-start">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    d.verification_status === 'verified' && d.is_active
+                                      ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                                      : d.verification_status === 'revoked' || !d.is_active
+                                        ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {!d.is_active && d.verification_status !== 'revoked' ? 'inactive' : d.verification_status}
+                                </span>
+                                <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                                  IP: {d.last_ip || '—'}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 min-w-[230px]">
+                              <div className="space-y-1.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {(d.assignedAdmins || []).length === 0 ? (
+                                    <span className="text-slate-500 dark:text-slate-400">Unassigned</span>
+                                  ) : (
+                                    d.assignedAdmins.map((ad: any) => (
+                                      <span
+                                        key={ad.admin_user_id}
+                                        className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 dark:bg-white/[0.06] dark:border-[#262C3A] dark:text-slate-200 text-[10px]"
+                                      >
+                                        {ad.email}
+                                      </span>
+                                    ))
+                                  )}
+                                </div>
+                                {isSuperAdmin && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <select
+                                      value={deviceAssignTarget[d.id] || ''}
+                                      onChange={(e) =>
+                                        setDeviceAssignTarget((prev) => ({ ...prev, [d.id]: e.target.value }))
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-[11px]"
                                     >
-                                      {ad.email}
-                                    </span>
-                                  ))
+                                      <option value="">Select Admin...</option>
+                                      {adminsList.map((a: any) => (
+                                        <option key={a.id} value={a.id}>
+                                          {a.email}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const targetId = Number(deviceAssignTarget[d.id]);
+                                        if (!targetId) return;
+                                        await adminFetch(`/api/admin/devices/${d.id}/assign`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({ adminUserId: targetId }),
+                                        });
+                                        await loadAllAdminData();
+                                        flash(`Assigned ${d.device_uid}`);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold cursor-pointer"
+                                    >
+                                      Add Assign
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const targetId = Number(deviceAssignTarget[d.id]);
+                                        if (!targetId) return;
+                                        await adminFetch(`/api/admin/devices/${d.id}/reassign`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({
+                                            newAdminId: targetId,
+                                            transferClients: deviceReassignTransfer[d.id] !== false,
+                                          }),
+                                        });
+                                        await loadAllAdminData();
+                                        flash(`Reassigned ${d.device_uid}`);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold cursor-pointer"
+                                    >
+                                      Reassign
+                                    </button>
+                                    <label className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={deviceReassignTransfer[d.id] !== false}
+                                        onChange={(e) =>
+                                          setDeviceReassignTransfer((prev) => ({ ...prev, [d.id]: e.target.checked }))
+                                        }
+                                        className="accent-[#00A878]"
+                                      />
+                                      Transfer Clients
+                                    </label>
+                                  </div>
                                 )}
                               </div>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono-num">
+                              <p className="font-bold text-slate-900 dark:text-white">{d.connectedClientCount ?? 0} clients</p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">{formatLoginTime(d.last_seen_at)}</p>
+                            </td>
+                            <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const hist = await adminFetch<{ logs: any[] }>(`/api/admin/devices/${d.id}/history`);
+                                    setDeviceHistoryModal({ device: d, logs: hist.logs || [] });
+                                  } catch (err) {
+                                    flash(err instanceof Error ? err.message : 'Failed to load history', 'err');
+                                  }
+                                }}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <History className="w-3 h-3" /> History
+                              </button>
                               {isSuperAdmin && (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <select
-                                    value={deviceAssignTarget[d.id] || ''}
-                                    onChange={(e) =>
-                                      setDeviceAssignTarget((prev) => ({ ...prev, [d.id]: e.target.value }))
-                                    }
-                                    className="px-2 py-1 rounded-lg bg-[#111319] border border-[#2A2F3D] text-[11px]"
-                                  >
-                                    <option value="">Select Admin...</option>
-                                    {adminsList.map((a: any) => (
-                                      <option key={a.id} value={a.id}>
-                                        {a.email}
-                                      </option>
-                                    ))}
-                                  </select>
+                                <>
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const targetId = Number(deviceAssignTarget[d.id]);
-                                      if (!targetId) return;
-                                      await adminFetch(`/api/admin/devices/${d.id}/assign`, {
-                                        method: 'POST',
-                                        body: JSON.stringify({ adminUserId: targetId }),
+                                      const tok = await adminFetch<{ enrollmentToken: string; isReplacement: boolean }>(
+                                        `/api/admin/devices/${d.id}/enrollment-token`,
+                                        { method: 'POST' }
+                                      );
+                                      setIssuedTokenBanner({
+                                        deviceUid: d.device_uid,
+                                        token: tok.enrollmentToken,
+                                        isReplacement: tok.isReplacement,
                                       });
                                       await loadAllAdminData();
-                                      flash(`Assigned ${d.device_uid}`);
+                                      flash(`Issued enrollment token for ${d.device_uid}`);
                                     }}
-                                    className="px-2 py-1 rounded-lg bg-[#00A878]/15 text-[#00A878] font-semibold cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold cursor-pointer"
                                   >
-                                    Add Assign
+                                    Token
                                   </button>
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const targetId = Number(deviceAssignTarget[d.id]);
-                                      if (!targetId) return;
-                                      await adminFetch(`/api/admin/devices/${d.id}/reassign`, {
-                                        method: 'POST',
-                                        body: JSON.stringify({
-                                          newAdminId: targetId,
-                                          transferClients: deviceReassignTransfer[d.id] !== false,
-                                        }),
+                                      await adminFetch(`/api/admin/devices/${d.id}/status`, {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({ is_active: !d.is_active }),
                                       });
                                       await loadAllAdminData();
-                                      flash(`Reassigned ${d.device_uid}`);
+                                      flash(`${d.device_uid} ${!d.is_active ? 'activated' : 'deactivated'}`);
                                     }}
-                                    className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 font-semibold cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] dark:text-slate-200 cursor-pointer"
                                   >
-                                    Reassign
+                                    {d.is_active ? 'Deactivate' : 'Activate'}
                                   </button>
-                                  <label className="flex items-center gap-1 text-[10px] text-slate-400 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={deviceReassignTransfer[d.id] !== false}
-                                      onChange={(e) =>
-                                        setDeviceReassignTransfer((prev) => ({ ...prev, [d.id]: e.target.checked }))
-                                      }
-                                      className="accent-[#00A878]"
-                                    />
-                                    Transfer Clients
-                                  </label>
-                                </div>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await adminFetch(`/api/admin/devices/${d.id}/revoke`, {
+                                        method: 'POST',
+                                        body: JSON.stringify({ reason: 'Super Admin device revocation' }),
+                                      });
+                                      await loadAllAdminData();
+                                      flash(`Device ${d.device_uid} revoked & sessions terminated`);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Ban className="w-3 h-3" /> Revoke
+                                  </button>
+                                  {canDeleteDevice && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingDevice(d)}
+                                      title="Permanently delete unverified or revoked device"
+                                      className="px-2 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 dark:text-[#FF444F] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" /> Delete
+                                    </button>
+                                  )}
+                                </>
                               )}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono-num">
-                            <p className="font-bold text-white">{d.connectedClientCount ?? 0} clients</p>
-                            <p className="text-[10px] text-slate-400">{formatLoginTime(d.last_seen_at)}</p>
-                          </td>
-                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const hist = await adminFetch<{ logs: any[] }>(`/api/admin/devices/${d.id}/history`);
-                                  setDeviceHistoryModal({ device: d, logs: hist.logs || [] });
-                                } catch (err) {
-                                  flash(err instanceof Error ? err.message : 'Failed to load history', 'err');
-                                }
-                              }}
-                              className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <History className="w-3 h-3" /> History
-                            </button>
-                            {isSuperAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const tok = await adminFetch<{ enrollmentToken: string; isReplacement: boolean }>(
-                                      `/api/admin/devices/${d.id}/enrollment-token`,
-                                      { method: 'POST' }
-                                    );
-                                    setIssuedTokenBanner({
-                                      deviceUid: d.device_uid,
-                                      token: tok.enrollmentToken,
-                                      isReplacement: tok.isReplacement,
-                                    });
-                                    await loadAllAdminData();
-                                    flash(`Issued enrollment token for ${d.device_uid}`);
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-[#00A878]/15 hover:bg-[#00A878]/25 text-[#00A878] font-semibold cursor-pointer"
-                                >
-                                  Token
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminFetch(`/api/admin/devices/${d.id}/status`, {
-                                      method: 'PATCH',
-                                      body: JSON.stringify({ is_active: !d.is_active }),
-                                    });
-                                    await loadAllAdminData();
-                                    flash(`${d.device_uid} ${!d.is_active ? 'activated' : 'deactivated'}`);
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 cursor-pointer"
-                                >
-                                  {d.is_active ? 'Deactivate' : 'Activate'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminFetch(`/api/admin/devices/${d.id}/revoke`, {
-                                      method: 'POST',
-                                      body: JSON.stringify({ reason: 'Super Admin device revocation' }),
-                                    });
-                                    await loadAllAdminData();
-                                    flash(`Device ${d.device_uid} revoked & sessions terminated`);
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-[#FF444F]/15 hover:bg-[#FF444F]/25 text-[#FF444F] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Ban className="w-3 h-3" /> Revoke
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -2110,14 +2200,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
               {/* Super Admin Client Ownership Management */}
               {isSuperAdmin && (
-                <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-3">
+                <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="font-display text-sm font-bold flex items-center gap-2">
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                         <UserCheck className="w-4 h-4 text-[#00A878]" /> Client Ownership &amp; Verification Registry ({ownershipClients.length})
                       </h3>
-                      <p className="text-slate-400">
-                        Legacy or unmapped clients remain in <span className="font-mono-num text-amber-300">pending_verification</span> until explicitly assigned to an administrator/device.
+                      <p className="text-slate-500 dark:text-slate-400">
+                        Legacy or unmapped clients remain in <span className="font-mono-num text-amber-700 dark:text-amber-300">pending_verification</span> until explicitly assigned to an administrator/device.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2126,12 +2216,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         placeholder="Search client email/name..."
                         value={ownershipSearch}
                         onChange={(e) => setOwnershipSearch(e.target.value)}
-                        className="px-3 py-1.5 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                        className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                       />
                       <select
                         value={ownershipFilter}
                         onChange={(e) => setOwnershipFilter(e.target.value as any)}
-                        className="px-3 py-1.5 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                        className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                       >
                         <option value="all">All Clients</option>
                         <option value="verified">Verified Only</option>
@@ -2143,7 +2233,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="border-b border-[#2A2F3D] text-slate-400">
+                        <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                           <th className="text-left px-3 py-2.5">Client Trader</th>
                           <th className="text-left px-3 py-2.5">Ownership Status</th>
                           <th className="text-left px-3 py-2.5">Originating Device</th>
@@ -2151,7 +2241,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <th className="text-right px-3 py-2.5">Reassign Ownership</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#2A2F3D]">
+                      <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {ownershipClients
                           .filter((c: any) => {
                             if (ownershipFilter !== 'all' && c.ownership_verification_status !== ownershipFilter) return false;
@@ -2164,17 +2254,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             );
                           })
                           .map((c: any) => (
-                            <tr key={c.id}>
+                            <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                               <td className="px-3 py-2.5">
-                                <p className="font-bold text-white">{c.full_name}</p>
-                                <p className="text-slate-400">{c.email}</p>
+                                <p className="font-bold text-slate-900 dark:text-white">{c.full_name}</p>
+                                <p className="text-slate-500 dark:text-slate-400">{c.email}</p>
                               </td>
                               <td className="px-3 py-2.5">
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                                     c.ownership_verification_status === 'verified'
-                                      ? 'bg-[#00A878]/20 text-[#00A878]'
-                                      : 'bg-amber-500/20 text-amber-300'
+                                      ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                                      : 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
                                   }`}
                                 >
                                   {c.ownership_verification_status}
@@ -2191,7 +2281,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     onChange={(e) =>
                                       setClientReassignAdmin((prev) => ({ ...prev, [c.id]: e.target.value }))
                                     }
-                                    className="px-2 py-1 rounded-lg bg-[#111319] border border-[#2A2F3D]"
+                                    className="px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                                   >
                                     <option value="">Unassigned (Pending)</option>
                                     {adminsList.map((a: any) => (
@@ -2205,7 +2295,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     onChange={(e) =>
                                       setClientReassignDevice((prev) => ({ ...prev, [c.id]: e.target.value }))
                                     }
-                                    className="px-2 py-1 rounded-lg bg-[#111319] border border-[#2A2F3D]"
+                                    className="px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                                   >
                                     <option value="">Keep Device</option>
                                     {devicesList.map((d: any) => (
@@ -2229,7 +2319,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       await loadAllAdminData();
                                       flash(`Updated ownership for ${c.email}`);
                                     }}
-                                    className="px-2.5 py-1 rounded-lg bg-[#FF444F]/20 hover:bg-[#FF444F]/30 text-[#FF444F] font-semibold cursor-pointer"
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer"
                                   >
                                     Save
                                   </button>
@@ -2245,20 +2335,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
               {/* Super Admin Active Login Sessions Monitor */}
               {isSuperAdmin && (
-                <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-3">
+                <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="font-display text-sm font-bold flex items-center gap-2">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Clock className="w-4 h-4 text-[#FF444F]" /> Administrator Login Sessions ({sessionsList.length})
                     </h3>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#2A2F3D]">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {sessionsList.map((s: any) => (
                       <div key={s.session_jti} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <p className="font-bold text-white">
-                            {s.admin_email} <span className="text-[10px] uppercase text-slate-400">({s.admin_role})</span>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {s.admin_email} <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400">({s.admin_role})</span>
                           </p>
-                          <p className="text-[11px] font-mono-num text-slate-400">
+                          <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                             Device: {s.device_uid || 'Super Admin Bypass'} · IP: {s.ip_address || '—'} ·{' '}
                             {formatLoginTime(s.created_at)}
                           </p>
@@ -2267,8 +2357,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               s.status === 'active' && !s.revoked_at
-                                ? 'bg-[#00A878]/20 text-[#00A878]'
-                                : 'bg-[#FF444F]/20 text-[#FF444F]'
+                                ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                                : 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
                             }`}
                           >
                             {s.revoked_at ? `revoked (${s.revoke_reason || ''})` : s.status}
@@ -2283,7 +2373,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 await loadAllAdminData();
                                 flash('Session revoked');
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-[#FF444F]/15 hover:bg-[#FF444F]/25 text-[#FF444F] font-semibold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 font-semibold cursor-pointer"
                             >
                               Revoke
                             </button>
@@ -2301,35 +2391,35 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'commissions' && isSuperAdmin && commData && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                  <p className="text-xs text-slate-400">Live Deriv App Markup (USD)</p>
+                <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Live Deriv App Markup (USD)</p>
                   <p className="font-mono-num tabular-nums text-2xl font-bold text-[#00A878] mt-1">
                     ${Number(commData.markupStatistics?.total_app_markup_usd || 0).toFixed(2)}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-1.5 font-mono-num tabular-nums">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 font-mono-num tabular-nums">
                     {commData.dateFrom} → {commData.dateTo} · {commData.diagnostics?.restVerified ? 'Live Deriv REST' : 'Awaiting Token'}
                   </p>
                 </div>
-                <div className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                  <p className="text-xs text-slate-400">Deriv App Volume &amp; Activity</p>
-                  <p className="font-mono-num tabular-nums text-2xl font-bold mt-1">
+                <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Deriv App Volume &amp; Activity</p>
+                  <p className="font-mono-num tabular-nums text-2xl font-bold text-slate-900 dark:text-white mt-1">
                     ${Number(commData.markupStatistics?.total_volume_usd || 0).toFixed(2)}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-1.5 font-mono-num tabular-nums">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 font-mono-num tabular-nums">
                     {commData.markupStatistics?.total_transactions_count || 0} contracts · {commData.markupStatistics?.total_client_count || 0} clients
                   </p>
                   <p className="text-[10px] text-slate-500 mt-1 font-mono-num tabular-nums">
                     Local terminal volume: ${Number(commData.localDerivVolumeUsd || 0).toFixed(2)} ({commData.localDerivTradeCount || 0} trades)
                   </p>
                 </div>
-                <div className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                  <p className="text-xs text-slate-400">Diagnostics &amp; Payout Workflow</p>
-                  <div className="mt-2 space-y-1.5 text-xs">
+                <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Diagnostics &amp; Payout Workflow</p>
+                  <div className="mt-2 space-y-1.5 text-xs text-slate-700 dark:text-slate-200">
                     <p className="flex items-center gap-1.5">
                       {commData.diagnostics?.restVerified ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#00A878] shrink-0" />
                       ) : (
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
                       )}
                       <span>
                         {commData.diagnostics?.restVerified
@@ -2350,15 +2440,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       </span>
                     </p>
                     {commData.diagnostics?.liveError && (
-                      <p className="text-[11px] text-amber-300 mt-1 break-words">{commData.diagnostics.liveError}</p>
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1 break-words">{commData.diagnostics.liveError}</p>
                     )}
-                    <p className="text-[10px] text-slate-400 pt-1 leading-relaxed">
-                      1) Create an Owner Token with <span className="font-mono text-slate-300">application_read</span> scope at{' '}
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 pt-1 leading-relaxed">
+                      1) Create an Owner Token with <span className="font-mono text-slate-700 dark:text-slate-300">application_read</span> scope at{' '}
                       <a
                         href="https://developers.deriv.com/"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="underline text-slate-200 hover:text-white"
+                        className="underline text-slate-800 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white"
                       >
                         developers.deriv.com
                       </a>{' '}
@@ -2367,7 +2457,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         href="https://app.deriv.com/cashier"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="underline text-slate-200 hover:text-white"
+                        className="underline text-slate-800 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white"
                       >
                         Deriv Cashier
                       </a>
@@ -2378,28 +2468,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
 
               {/* Stream 2: Dual-Commission Partner Referral & Crypto Exchange RevShare */}
-              <div className="p-5 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#FF444F]/15 text-[#FF444F] text-[10px] font-bold uppercase">
+                    <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/15 text-[10px] font-bold uppercase">
                       Stream 2 · Deriv Partner Program
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#00A878]/15 text-[#00A878] text-[10px] font-bold">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/15 text-[10px] font-bold">
                       {Number(commData.config?.affiliateTierRate ?? 30)}% RevShare (Spot, Futures, Options, CFDs)
                     </span>
                   </div>
-                  <p className="text-sm font-bold text-white">
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">
                     Dual-Commission Referral Attribution Active alongside App ID Markup
                   </p>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     New traders who register via your Partner link earn{' '}
-                    <strong className="text-white">{Number(commData.config?.affiliateTierRate ?? 30)}% Partner Commission</strong> on Crypto Exchange spot &amp; futures, Options, and CFDs — in addition to App ID ({derivAppId || 'configured'}) markup commissions.
+                    <strong className="text-slate-900 dark:text-white">{Number(commData.config?.affiliateTierRate ?? 30)}% Partner Commission</strong> on Crypto Exchange spot &amp; futures, Options, and CFDs — in addition to App ID ({derivAppId || 'configured'}) markup commissions.
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                  <div className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs font-mono-num">
+                  <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs font-mono-num">
                     <span className="text-[10px] text-slate-500 block">Partner Code</span>
-                    <strong className="text-white">{commData.config?.affiliateCode || affiliateCode}</strong>
+                    <strong className="text-slate-900 dark:text-white">{commData.config?.affiliateCode || affiliateCode}</strong>
                   </div>
                   <button
                     type="button"
@@ -2407,7 +2497,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       navigator.clipboard?.writeText(commData.config?.affiliateLink || affiliateLink);
                       flash('Partner referral link copied');
                     }}
-                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" /> Copy Link
                   </button>
@@ -2423,28 +2513,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
 
               {Array.isArray(commData.markupStatistics?.breakdown) && commData.markupStatistics.breakdown.length > 0 && (
-                <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
-                  <div className="px-4 py-3 border-b border-[#2A2F3D] flex items-center justify-between">
-                    <h3 className="font-display text-xs font-bold uppercase tracking-wider text-slate-300">
+                <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] flex items-center justify-between">
+                    <h3 className="font-display text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                       Deriv Application Breakdown
                     </h3>
-                    <span className="text-[11px] font-mono-num text-slate-400">
+                    <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                       {commData.markupStatistics.breakdown.length} entries
                     </span>
                   </div>
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="border-b border-[#2A2F3D] text-slate-400">
+                      <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                         <th className="text-left px-4 py-2.5">App / Period</th>
                         <th className="text-right px-4 py-2.5">Contracts</th>
                         <th className="text-right px-4 py-2.5">Volume (USD)</th>
                         <th className="text-right px-4 py-2.5">App Markup (USD)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#2A2F3D]">
+                    <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                       {commData.markupStatistics.breakdown.map((row: any, idx: number) => (
-                        <tr key={idx}>
-                          <td className="px-4 py-2.5 font-mono-num">
+                        <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                          <td className="px-4 py-2.5 font-mono-num text-slate-900 dark:text-white">
                             {row.app_name || row.name || row.date || row.app_id || row.id || `Entry #${idx + 1}`}
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono-num tabular-nums">
@@ -2463,23 +2553,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-3 bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4">
+              <div className="flex flex-wrap items-center gap-3 bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4">
                 <input
                   type="date"
                   value={dateFrom}
                   onChange={(e) => setDateFrom(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                  className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                 />
                 <input
                   type="date"
                   value={dateTo}
                   onChange={(e) => setDateTo(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                  className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                 />
                 <button
                   type="button"
                   onClick={loadAllAdminData}
-                  className="px-4 py-2 rounded-full bg-[#FF444F] text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer"
                 >
                   Apply Date Filter
                 </button>
@@ -2512,61 +2602,61 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     flash(err instanceof Error ? err.message : 'Save failed', 'err');
                   }
                 }}
-                className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4"
+                className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4"
               >
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Deriv App ID</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Deriv App ID</label>
                   <input
                     type="text"
                     placeholder="e.g. 34ZNHHLmmHMEpuNcPbnzg"
                     value={derivAppId}
                     onChange={(e) => setDerivAppId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                   />
                   <p className="text-[10px] text-slate-500 mt-1">
                     Enter your App ID from developers.deriv.com (supports modern alphanumeric IDs or legacy numeric IDs; never paste an OAuth client secret).
                   </p>
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">App Markup %</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">App Markup %</label>
                   <input
                     type="number"
                     step="0.1"
                     value={markupPct}
                     onChange={(e) => setMarkupPct(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Partner / Affiliate Referral Link</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Partner / Affiliate Referral Link</label>
                   <input
                     type="text"
                     value={affiliateLink}
                     onChange={(e) => setAffiliateLink(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Partner Referral Code &amp; RevShare %</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Partner Referral Code &amp; RevShare %</label>
                   <div className="grid grid-cols-3 gap-2">
                     <input
                       type="text"
                       placeholder="VNMH2VHBRTFN"
                       value={affiliateCode}
                       onChange={(e) => setAffiliateCode(e.target.value)}
-                      className="col-span-2 px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                      className="col-span-2 px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                     />
                     <input
                       type="number"
                       step="1"
                       value={affiliateTier}
                       onChange={(e) => setAffiliateTier(e.target.value)}
-                      className="px-3 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm text-center"
+                      className="px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm text-center"
                     />
                   </div>
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-xs text-slate-400 mb-1">
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
                     Owner Personal Access / OAuth Token (application_read)
                   </label>
                   <input
@@ -2578,11 +2668,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     }
                     value={ownerAdminToken}
                     onChange={(e) => setOwnerAdminToken(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
                 <div className="md:col-span-2">
-                  <button type="submit" className="px-6 py-2.5 rounded-full bg-[#00A878] text-xs font-bold cursor-pointer">
+                  <button type="submit" className="px-6 py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white text-xs font-bold cursor-pointer">
                     Save Markup &amp; Affiliate Config
                   </button>
                 </div>
@@ -2837,37 +2927,37 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           flash(err instanceof Error ? err.message : 'Failed', 'err');
                         }
                       }}
-                      className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-3"
+                      className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-3"
                     >
                       <div className="flex items-center justify-between">
-                        <p className="text-xs font-bold text-white">Create Trader Account</p>
-                        <span className="text-[11px] text-slate-400">Scoped to active admin &amp; device</span>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">Create Trader Account</p>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Scoped to active admin &amp; device</span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">Trader Email</label>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Trader Email</label>
                           <input
                             type="email"
                             required
                             placeholder="trader@example.com"
                             value={newUserEmail}
                             onChange={(e) => setNewUserEmail(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">Full Name</label>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Full Name</label>
                           <input
                             type="text"
                             required
                             placeholder="Full Name"
                             value={newUserName}
                             onChange={(e) => setNewUserName(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">Login Password</label>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Login Password</label>
                           <input
                             type="password"
                             required
@@ -2875,11 +2965,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             placeholder="Min 6 characters"
                             value={newUserPassword}
                             onChange={(e) => setNewUserPassword(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">Initial Demo USD (Mock)</label>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Initial Demo USD (Mock)</label>
                           <input
                             type="number"
                             min="0"
@@ -2887,7 +2977,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             placeholder="10000"
                             value={newUserBal}
                             onChange={(e) => setNewUserBal(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-xs text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
                           />
                         </div>
                         <button
@@ -2901,7 +2991,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   )}
 
                   {/* Search, Filter & Export Bar */}
-                  <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
                     <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
                       {hasPerm('users.search') && (
                         <div className="relative flex-1 min-w-[190px]">
@@ -2911,14 +3001,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             placeholder="Search by trader name, email, or client ID..."
                             value={userSearch}
                             onChange={(e) => setUserSearch(e.target.value)}
-                            className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                            className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                           />
                         </div>
                       )}
                       <select
                         value={userStatusFilter}
                         onChange={(e) => setUserStatusFilter(e.target.value as any)}
-                        className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                        className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                       >
                         <option value="all">All Statuses</option>
                         <option value="active">Active Only</option>
@@ -2932,7 +3022,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           type="button"
                           disabled={busyAction === 'bulk-sync-deriv' || filteredUsers.length === 0}
                           onClick={handleBulkSyncDeriv}
-                          className="px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 dark:border-sky-500/30 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'bulk-sync-deriv' ? 'animate-spin' : ''}`} />
                           {busyAction === 'bulk-sync-deriv' ? 'Bulk Syncing...' : 'Bulk Sync Live Deriv'}
@@ -2942,12 +3032,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <button
                           type="button"
                           onClick={() => handleDownloadExport('/api/admin/users/export?format=csv', 'deriv-scoped-users.csv')}
-                          className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5" /> Export CSV
                         </button>
                       )}
-                      <span className="text-slate-400 font-mono-num whitespace-nowrap px-1">
+                      <span className="text-slate-500 dark:text-slate-400 font-mono-num whitespace-nowrap px-1">
                         {filteredUsers.length} trader{filteredUsers.length === 1 ? '' : 's'}
                       </span>
                     </div>
@@ -2956,7 +3046,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   {/* Mobile Responsive Cards for Users CRUD */}
                   <div className="md:hidden space-y-3">
                     {filteredUsers.length === 0 ? (
-                      <div className="p-6 rounded-2xl bg-[#181C25] border border-[#2A2F3D] text-center text-xs text-slate-400">
+                      <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none text-center text-xs text-slate-500 dark:text-slate-400">
                         No trader accounts match your filter.
                       </div>
                     ) : (
@@ -2988,9 +3078,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         );
 
                         return (
-                          <div key={u.id} className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] space-y-3 text-xs">
+                          <div key={u.id} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none space-y-3 text-xs">
                             {/* Top Identity + Status */}
-                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#2A2F3D]">
+                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-[#262C3A]">
                               <div className="min-w-0 flex-1 space-y-1.5">
                                 {hasPerm('users.edit') ? (
                                   <div className="flex items-center gap-1.5">
@@ -2999,7 +3089,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       value={userNames[u.id] ?? u.full_name ?? ''}
                                       onChange={(e) => setUserNames((prev) => ({ ...prev, [u.id]: e.target.value }))}
                                       placeholder="Display Profile Name"
-                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-bold text-xs text-white"
+                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-bold text-xs"
                                     />
                                     <button
                                       type="button"
@@ -3024,18 +3114,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           setBusyAction(null);
                                         }
                                       }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                                     >
                                       {busyAction === `uname-${u.id}` ? '...' : 'Save Name'}
                                     </button>
                                   </div>
                                 ) : (
-                                  <p className="font-bold text-sm text-white truncate">{u.full_name}</p>
+                                  <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.full_name}</p>
                                 )}
-                                <p className="text-slate-300 truncate">
+                                <p className="text-slate-600 dark:text-slate-300 truncate">
                                   {u.email} · {u.preferred_currency || 'USD'}
                                 </p>
-                                <p className="text-[11px] text-slate-400 font-mono-num">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
                                   Last login: {formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}
                                   {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
                                 </p>
@@ -3048,13 +3138,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               <div className="flex flex-col items-end gap-1 shrink-0">
                                 <span
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                                    u.status === 'active' ? 'bg-[#00A878]/15 text-[#00A878]' : 'bg-[#FF444F]/15 text-[#FF444F]'
+                                    u.status === 'active'
+                                      ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/15'
+                                      : 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/15'
                                   }`}
                                 >
                                   {u.status}
                                 </span>
                                 {u.trading_suspended && (
-                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/20 text-amber-300">
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
                                     FROZEN
                                   </span>
                                 )}
@@ -3062,13 +3154,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </div>
 
                             {/* Real Account Section */}
-                            <div className="p-3 rounded-xl bg-[#111319] border border-[#FF444F]/25 space-y-2.5">
+                            <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/25 space-y-2.5">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
                                   <span className="text-[10px] font-bold uppercase tracking-wider text-[#FF444F] block">
                                     Real Mode ({matchedReal.length} Deriv)
                                   </span>
-                                  <span className="text-[10px] font-mono-num text-slate-400">
+                                  <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                                     {matchedReal.length > 0
                                       ? `Deriv Total: $${realDerivSum.toFixed(2)}`
                                       : 'No Real Deriv linked'}
@@ -3078,8 +3170,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   <span
                                     className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
                                       !realIsLocked && matchedReal.length > 0
-                                        ? 'bg-sky-500/15 text-sky-300'
-                                        : 'bg-amber-500/15 text-amber-300'
+                                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                                     }`}
                                   >
                                     {!realIsLocked && matchedReal.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
@@ -3091,8 +3183,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       onClick={() => handleToggleTradingModeLock(u.id, 'real', !realIsLocked, u.email)}
                                       className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                                         realIsLocked
-                                          ? 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-300'
-                                          : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300'
+                                          ? 'bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 dark:text-sky-300'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300'
                                       }`}
                                     >
                                       {realIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
@@ -3103,7 +3195,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               </div>
 
                               <div className="space-y-1">
-                                <label className="block text-[10px] text-slate-400">
+                                <label className="block text-[10px] text-slate-500 dark:text-slate-400">
                                   Main USD Wallet (DB Mock Override)
                                 </label>
                                 <div className="flex items-center gap-1.5">
@@ -3114,7 +3206,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     disabled={!hasPerm('users.edit')}
                                     value={realBalances[u.id] ?? rwParsed.main_usd.toFixed(2)}
                                     onChange={(e) => setRealBalances((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num text-right text-xs text-white disabled:opacity-70"
+                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
                                   />
                                   {hasPerm('users.edit') && (
                                     <>
@@ -3138,7 +3230,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           });
                                           setBusyAction(null);
                                         }}
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#FF444F]/20 hover:bg-[#FF444F]/30 text-[#FF444F] font-semibold cursor-pointer whitespace-nowrap"
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer whitespace-nowrap"
                                       >
                                         {busyAction === `real-${u.id}` ? '...' : 'Save & Lock'}
                                       </button>
@@ -3147,7 +3239,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         disabled={busyAction === `usync-real-${u.id}`}
                                         onClick={() => handleSyncUserDeriv(u.id, 'real', u.email)}
                                         title="Unlock DB lock, preload live Deriv balance, and clear cached overrides"
-                                        className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                       >
                                         <RefreshCw className={`w-3 h-3 ${busyAction === `usync-real-${u.id}` ? 'animate-spin' : ''}`} />
                                         Sync Live
@@ -3166,7 +3258,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       disabled={busyAction === `accsync-${a.id}`}
                                       onClick={() => handleSyncSingleConnectedAcc(a)}
                                       title="Tap to unlock & sync this Real account from live Deriv"
-                                      className="px-2 py-0.5 rounded bg-[#FF444F]/10 hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
                                       <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
                                       {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
@@ -3177,13 +3269,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </div>
 
                             {/* Demo Account Section */}
-                            <div className="p-3 rounded-xl bg-[#111319] border border-[#00A878]/25 space-y-2.5">
+                            <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#00A878]/25 space-y-2.5">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
                                   <span className="text-[10px] font-bold uppercase tracking-wider text-[#00A878] block">
                                     Demo Mode ({matchedDemo.length} Deriv)
                                   </span>
-                                  <span className="text-[10px] font-mono-num text-slate-400">
+                                  <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                                     {matchedDemo.length > 0
                                       ? `Deriv Total: $${demoDerivSum.toFixed(2)}`
                                       : 'Local Demo Workspace'}
@@ -3193,8 +3285,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   <span
                                     className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
                                       !demoIsLocked && matchedDemo.length > 0
-                                        ? 'bg-sky-500/15 text-sky-300'
-                                        : 'bg-amber-500/15 text-amber-300'
+                                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                                     }`}
                                   >
                                     {!demoIsLocked && matchedDemo.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
@@ -3206,8 +3298,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       onClick={() => handleToggleTradingModeLock(u.id, 'demo', !demoIsLocked, u.email)}
                                       className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                                         demoIsLocked
-                                          ? 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-300'
-                                          : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300'
+                                          ? 'bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 dark:text-sky-300'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300'
                                       }`}
                                     >
                                       {demoIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
@@ -3218,7 +3310,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               </div>
 
                               <div className="space-y-1">
-                                <label className="block text-[10px] text-slate-400">
+                                <label className="block text-[10px] text-slate-500 dark:text-slate-400">
                                   Main USD Wallet (DB Mock Override)
                                 </label>
                                 <div className="flex items-center gap-1.5">
@@ -3229,7 +3321,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     disabled={!hasPerm('users.edit')}
                                     value={userBalances[u.id] ?? Number(u.virtual_workspace_balance ?? 0).toFixed(2)}
                                     onChange={(e) => setUserBalances((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num text-right text-xs text-white disabled:opacity-70"
+                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
                                   />
                                   {hasPerm('users.edit') && (
                                     <>
@@ -3253,7 +3345,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           });
                                           setBusyAction(null);
                                         }}
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#00A878]/20 hover:bg-[#00A878]/30 text-[#00A878] font-semibold cursor-pointer whitespace-nowrap"
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer whitespace-nowrap"
                                       >
                                         {busyAction === `user-${u.id}` ? '...' : 'Save & Lock'}
                                       </button>
@@ -3262,7 +3354,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         disabled={busyAction === `usync-demo-${u.id}`}
                                         onClick={() => handleSyncUserDeriv(u.id, 'demo', u.email)}
                                         title="Unlock DB lock, preload live Demo Deriv balance, and clear cached overrides"
-                                        className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                       >
                                         <RefreshCw className={`w-3 h-3 ${busyAction === `usync-demo-${u.id}` ? 'animate-spin' : ''}`} />
                                         Sync Live
@@ -3281,7 +3373,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       disabled={busyAction === `accsync-${a.id}`}
                                       onClick={() => handleSyncSingleConnectedAcc(a)}
                                       title="Tap to unlock & sync this Demo account from live Deriv"
-                                      className="px-2 py-0.5 rounded bg-[#00A878]/10 hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-[#00A878]/10 dark:hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
                                       <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
                                       {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
@@ -3292,13 +3384,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </div>
 
                             {/* Symmetrical Card Actions Grid */}
-                            <div className="pt-2 border-t border-[#2A2F3D] grid grid-cols-2 gap-2">
+                            <div className="pt-2 border-t border-slate-200 dark:border-[#262C3A] grid grid-cols-2 gap-2">
                               {hasPerm('users.edit') && (
                                 <button
                                   type="button"
                                   disabled={busyAction === `usync-all-${u.id}`}
                                   onClick={() => handleSyncUserDeriv(u.id, 'all', u.email)}
-                                  className="px-3 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  className="px-3 py-2 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                 >
                                   <RefreshCw className={`w-3 h-3 ${busyAction === `usync-all-${u.id}` ? 'animate-spin' : ''}`} />
                                   Sync All Live
@@ -3308,7 +3400,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 <button
                                   type="button"
                                   onClick={() => openAdjustModal(u)}
-                                  className="px-3 py-2 rounded-lg bg-[#00A878]/15 hover:bg-[#00A878]/25 text-[#00A878] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  className="px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   <Sliders className="w-3 h-3" /> Adjust +/-
                                 </button>
@@ -3316,7 +3408,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               <button
                                 type="button"
                                 onClick={() => openUserActivity(u.id)}
-                                className="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                               >
                                 <Eye className="w-3 h-3" /> Activity
                               </button>
@@ -3324,7 +3416,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 <button
                                   type="button"
                                   onClick={() => openFullEditModal(u)}
-                                  className="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   <Edit3 className="w-3 h-3" /> Edit Wallets
                                 </button>
@@ -3333,7 +3425,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 <button
                                   type="button"
                                   onClick={() => toggleTradingFreeze(u)}
-                                  className="px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   {u.trading_suspended ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
                                   {u.trading_suspended ? 'Unfreeze Trade' : 'Freeze Trade'}
@@ -3352,7 +3444,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       flash(`Updated user status for ${u.email}`);
                                     })
                                   }
-                                  className="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   {u.status === 'active' ? <Ban className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                                   {u.status === 'active' ? 'Suspend' : 'Activate'}
@@ -3369,7 +3461,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       flash(err instanceof Error ? err.message : 'Cannot delete', 'err');
                                     }
                                   }}
-                                  className="col-span-2 px-3 py-2 rounded-lg bg-[#FF444F]/10 hover:bg-[#FF444F]/20 text-[#FF444F] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  className="col-span-2 px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" /> Delete Trader
                                 </button>
@@ -3382,10 +3474,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </div>
 
                   {/* Desktop Table for Users CRUD */}
-                  <div className="hidden md:block bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+                  <div className="hidden md:block bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="border-b border-[#2A2F3D] text-slate-400">
+                        <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                           <th className="text-left px-4 py-3">Trader Identity</th>
                           <th className="text-left px-4 py-3">Status &amp; Scope</th>
                           <th className="text-right px-4 py-3 text-[#FF444F]">Real Mode · Main USD / Live</th>
@@ -3393,7 +3485,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <th className="text-right px-4 py-3">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#2A2F3D]">
+                      <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {filteredUsers.map((u: any) => {
                           const rwParsed = parseWalletJson(u.real_wallets_json, 0);
                           const dwParsed = parseWalletJson(u.demo_wallets_json, Number(u.virtual_workspace_balance ?? 0));
@@ -3422,7 +3514,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           );
 
                           return (
-                            <tr key={u.id} className="align-top">
+                            <tr key={u.id} className="align-top hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                               <td className="px-4 py-3 min-w-[230px]">
                                 {hasPerm('users.edit') ? (
                                   <div className="flex items-center gap-1.5 mb-1">
@@ -3431,7 +3523,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       value={userNames[u.id] ?? u.full_name ?? ''}
                                       onChange={(e) => setUserNames((prev) => ({ ...prev, [u.id]: e.target.value }))}
                                       placeholder="Display Profile Name"
-                                      className="w-40 px-2 py-1 rounded-lg bg-[#111319] border border-[#2A2F3D] font-bold text-xs text-white"
+                                      className="w-40 px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-bold text-xs"
                                     />
                                     <button
                                       type="button"
@@ -3456,15 +3548,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           setBusyAction(null);
                                         }
                                       }}
-                                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer whitespace-nowrap"
                                     >
                                       {busyAction === `uname-${u.id}` ? '...' : 'Save'}
                                     </button>
                                   </div>
                                 ) : (
-                                  <p className="font-bold text-white mb-0.5">{u.full_name}</p>
+                                  <p className="font-bold text-slate-900 dark:text-white mb-0.5">{u.full_name}</p>
                                 )}
-                                <p className="text-slate-300">
+                                <p className="text-slate-600 dark:text-slate-300">
                                   {u.email}
                                   {u.deriv_nickname ? ` · @${u.deriv_nickname}` : ''}
                                 </p>
@@ -3478,11 +3570,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   <span className={u.status === 'active' ? 'text-[#00A878] font-semibold uppercase text-[11px]' : 'text-[#FF444F] font-semibold uppercase text-[11px]'}>
                                     {u.status}
                                   </span>
-                                  <span className="text-[10px] text-slate-400">
+                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
                                     {u.ownership_verification_status === 'verified' ? 'Verified Scope' : 'Pending Verification'}
                                   </span>
                                   {u.originating_device_uid && (
-                                    <span className="text-[10px] font-mono-num text-slate-400">
+                                    <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                                       {u.originating_device_uid}
                                     </span>
                                   )}
@@ -3492,7 +3584,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     </span>
                                   )}
                                   {u.trading_suspended && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 text-[10px] font-bold">
                                       TRADING FROZEN
                                     </span>
                                   )}
@@ -3504,8 +3596,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     <span
                                       className={`px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
                                         !realIsLocked && matchedReal.length > 0
-                                          ? 'bg-sky-500/15 text-sky-300'
-                                          : 'bg-amber-500/15 text-amber-300'
+                                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                          : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                                       }`}
                                     >
                                       {!realIsLocked && matchedReal.length > 0
@@ -3517,7 +3609,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         type="button"
                                         disabled={busyAction === `modelock-real-${u.id}`}
                                         onClick={() => handleToggleTradingModeLock(u.id, 'real', !realIsLocked, u.email)}
-                                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                       >
                                         {realIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
                                         {realIsLocked ? 'Unlock' : 'Lock'}
@@ -3535,7 +3627,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       onChange={(e) =>
                                         setRealBalances((prev) => ({ ...prev, [u.id]: e.target.value }))
                                       }
-                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs disabled:opacity-70"
+                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
                                     />
                                     {hasPerm('users.edit') && (
                                       <>
@@ -3559,7 +3651,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                             });
                                             setBusyAction(null);
                                           }}
-                                          className="px-2.5 py-1.5 rounded-lg bg-[#FF444F]/20 hover:bg-[#FF444F]/30 text-[#FF444F] font-semibold cursor-pointer whitespace-nowrap"
+                                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer whitespace-nowrap"
                                         >
                                           {busyAction === `real-${u.id}` ? '...' : 'Save Mock'}
                                         </button>
@@ -3568,7 +3660,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           disabled={busyAction === `usync-real-${u.id}`}
                                           onClick={() => handleSyncUserDeriv(u.id, 'real', u.email)}
                                           title="Unlock DB lock, sync live Real Deriv, clear cached Main USD"
-                                          className="px-2 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                          className="px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                         >
                                           <RefreshCw className={`w-3 h-3 ${busyAction === `usync-real-${u.id}` ? 'animate-spin' : ''}`} />
                                           Sync
@@ -3585,7 +3677,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           disabled={busyAction === `accsync-${a.id}`}
                                           onClick={() => handleSyncSingleConnectedAcc(a)}
                                           title="Unlock & sync this Real account from Deriv"
-                                          className="px-1.5 py-0.5 rounded bg-[#FF444F]/10 hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                          className="px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                         >
                                           <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
                                           {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
@@ -3601,8 +3693,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     <span
                                       className={`px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
                                         !demoIsLocked && matchedDemo.length > 0
-                                          ? 'bg-sky-500/15 text-sky-300'
-                                          : 'bg-amber-500/15 text-amber-300'
+                                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                          : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                                       }`}
                                     >
                                       {!demoIsLocked && matchedDemo.length > 0
@@ -3614,7 +3706,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         type="button"
                                         disabled={busyAction === `modelock-demo-${u.id}`}
                                         onClick={() => handleToggleTradingModeLock(u.id, 'demo', !demoIsLocked, u.email)}
-                                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                       >
                                         {demoIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
                                         {demoIsLocked ? 'Unlock' : 'Lock'}
@@ -3632,7 +3724,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       onChange={(e) =>
                                         setUserBalances((prev) => ({ ...prev, [u.id]: e.target.value }))
                                       }
-                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs disabled:opacity-70"
+                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
                                     />
                                     {hasPerm('users.edit') && (
                                       <>
@@ -3656,7 +3748,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                             });
                                             setBusyAction(null);
                                           }}
-                                          className="px-2.5 py-1.5 rounded-lg bg-[#00A878]/20 hover:bg-[#00A878]/30 text-[#00A878] font-semibold cursor-pointer whitespace-nowrap"
+                                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer whitespace-nowrap"
                                         >
                                           {busyAction === `user-${u.id}` ? '...' : 'Save Mock'}
                                         </button>
@@ -3665,7 +3757,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           disabled={busyAction === `usync-demo-${u.id}`}
                                           onClick={() => handleSyncUserDeriv(u.id, 'demo', u.email)}
                                           title="Unlock DB lock, sync live Demo Deriv, clear cached Main USD"
-                                          className="px-2 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                          className="px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                         >
                                           <RefreshCw className={`w-3 h-3 ${busyAction === `usync-demo-${u.id}` ? 'animate-spin' : ''}`} />
                                           Sync
@@ -3682,7 +3774,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           disabled={busyAction === `accsync-${a.id}`}
                                           onClick={() => handleSyncSingleConnectedAcc(a)}
                                           title="Unlock & sync this Demo account from Deriv"
-                                          className="px-1.5 py-0.5 rounded bg-[#00A878]/10 hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                          className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-[#00A878]/10 dark:hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                         >
                                           <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
                                           {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
@@ -3699,7 +3791,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       type="button"
                                       disabled={busyAction === `usync-all-${u.id}`}
                                       onClick={() => handleSyncUserDeriv(u.id, 'all', u.email)}
-                                      className="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                      className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                     >
                                       <RefreshCw className={`w-3 h-3 ${busyAction === `usync-all-${u.id}` ? 'animate-spin' : ''}`} />
                                       Sync Live
@@ -3709,7 +3801,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     <button
                                       type="button"
                                       onClick={() => openAdjustModal(u)}
-                                      className="px-2 py-1 rounded-lg bg-[#00A878]/15 hover:bg-[#00A878]/25 text-[#00A878] font-semibold cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold cursor-pointer whitespace-nowrap"
                                     >
                                       Adjust +/-
                                     </button>
@@ -3717,7 +3809,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   <button
                                     type="button"
                                     onClick={() => openUserActivity(u.id)}
-                                    className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                   >
                                     <Eye className="w-3 h-3" /> Activity
                                   </button>
@@ -3726,7 +3818,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       <button
                                         type="button"
                                         onClick={() => openFullEditModal(u)}
-                                        className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                       >
                                         <Edit3 className="w-3 h-3" /> Wallets
                                       </button>
@@ -3734,7 +3826,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         type="button"
                                         onClick={() => toggleTradingFreeze(u)}
                                         title={u.trading_suspended ? 'Restore Trading Access' : 'Freeze Trading Access'}
-                                        className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                        className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                       >
                                         {u.trading_suspended ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
                                         {u.trading_suspended ? 'Unfreeze' : 'Freeze'}
@@ -3751,7 +3843,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                             flash(`Updated user status for ${u.email}`);
                                           })
                                         }
-                                        className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 cursor-pointer whitespace-nowrap"
                                       >
                                         {u.status === 'active' ? 'Suspend' : 'Activate'}
                                       </button>
@@ -3769,7 +3861,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                           flash(err instanceof Error ? err.message : 'Cannot delete', 'err');
                                         }
                                       }}
-                                      className="px-2 py-1 rounded-lg bg-[#FF444F]/10 hover:bg-[#FF444F]/20 text-[#FF444F] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
                                       <Trash2 className="w-3 h-3" /> Delete
                                     </button>
@@ -3847,33 +3939,35 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               const renderAccountCard = (a: any) => (
                 <div
                   key={a.id}
-                  className={`p-3.5 rounded-xl bg-[#111319] border space-y-2.5 text-xs ${
+                  className={`p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border space-y-2.5 text-xs ${
                     a.is_virtual ? 'border-[#00A878]/30' : 'border-[#FF444F]/30'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <span className="font-mono-num font-bold text-white truncate">
+                      <span className="font-mono-num font-bold text-slate-900 dark:text-white truncate">
                         {a.deriv_login_id || a.deriv_account_id}
                       </span>
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          a.is_virtual ? 'bg-[#00A878]/20 text-[#00A878]' : 'bg-[#FF444F]/20 text-[#FF444F]'
+                          a.is_virtual
+                            ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                            : 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
                         }`}
                       >
                         {a.is_virtual ? 'DEMO' : 'REAL'}
                       </span>
                       {a.balance_locked_by_admin ? (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 whitespace-nowrap">
                           DB Locked · Mock
                         </span>
                       ) : (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-300 whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-50 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap">
                           {a.is_virtual ? 'Live Demo Deriv' : 'Live Real Deriv'}
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] text-slate-400 shrink-0 uppercase">{a.status}</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 uppercase">{a.status}</span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -3883,7 +3977,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       value={accountNames[a.id] ?? a.account_type ?? ''}
                       onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
                       placeholder="Account Display Name"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] text-xs text-white disabled:opacity-70"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs disabled:opacity-70"
                     />
                     {hasPerm('clients.manage') && (
                       <button
@@ -3909,7 +4003,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             setBusyAction(null);
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         {busyAction === `aname-${a.id}` ? '...' : 'Save Name'}
                       </button>
@@ -3924,9 +4018,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       disabled={!hasPerm('clients.manage')}
                       value={accountBalances[a.id] ?? String(Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2))}
                       onChange={(e) => setAccountBalances((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num text-right text-xs text-white disabled:opacity-70"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
                     />
-                    <span className="text-slate-400 font-mono-num text-[11px] shrink-0">{a.currency || 'USD'}</span>
+                    <span className="text-slate-500 dark:text-slate-400 font-mono-num text-[11px] shrink-0">{a.currency || 'USD'}</span>
                   </div>
 
                   {hasPerm('clients.manage') && (
@@ -3953,7 +4047,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           });
                           setBusyAction(null);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#00A878]/20 hover:bg-[#00A878]/30 text-[#00A878] font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer whitespace-nowrap"
                       >
                         {busyAction === `save-${a.id}` ? 'Saving...' : 'Save & Lock Mock'}
                       </button>
@@ -3992,8 +4086,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         }}
                         className={`px-2.5 py-1.5 rounded-lg cursor-pointer font-semibold whitespace-nowrap ${
                           a.balance_locked_by_admin
-                            ? 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-300'
-                            : 'bg-white/5 hover:bg-white/10 text-slate-200'
+                            ? 'bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 dark:text-sky-300'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200'
                         }`}
                       >
                         {busyAction === `sync-${a.id}`
@@ -4013,7 +4107,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           await loadAllAdminData();
                           flash(`Account ${a.deriv_login_id || a.deriv_account_id} marked ${nextStatus}`);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold cursor-pointer whitespace-nowrap"
                       >
                         {a.status === 'frozen' ? 'Unfreeze' : 'Freeze'}
                       </button>
@@ -4023,7 +4117,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           await adminFetch(`/api/admin/connected-accounts/${a.id}/revoke`, { method: 'POST' });
                           loadAllAdminData();
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FF444F]/15 hover:bg-[#FF444F]/25 text-[#FF444F] font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 font-semibold cursor-pointer whitespace-nowrap"
                       >
                         Revoke
                       </button>
@@ -4034,40 +4128,40 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
               return (
                 <div className="space-y-4">
-                  <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
-                      <p className="font-bold text-white">Connected Logins Sorted by Latest Sign-In Time</p>
-                      <p className="text-slate-400">Each login displays its Real accounts alongside its Demo accounts.</p>
+                      <p className="font-bold text-slate-900 dark:text-white">Connected Logins Sorted by Latest Sign-In Time</p>
+                      <p className="text-slate-500 dark:text-slate-400">Each login displays its Real accounts alongside its Demo accounts.</p>
                     </div>
-                    <span className="text-slate-400 font-mono-num">
+                    <span className="text-slate-500 dark:text-slate-400 font-mono-num">
                       {loginGroups.length} login{loginGroups.length === 1 ? '' : 's'} · {allAcc.length} accounts
                     </span>
                   </div>
 
                   {loginGroups.length === 0 ? (
-                    <div className="p-6 rounded-2xl bg-[#181C25] border border-[#2A2F3D] text-center text-xs text-slate-400">
+                    <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none text-center text-xs text-slate-500 dark:text-slate-400">
                       No connected Deriv accounts yet.
                     </div>
                   ) : (
                     loginGroups.map((group) => (
                       <div
                         key={group.userId}
-                        className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-3"
+                        className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-3"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#2A2F3D]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-[#262C3A]">
                           <div className="min-w-0">
-                            <p className="text-sm font-bold text-white truncate">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                               {group.userName}
                               {group.derivClientId ? (
-                                <span className="ml-2 text-xs font-mono-num font-normal text-slate-400">
+                                <span className="ml-2 text-xs font-mono-num font-normal text-slate-500 dark:text-slate-400">
                                   ({group.derivClientId})
                                 </span>
                               ) : null}
                             </p>
-                            <p className="text-xs text-slate-400 truncate">{group.userEmail}</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{group.userEmail}</p>
                           </div>
                           <div className="text-right">
-                            <p className="text-[11px] font-mono-num text-slate-300">
+                            <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
                               Last login: {formatLoginTime(group.lastLoginAt)}
                             </p>
                             <p className="text-[10px] font-mono-num text-slate-500">
@@ -4082,7 +4176,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               Real Accounts ({group.realAccounts.length})
                             </h4>
                             {group.realAccounts.length === 0 ? (
-                              <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-slate-500">
+                              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs text-slate-500">
                                 No Real account linked for this login.
                               </div>
                             ) : (
@@ -4095,7 +4189,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               Demo Accounts ({group.demoAccounts.length})
                             </h4>
                             {group.demoAccounts.length === 0 ? (
-                              <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs text-slate-500">
+                              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs text-slate-500">
                                 No Demo account linked for this login.
                               </div>
                             ) : (
@@ -4130,7 +4224,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   loadAllAdminData();
                   flash('Bot strategy published');
                 }}
-                className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3"
+                className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3"
               >
                 <input
                   type="text"
@@ -4138,42 +4232,42 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   placeholder="Strategy Name"
                   value={newStratName}
                   onChange={(e) => setNewStratName(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                  className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                 />
                 <input
                   type="text"
                   placeholder="Symbol (1HZ100V)"
                   value={newStratSymbol}
                   onChange={(e) => setNewStratSymbol(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-xs"
+                  className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
                 />
                 <input
                   type="text"
                   placeholder="Description"
                   value={newStratDesc}
                   onChange={(e) => setNewStratDesc(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                  className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                 />
-                <button type="submit" className="px-4 py-2 rounded-full bg-[#00A878] text-xs font-bold cursor-pointer">
+                <button type="submit" className="px-4 py-2 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white text-xs font-bold cursor-pointer">
                   Publish Strategy
                 </button>
               </form>
 
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-b border-[#2A2F3D] text-slate-400">
+                    <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                       <th className="text-left px-4 py-3">Name</th>
                       <th className="text-left px-4 py-3">Symbol / Type</th>
                       <th className="text-right px-4 py-3">Win Rate</th>
                       <th className="text-right px-4 py-3">Delete</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2A2F3D]">
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {(overview?.strategies || []).map((s: any) => (
-                      <tr key={s.id}>
-                        <td className="px-4 py-3 font-bold">{s.name}</td>
-                        <td className="px-4 py-3 font-mono-num">{s.symbol} · {s.contract_type}</td>
+                      <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                        <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{s.name}</td>
+                        <td className="px-4 py-3 font-mono-num text-slate-600 dark:text-slate-300">{s.symbol} · {s.contract_type}</td>
                         <td className="px-4 py-3 text-right font-mono-num text-[#00A878]">{s.win_rate_est}%</td>
                         <td className="px-4 py-3 text-right">
                           <button
@@ -4182,7 +4276,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               await adminFetch(`/api/admin/strategies/${s.id}`, { method: 'DELETE' });
                               loadAllAdminData();
                             }}
-                            className="p-1 text-[#FF444F] cursor-pointer"
+                            className="p-1.5 rounded-lg text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/10 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5 inline" />
                           </button>
@@ -4224,25 +4318,25 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
               return (
                 <div className="space-y-4">
-                  <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 flex flex-wrap items-center gap-3 text-xs">
+                  <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 flex flex-wrap items-center gap-3 text-xs">
                     <input
                       type="text"
                       placeholder="Filter by trader email or #ID..."
                       value={orderUserFilter}
                       onChange={(e) => setOrderUserFilter(e.target.value)}
-                      className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                      className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                     />
                     <input
                       type="text"
                       placeholder="Symbol (e.g. 1HZ100V)"
                       value={orderSymbolFilter}
                       onChange={(e) => setOrderSymbolFilter(e.target.value)}
-                      className="w-36 px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num"
+                      className="w-36 px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
                     />
                     <select
                       value={orderStatusFilter}
                       onChange={(e) => setOrderStatusFilter(e.target.value as any)}
-                      className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                      className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                     >
                       <option value="ALL">All Statuses</option>
                       <option value="OPEN">OPEN</option>
@@ -4252,7 +4346,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <select
                       value={orderModeFilter}
                       onChange={(e) => setOrderModeFilter(e.target.value as any)}
-                      className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                      className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                     >
                       <option value="ALL">Demo &amp; Real</option>
                       <option value="demo">Demo</option>
@@ -4261,7 +4355,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <button
                       type="button"
                       onClick={runServerOrderQuery}
-                      className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 font-semibold cursor-pointer"
+                      className="px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer"
                     >
                       Query Server ({filteredOrders.length})
                     </button>
@@ -4269,17 +4363,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <button
                         type="button"
                         onClick={() => handleDownloadExport('/api/admin/trades/export?format=csv', 'deriv-scoped-trades.csv')}
-                        className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" /> Export Trades CSV
                       </button>
                     )}
                   </div>
 
-                  <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+                  <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="border-b border-[#2A2F3D] text-slate-400">
+                        <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                           <th className="text-left px-4 py-3">Order</th>
                           <th className="text-left px-4 py-3">Trader</th>
                           <th className="text-left px-4 py-3">Mode</th>
@@ -4289,15 +4383,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <th className="text-right px-4 py-3">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#2A2F3D]">
+                      <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {filteredOrders.map((o: any) => (
-                          <tr key={o.id}>
+                          <tr key={o.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                             <td className="px-4 py-3">
-                              <strong>#{o.id} {o.symbol}</strong> ({o.contract_type || o.side} · {o.settlement_status || o.status})
+                              <strong className="text-slate-900 dark:text-white">#{o.id} {o.symbol}</strong>{' '}
+                              <span className="text-slate-600 dark:text-slate-300">({o.contract_type || o.side} · {o.settlement_status || o.status})</span>
                               {(o.original_predicted_digit !== null && o.original_predicted_digit !== undefined ||
                                 o.target_digit !== null && o.target_digit !== undefined ||
                                 o.actual_settlement_digit !== null && o.actual_settlement_digit !== undefined) && (
-                                <p className="text-[10px] font-mono-num text-slate-400 mt-0.5">
+                                <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
                                   {o.original_predicted_digit !== null && o.original_predicted_digit !== undefined
                                     ? `Pred:${o.original_predicted_digit} `
                                     : ''}
@@ -4307,19 +4402,21 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     : ''}
                                 </p>
                               )}
-                              {o.notes && <p className="text-[10px] text-amber-300 mt-0.5 truncate max-w-[200px]">Note: {o.notes}</p>}
+                              {o.notes && <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-0.5 truncate max-w-[200px]">Note: {o.notes}</p>}
                             </td>
-                            <td className="px-4 py-3">{o.user_email}</td>
+                            <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{o.user_email}</td>
                             <td className="px-4 py-3">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  o.account_mode === 'real' ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-slate-700/60 text-slate-300'
+                                  o.account_mode === 'real'
+                                    ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-700/60 dark:text-slate-300'
                                 }`}
                               >
                                 {o.account_mode || 'demo'}
                               </span>
                             </td>
-                            <td className="px-4 py-3 text-right font-mono-num text-slate-300">
+                            <td className="px-4 py-3 text-right font-mono-num text-slate-600 dark:text-slate-300">
                               {Number(o.entry_price || 0).toFixed(2)} &rarr;{' '}
                               {o.exit_price !== null && o.exit_price !== undefined ? Number(o.exit_price).toFixed(2) : 'LIVE'}
                             </td>
@@ -4354,7 +4451,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     notes: o.notes || '',
                                   })
                                 }
-                                className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Eye className="w-3 h-3" /> Inspect / Notes
                               </button>
@@ -4366,7 +4463,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     loadAllAdminData();
                                     flash(`Order #${o.id} settled & closed`);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-[#FF444F]/15 text-[#FF444F] cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 cursor-pointer"
                                 >
                                   Force Close
                                 </button>
@@ -4397,11 +4494,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   flash(err instanceof Error ? err.message : 'Failed to update engine config', 'err');
                 }
               }}
-              className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-6 max-w-4xl"
+              className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-6 space-y-6 max-w-4xl"
             >
               <div>
-                <h2 className="font-display text-base font-bold">Execution Win-Rate &amp; Settlement Engine</h2>
-                <p className="text-xs text-slate-400 mt-1">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">Execution Win-Rate &amp; Settlement Engine</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   Admin-exclusive controls governing Deriv Bot cycles, Market Analyser synced entries, Accumulators growth targets, and manual Options settlement probabilities. Changes take effect immediately across Demo &amp; DB-settled Real accounts.
                 </p>
               </div>
@@ -4415,9 +4512,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 ].map((item) => {
                   const val = Number((engineConfig as any)[item.key] ?? 75);
                   return (
-                    <div key={item.key} className="p-4 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-2">
+                    <div key={item.key} className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-200">{item.label}</label>
+                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200">{item.label}</label>
                         <span className="font-mono-num text-sm font-bold text-[#00A878]">{val}%</span>
                       </div>
                       <input
@@ -4430,14 +4527,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         }
                         className="w-full accent-[#FF444F] cursor-pointer"
                       />
-                      <p className="text-[11px] text-slate-400">{item.desc}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{item.desc}</p>
                     </div>
                   );
                 })}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <label className="flex items-start gap-3 p-4 rounded-xl bg-[#111319] border border-[#2A2F3D] cursor-pointer">
+                <label className="flex items-start gap-3 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={engineConfig.siteSettlementForLockedReal}
@@ -4447,14 +4544,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className="mt-0.5 accent-[#FF444F]"
                   />
                   <div>
-                    <span className="text-xs font-bold text-white block">DB Settlement for Admin-Adjusted Real Balances</span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white block">DB Settlement for Admin-Adjusted Real Balances</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       Allows Real-mode trades, bots, and SmartTrader orders to settle smoothly against Admin-managed Real balances in PostgreSQL.
                     </span>
                   </div>
                 </label>
 
-                <label className="flex items-start gap-3 p-4 rounded-xl bg-[#111319] border border-[#2A2F3D] cursor-pointer">
+                <label className="flex items-start gap-3 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={engineConfig.liveMicroTickEnabled}
@@ -4464,15 +4561,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className="mt-0.5 accent-[#00A878]"
                   />
                   <div>
-                    <span className="text-xs font-bold text-white block">Live Micro-Tick Continuity Feed</span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white block">Live Micro-Tick Continuity Feed</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       Maintains continuous sub-second live market movement and P/L tracking across all charts and market lists.
                     </span>
                   </div>
                 </label>
               </div>
 
-              <button type="submit" className="px-6 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-xs font-bold cursor-pointer">
+              <button type="submit" className="px-6 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer">
                 Save Engine Configuration
               </button>
             </form>
@@ -4481,26 +4578,26 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {/* 6c. Instruments & Pricing Overrides */}
           {activeTab === 'markets' && hasPerm('markets.manage') && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-sm font-bold">Market Instruments &amp; Spot Overrides</h2>
-                  <p className="text-xs text-slate-400">
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">Market Instruments &amp; Spot Overrides</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Edit display names, spot price overrides, spreads, stake limits, or active market visibility across all trader screens.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={loadAllAdminData}
-                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Sync Market Table
                 </button>
               </div>
 
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-b border-[#2A2F3D] text-slate-400">
+                    <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                       <th className="text-left px-4 py-3">Symbol / Category</th>
                       <th className="text-left px-4 py-3">Display Name</th>
                       <th className="text-right px-4 py-3">Spot Price</th>
@@ -4510,7 +4607,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <th className="text-right px-4 py-3">Save</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2A2F3D]">
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {instrumentsList.map((inst: any) => {
                       const edit = instrumentEdits[inst.symbol] || {
                         display_name: inst.display_name,
@@ -4527,17 +4624,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         }));
 
                       return (
-                        <tr key={inst.symbol}>
+                        <tr key={inst.symbol} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                           <td className="px-4 py-2.5">
-                            <p className="font-mono-num font-bold text-white">{inst.symbol}</p>
-                            <p className="text-[10px] text-slate-400 uppercase">{inst.category}</p>
+                            <p className="font-mono-num font-bold text-slate-900 dark:text-white">{inst.symbol}</p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase">{inst.category}</p>
                           </td>
                           <td className="px-4 py-2.5">
                             <input
                               type="text"
                               value={edit.display_name}
                               onChange={(e) => updateField('display_name', e.target.value)}
-                              className="w-40 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] text-xs"
+                              className="w-40 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                             />
                           </td>
                           <td className="px-4 py-2.5 text-right">
@@ -4546,7 +4643,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               step="any"
                               value={edit.price}
                               onChange={(e) => updateField('price', e.target.value)}
-                              className="w-28 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs"
+                              className="w-28 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
                             />
                           </td>
                           <td className="px-4 py-2.5 text-right">
@@ -4555,7 +4652,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               step="any"
                               value={edit.spread}
                               onChange={(e) => updateField('spread', e.target.value)}
-                              className="w-20 px-2 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs"
+                              className="w-20 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
                             />
                           </td>
                           <td className="px-4 py-2.5 text-right">
@@ -4565,7 +4662,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 step="any"
                                 value={edit.min_stake}
                                 onChange={(e) => updateField('min_stake', e.target.value)}
-                                className="w-16 px-2 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs"
+                                className="w-16 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
                               />
                               <span className="text-slate-500">/</span>
                               <input
@@ -4573,7 +4670,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 step="any"
                                 value={edit.max_stake}
                                 onChange={(e) => updateField('max_stake', e.target.value)}
-                                className="w-20 px-2 py-1.5 rounded-lg bg-[#111319] border border-[#2A2F3D] font-mono-num text-right text-xs"
+                                className="w-20 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
                               />
                             </div>
                           </td>
@@ -4611,7 +4708,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   setBusyAction(null);
                                 }
                               }}
-                              className="px-3 py-1.5 rounded-lg bg-[#00A878]/20 hover:bg-[#00A878]/30 text-[#00A878] font-semibold cursor-pointer"
+                              className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer"
                             >
                               {busyAction === `inst-${inst.symbol}` ? '...' : 'Save'}
                             </button>
@@ -4627,23 +4724,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
           {/* 7. Cashier Logs */}
           {activeTab === 'cashier' && hasPerm('transactions.view') && (
-            <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl overflow-x-auto">
+            <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="border-b border-[#2A2F3D] text-slate-400">
+                  <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
                     <th className="text-left px-4 py-3">Ref</th>
                     <th className="text-left px-4 py-3">Trader</th>
                     <th className="text-left px-4 py-3">Type / Method</th>
                     <th className="text-right px-4 py-3">Amount</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#2A2F3D]">
+                <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                   {cashierLogs.map((tx: any) => (
-                    <tr key={tx.id}>
-                      <td className="px-4 py-3 font-mono-num">{tx.reference_id}</td>
-                      <td className="px-4 py-3">{tx.user_email}</td>
-                      <td className="px-4 py-3">{tx.tx_type} · {tx.method}</td>
-                      <td className="px-4 py-3 text-right font-mono-num font-bold">
+                    <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                      <td className="px-4 py-3 font-mono-num text-slate-900 dark:text-white">{tx.reference_id}</td>
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.user_email}</td>
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.tx_type} · {tx.method}</td>
+                      <td className="px-4 py-3 text-right font-mono-num font-bold text-slate-900 dark:text-white">
                         {tx.amount} {tx.currency}
                       </td>
                     </tr>
@@ -4689,117 +4786,117 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     flash(err instanceof Error ? err.message : 'Save failed', 'err');
                   }
                 }}
-                className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 space-y-4"
+                className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4"
               >
-                <h2 className="font-display text-sm font-bold">Platform Branding &amp; Global Config</h2>
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">Platform Branding &amp; Global Config</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Brand Name</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Brand Name</label>
                     <input
                       type="text"
                       value={appName}
                       onChange={(e) => setAppName(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Support Email</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Support Email</label>
                     <input
                       type="email"
                       value={supportEmail}
                       onChange={(e) => setSupportEmail(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Support Phone</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Support Phone</label>
                     <input
                       type="text"
                       value={supportPhone}
                       onChange={(e) => setSupportPhone(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Default Demo Balance (USD)</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Default Demo Balance (USD)</label>
                     <input
                       type="number"
                       step="1"
                       value={defaultVirtualBalance}
                       onChange={(e) => setDefaultVirtualBalance(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Brand Tagline</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Brand Tagline</label>
                   <input
                     type="text"
                     value={tagline}
                     onChange={(e) => setTagline(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Landing Hero Title</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Landing Hero Title</label>
                   <input
                     type="text"
                     value={heroTitle}
                     onChange={(e) => setHeroTitle(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Landing Hero Subtitle</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Landing Hero Subtitle</label>
                   <input
                     type="text"
                     value={heroSubtitle}
                     onChange={(e) => setHeroSubtitle(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Landing Hero Description</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Landing Hero Description</label>
                   <textarea
                     rows={2}
                     value={heroDescription}
                     onChange={(e) => setHeroDescription(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">USD → KSH Rate</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">USD → KSH Rate</label>
                     <input
                       type="number"
                       step="0.1"
                       value={kesRate}
                       onChange={(e) => setKesRate(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Private Admin Slug</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Private Admin Slug</label>
                     <input
                       type="text"
                       value={adminSlug}
                       onChange={(e) => setAdminSlug(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-sm"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Top Marquee Ticker</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Top Marquee Ticker</label>
                   <input
                     type="text"
                     value={tickerText}
                     onChange={(e) => setTickerText(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                   />
                 </div>
-                <div className="flex flex-wrap gap-4 text-xs">
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-200">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -4819,7 +4916,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <span>Maintenance Mode</span>
                   </label>
                 </div>
-                <button type="submit" className="px-6 py-2.5 rounded-full bg-[#FF444F] text-xs font-bold cursor-pointer">
+                <button type="submit" className="px-6 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer">
                   Save All Branding &amp; Global Settings
                 </button>
               </form>
@@ -4837,49 +4934,51 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       flash('Administrator credentials updated');
                     });
                   }}
-                  className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 space-y-4"
+                  className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4"
                 >
-                  <h2 className="font-display text-sm font-bold">My Administrator Credentials</h2>
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">My Administrator Credentials</h2>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">New Email (optional)</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">New Email (optional)</label>
                     <input
                       type="email"
                       value={newAdminEmail}
                       onChange={(e) => setNewAdminEmail(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">New Password (optional)</label>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">New Password (optional)</label>
                     <input
                       type="password"
                       value={newAdminPassword}
                       onChange={(e) => setNewAdminPassword(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
                     />
                   </div>
-                  <button type="submit" className="px-6 py-2.5 rounded-full bg-[#00A878] text-xs font-bold cursor-pointer">
+                  <button type="submit" className="px-6 py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white text-xs font-bold cursor-pointer">
                     Update Credentials
                   </button>
                 </form>
 
-                <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-5 space-y-4">
+                <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between">
-                    <h2 className="font-display text-sm font-bold flex items-center gap-2">
+                    <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <UserPlus className="w-4 h-4 text-[#FF444F]" /> Console Team ({adminsList.length})
                     </h2>
-                    <span className="text-[11px] text-slate-400">Owner + Admin Operators</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Owner + Admin Operators</span>
                   </div>
-                  <div className="divide-y divide-[#2A2F3D] text-xs">
+                  <div className="divide-y divide-slate-200 dark:divide-[#262C3A] text-xs">
                     {adminsList.map((adm) => (
                       <div key={adm.id} className="py-2.5 flex items-center justify-between gap-2">
                         <div>
-                          <p className="font-bold">{adm.full_name}</p>
-                          <p className="text-slate-400">{adm.email}</p>
+                          <p className="font-bold text-slate-900 dark:text-white">{adm.full_name}</p>
+                          <p className="text-slate-500 dark:text-slate-400">{adm.email}</p>
                         </div>
                         <span
                           className={`px-2 py-0.5 rounded uppercase text-[10px] font-bold ${
-                            adm.role === 'owner' ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-[#00A878]/20 text-[#00A878]'
+                            adm.role === 'owner'
+                              ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                              : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
                           }`}
                         >
                           {adm.role}
@@ -4908,9 +5007,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           flash('New administrator provisioned');
                         });
                       }}
-                      className="pt-3 border-t border-[#2A2F3D] space-y-3 text-xs"
+                      className="pt-3 border-t border-slate-200 dark:border-[#262C3A] space-y-3 text-xs"
                     >
-                      <p className="font-bold text-slate-200">Provision New Operations Admin (Owner Only)</p>
+                      <p className="font-bold text-slate-800 dark:text-slate-200">Provision New Operations Admin (Owner Only)</p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
                           type="text"
@@ -4918,7 +5017,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           placeholder="Full Name"
                           value={createAdminName}
                           onChange={(e) => setCreateAdminName(e.target.value)}
-                          className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                         />
                         <input
                           type="email"
@@ -4926,7 +5025,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           placeholder="Admin Email"
                           value={createAdminEmail}
                           onChange={(e) => setCreateAdminEmail(e.target.value)}
-                          className="px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                         />
                       </div>
                       <input
@@ -4936,9 +5035,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         placeholder="Strong Initial Password (min 8 chars)"
                         value={createAdminPassword}
                         onChange={(e) => setCreateAdminPassword(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                        className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                       />
-                      <button type="submit" className="px-5 py-2 rounded-full bg-[#FF444F] text-xs font-bold cursor-pointer">
+                      <button type="submit" className="px-5 py-2 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer">
                         Create Admin Operator
                       </button>
                     </form>
@@ -5161,16 +5260,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       setAnnPublishing(false);
                     }
                   }}
-                  className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 sm:p-5 space-y-4"
+                  className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 sm:p-5 space-y-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="w-8 h-8 rounded-xl bg-[#FF444F]/15 text-[#FF444F] flex items-center justify-center">
+                      <span className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-[#FF444F]/15 text-[#FF444F] flex items-center justify-center">
                         <Mail className="w-4 h-4" />
                       </span>
                       <div>
-                        <h3 className="text-sm font-bold text-white">Broadcast Announcement &amp; Deriv Email</h3>
-                        <p className="text-[11px] text-slate-400">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Broadcast Announcement &amp; Deriv Email</h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           Publishes in-app and emails selected or all registered accounts with up to 10 MB attachments (all formats).
                         </p>
                       </div>
@@ -5179,7 +5278,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <button
                       type="button"
                       onClick={() => setAnnPreviewOpen((v) => !v)}
-                      className="px-3 py-1.5 rounded-full bg-[#111319] border border-[#2A2F3D] hover:border-[#FF444F]/60 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 rounded-full bg-[#F8FAFC] border border-slate-200 hover:border-[#FF444F]/60 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5 text-[#FF444F]" />
                       <span>{annPreviewOpen ? 'Hide Email Preview' : 'Preview Deriv Email'}</span>
@@ -5193,13 +5292,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       placeholder="Announcement Title"
                       value={annTitle}
                       onChange={(e) => setAnnTitle(e.target.value)}
-                      className="md:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white"
+                      className="md:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white focus:border-[#FF444F] outline-none text-xs"
                     />
                     <select
                       aria-label="Announcement category"
                       value={annSeverity}
                       onChange={(e) => setAnnSeverity(e.target.value as 'info' | 'important' | 'warning')}
-                      className="px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white cursor-pointer"
+                      className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white focus:border-[#FF444F] outline-none text-xs cursor-pointer"
                     >
                       <option value="info">Official Announcement</option>
                       <option value="important">Platform Update</option>
@@ -5213,7 +5312,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     placeholder="Broadcast Message (supports paragraphs & line breaks in the Deriv email)..."
                     value={annMsg}
                     onChange={(e) => setAnnMsg(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white resize-y"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white focus:border-[#FF444F] outline-none text-xs resize-y"
                   />
 
                   {/* All-Formats <= 10MB Attachment Picker (explicit button + accessible file input + drag-drop) */}
@@ -5231,7 +5330,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className={`rounded-xl border border-dashed p-3.5 transition-colors ${
                       annDragOver
                         ? 'border-[#FF444F] bg-[#FF444F]/10'
-                        : 'border-[#2A2F3D] bg-[#111319]/80'
+                        : 'border-slate-300 bg-[#F8FAFC] dark:border-[#262C3A] dark:bg-[#0F131A]/80'
                     }`}
                   >
                     <input
@@ -5251,19 +5350,19 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <button
                           type="button"
                           onClick={() => annFileInputRef.current?.click()}
-                          className="px-3.5 py-2 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] hover:border-[#FF444F]/60 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 dark:bg-[#161A23] dark:hover:bg-[#1E2430] dark:border-[#262C3A] dark:text-white hover:border-[#FF444F]/60 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           <Upload className="w-3.5 h-3.5 text-[#FF444F]" />
                           <span>Upload / Attach Files</span>
                         </button>
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           All formats accepted (PDF, images, XML, docs, archives) · Max 10 MB total
                         </span>
                       </div>
 
                       <span
                         className={`text-[11px] font-mono font-semibold ${
-                          totalAnnBytes > MAX_ANN_BYTES ? 'text-[#FF444F]' : 'text-slate-400'
+                          totalAnnBytes > MAX_ANN_BYTES ? 'text-[#FF444F]' : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
                         {formatSize(totalAnnBytes)} / 10.00 MB
@@ -5275,13 +5374,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         {annAttachments.map((att) => (
                           <div
                             key={att.id}
-                            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] text-xs"
+                            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 dark:bg-[#161A23] dark:border-[#262C3A] text-xs"
                           >
-                            <span className="px-1.5 py-0.5 rounded bg-[#FF444F]/20 text-[#FF444F] text-[10px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-[#FF444F]/20 text-[#FF444F] text-[10px] font-bold">
                               {att.ext}
                             </span>
-                            <span className="text-slate-200 font-medium max-w-[180px] truncate">{att.name}</span>
-                            <span className="text-[10px] text-slate-400">{formatSize(att.sizeBytes)}</span>
+                            <span className="text-slate-800 dark:text-slate-200 font-medium max-w-[180px] truncate">{att.name}</span>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">{formatSize(att.sizeBytes)}</span>
                             <button
                               type="button"
                               aria-label={`Remove ${att.name}`}
@@ -5300,26 +5399,26 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                   {/* Recipient Selection Pane (One-by-One and/or Bulk) */}
                   {annSendEmail && (
-                    <div className="rounded-xl border border-[#2A2F3D] bg-[#111319]/90 p-3.5 space-y-3">
+                    <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] dark:border-[#262C3A] dark:bg-[#0F131A]/90 p-3.5 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <Users className="w-4 h-4 text-[#FF444F]" />
                           <div>
-                            <p className="text-xs font-bold text-white">Email Recipients</p>
-                            <p className="text-[11px] text-slate-400">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">Email Recipients</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               Send in bulk to all registered clients or choose individual recipients one by one.
                             </p>
                           </div>
                         </div>
 
-                        <div className="inline-flex items-center rounded-lg bg-[#181C25] border border-[#2A2F3D] p-0.5 text-[11px]">
+                        <div className="inline-flex items-center rounded-lg bg-white border border-slate-200 dark:bg-[#161A23] dark:border-[#262C3A] p-0.5 text-[11px]">
                           <button
                             type="button"
                             onClick={() => setAnnRecipientMode('all')}
                             className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
                               annRecipientMode === 'all'
                                 ? 'bg-[#FF444F] text-white'
-                                : 'text-slate-300 hover:text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                             }`}
                           >
                             All Users (Bulk · {deliverableRecipients.length})
@@ -5330,7 +5429,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
                               annRecipientMode === 'selected'
                                 ? 'bg-[#FF444F] text-white'
-                                : 'text-slate-300 hover:text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                             }`}
                           >
                             Select Recipients ({activeSelectedCount})
@@ -5346,7 +5445,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             value={annRecipientSearch}
                             onChange={(e) => setAnnRecipientSearch(e.target.value)}
                             placeholder="Search recipient by name, email, or client ID..."
-                            className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#181C25] border border-[#2A2F3D] focus:border-[#FF444F] outline-none text-xs text-white"
+                            className="w-full pl-8 pr-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white focus:border-[#FF444F] outline-none text-xs"
                           />
                         </div>
 
@@ -5355,7 +5454,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             type="button"
                             onClick={selectAllRecipientsBulk}
                             disabled={deliverableRecipients.length === 0}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 dark:bg-[#161A23] dark:hover:bg-[#1E2430] dark:border-[#262C3A] dark:text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
                           >
                             Select All ({deliverableRecipients.length})
                           </button>
@@ -5364,7 +5463,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               type="button"
                               onClick={selectFilteredRecipientsBulk}
                               disabled={filteredRecipients.length === 0}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 dark:bg-[#161A23] dark:hover:bg-[#1E2430] dark:border-[#262C3A] dark:text-slate-200 font-semibold disabled:opacity-40 cursor-pointer"
                             >
                               Add Filtered ({filteredRecipients.length})
                             </button>
@@ -5373,16 +5472,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             type="button"
                             onClick={clearSelectedRecipients}
                             disabled={activeSelectedCount === 0 && annRecipientMode !== 'selected'}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#181C25] hover:bg-[#222736] border border-[#2A2F3D] text-slate-300 font-semibold disabled:opacity-40 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:hover:bg-[#1E2430] dark:border-[#262C3A] dark:text-slate-300 font-semibold disabled:opacity-40 cursor-pointer"
                           >
                             Clear
                           </button>
                         </div>
                       </div>
 
-                      <div className="max-h-56 overflow-y-auto rounded-lg border border-[#2A2F3D] bg-[#181C25] divide-y divide-[#2A2F3D]/70">
+                      <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white divide-y divide-slate-100 dark:border-[#262C3A] dark:bg-[#161A23] dark:divide-[#262C3A]/70">
                         {filteredRecipients.length === 0 ? (
-                          <div className="px-3.5 py-5 text-center text-xs text-slate-400">
+                          <div className="px-3.5 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
                             {deliverableRecipients.length === 0
                               ? 'No active registered users with deliverable email addresses found.'
                               : 'No recipients match your search.'}
@@ -5395,7 +5494,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               <label
                                 key={uid}
                                 className={`flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer transition-colors ${
-                                  isChecked ? 'bg-[#FF444F]/[0.06] hover:bg-[#FF444F]/10' : 'hover:bg-white/[0.03]'
+                                  isChecked
+                                    ? 'bg-[#FF444F]/[0.06] hover:bg-[#FF444F]/10'
+                                    : 'hover:bg-slate-50 dark:hover:bg-white/[0.03]'
                                 }`}
                               >
                                 <span className="flex items-center gap-2.5 min-w-0">
@@ -5415,13 +5516,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         toggleRecipientOneByOne(uid);
                                       }
                                     }}
-                                    className="rounded border-[#2A2F3D] accent-[#FF444F] shrink-0"
+                                    className="rounded border-slate-300 dark:border-[#262C3A] accent-[#FF444F] shrink-0"
                                   />
                                   <span className="min-w-0">
-                                    <span className="block font-semibold text-white truncate">
+                                    <span className="block font-semibold text-slate-900 dark:text-white truncate">
                                       {u.full_name || u.email}
                                     </span>
-                                    <span className="block text-[11px] text-slate-400 truncate">
+                                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                       {u.email}
                                       {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
                                     </span>
@@ -5429,11 +5530,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 </span>
                                 <span className="flex items-center gap-1.5 shrink-0">
                                   {u.role && u.role !== 'user' && (
-                                    <span className="px-1.5 py-0.5 rounded bg-[#111319] border border-[#2A2F3D] text-[10px] uppercase text-slate-300">
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] text-[10px] uppercase dark:text-slate-300">
                                       {u.role}
                                     </span>
                                   )}
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-[10px] font-semibold">
                                     active
                                   </span>
                                 </span>
@@ -5443,7 +5544,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>
                           {annRecipientMode === 'all'
                             ? `Bulk broadcast active: all ${deliverableRecipients.length} active registered recipient(s) will receive this email.`
@@ -5456,12 +5557,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={annSendEmail}
                         onChange={(e) => setAnnSendEmail(e.target.checked)}
-                        className="rounded border-[#2A2F3D] accent-[#FF444F]"
+                        className="rounded border-slate-300 dark:border-[#262C3A] accent-[#FF444F]"
                       />
                       <span>Send Deriv email via Brevo</span>
                     </label>
@@ -5489,8 +5590,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </div>
 
                   {annLastResult && (
-                    <div className="rounded-xl bg-[#111319] border border-[#2A2F3D] px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-slate-200 font-semibold">
+                    <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
                         Registered Recipients: {annLastResult.totalRecipients} · Delivered: {annLastResult.sentCount}
                         {annLastResult.queuedCount > 0 ? ` · Queued (SMTP/Brevo key pending): ${annLastResult.queuedCount}` : ''}
                         {annLastResult.failedCount > 0 ? ` · Failed: ${annLastResult.failedCount}` : ''}
@@ -5498,7 +5599,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <button
                         type="button"
                         onClick={() => setAnnLastResult(null)}
-                        className="text-slate-400 hover:text-white cursor-pointer"
+                        className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                       >
                         Dismiss
                       </button>
@@ -5508,7 +5609,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                 {/* Live Realistic Deriv Email View Preview */}
                 {annPreviewOpen && (
-                  <div className="rounded-2xl bg-[#EAECEF] p-4 sm:p-6 border border-[#2A2F3D]">
+                  <div className="rounded-2xl bg-slate-100 dark:bg-[#11151D] p-4 sm:p-6 border border-slate-200 dark:border-[#262C3A]">
                     <div className="max-w-[600px] mx-auto bg-white rounded-xl overflow-hidden border border-[#E5E7EB] shadow-lg text-[#181C25]">
                       {/* Top Official Deriv Black Header */}
                       <div className="bg-[#0E0E0E] px-6 py-5 flex items-center justify-between">
@@ -5615,13 +5716,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   {(overview?.announcements || []).map((a: any) => (
                     <div
                       key={a.id}
-                      className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D] flex items-start justify-between gap-3"
+                      className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none flex items-start justify-between gap-3"
                     >
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-bold text-white">{a.title}</p>
+                          <p className="text-sm font-bold text-slate-900 dark:text-white">{a.title}</p>
                           {a.severity && (
-                            <span className="px-2 py-0.5 rounded-full bg-[#111319] border border-[#2A2F3D] text-[10px] font-semibold uppercase text-slate-300">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] text-[10px] font-semibold uppercase dark:text-slate-300">
                               {a.severity}
                             </span>
                           )}
@@ -5629,8 +5730,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             <span
                               className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1 ${
                                 Number(a.emailDispatch.sentCount || 0) > 0
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300'
+                                  : 'bg-amber-50 border-amber-200 text-amber-700 dark:bg-amber-500/15 dark:border-amber-500/30 dark:text-amber-300'
                               }`}
                             >
                               <Mail className="w-3 h-3" />
@@ -5640,13 +5741,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-400 whitespace-pre-line">{a.message}</p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 whitespace-pre-line">{a.message}</p>
                         {Array.isArray(a.attachments) && a.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {a.attachments.map((att: any, idx: number) => (
                               <span
                                 key={`${a.id}-att-${idx}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#111319] border border-[#2A2F3D] text-[10px] text-slate-300"
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] text-[10px] dark:text-slate-300"
                               >
                                 <Paperclip className="w-3 h-3 text-[#FF444F]" />
                                 <span className="font-semibold">{att.name}</span>
@@ -5662,7 +5763,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           await adminFetch(`/api/admin/announcements/${a.id}`, { method: 'DELETE' });
                           loadAllAdminData();
                         }}
-                        className="p-2 text-[#FF444F] hover:bg-[#FF444F]/10 rounded-lg cursor-pointer shrink-0"
+                        className="p-2 text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/10 rounded-lg cursor-pointer shrink-0"
                         aria-label="Delete announcement"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -5677,29 +5778,31 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {/* 10. Audit & Email Logs */}
           {activeTab === 'logs' && hasPerm('audit_logs.view') && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2">
-                <h2 className="font-display text-sm font-bold mb-2">Immutable Admin Audit Trail</h2>
-                <div className="max-h-[480px] overflow-y-auto divide-y divide-[#2A2F3D]">
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Immutable Admin Audit Trail</h2>
+                <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                   {(overview?.auditLogs || []).slice(0, 50).map((l: any) => (
                     <div key={l.id} className="py-2.5 text-xs space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-white">
+                        <span className="font-bold text-slate-900 dark:text-white">
                           {l.action} · {l.target_type} #{l.target_id}
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            l.action_result === 'denied' ? 'bg-[#FF444F]/20 text-[#FF444F]' : 'bg-[#00A878]/20 text-[#00A878]'
+                            l.action_result === 'denied'
+                              ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                              : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
                           }`}
                         >
                           {l.action_result || 'success'}
                         </span>
                       </div>
                       {(l.previous_value || l.new_value) && (
-                        <p className="text-[11px] font-mono-num text-slate-300">
+                        <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
                           {l.previous_value || '—'} → {l.new_value || '—'}
                         </p>
                       )}
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{l.admin_email || `Admin #${l.admin_user_id}`} · IP {l.ip_address || '—'}</span>
                         <span>{new Date(l.created_at).toLocaleString()}</span>
                       </div>
@@ -5708,12 +5811,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 </div>
               </div>
 
-              <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2">
-                <h2 className="font-display text-sm font-bold mb-2">Email Dispatch Logs</h2>
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Email Dispatch Logs</h2>
                 {(overview?.emailLogs || []).slice(0, 20).map((e: any) => (
-                  <div key={e.id} className="py-2 border-b border-[#2A2F3D] last:border-0 text-xs flex justify-between">
-                    <span>{e.recipient_email} · {e.template}</span>
-                    <span className="text-[#00A878]">{e.status}</span>
+                  <div key={e.id} className="py-2 border-b border-slate-200 dark:border-[#262C3A] last:border-0 text-xs flex justify-between">
+                    <span className="text-slate-700 dark:text-slate-200">{e.recipient_email} · {e.template}</span>
+                    <span className="text-[#00A878] font-semibold">{e.status}</span>
                   </div>
                 ))}
               </div>
@@ -5724,14 +5827,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'security' && isSuperAdmin && (
             <div className="space-y-6">
               <div className="flex items-center justify-between">
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Real-time server health, Deriv WebSocket relay telemetry, and security audit logs (zero secrets exposed).
                 </p>
                 <button
                   type="button"
                   onClick={loadDiagnostics}
                   disabled={diagLoading}
-                  className="px-3.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${diagLoading ? 'animate-spin' : ''}`} /> Refresh Diagnostics
                 </button>
@@ -5740,18 +5843,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               {diagnostics && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                    <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                      <p className="text-xs text-slate-400">PostgreSQL Health</p>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">PostgreSQL Health</p>
                       <p className={`font-mono tabular-nums text-lg font-bold mt-1 ${diagnostics.database?.ok ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
                         {diagnostics.database?.ok ? 'ONLINE' : 'ERROR'} ({diagnostics.database?.latencyMs ?? 0}ms)
                       </p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                      <p className="text-xs text-slate-400">Deriv WS Relay</p>
-                      <p className={`font-mono tabular-nums text-lg font-bold mt-1 ${diagnostics.deriv?.connected ? 'text-[#00A878]' : 'text-amber-400'}`}>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Deriv WS Relay</p>
+                      <p className={`font-mono tabular-nums text-lg font-bold mt-1 ${diagnostics.deriv?.connected ? 'text-[#00A878]' : 'text-amber-600 dark:text-amber-400'}`}>
                         {diagnostics.deriv?.connected ? 'CONNECTED' : 'RECONNECTING'}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
                         Attempts: {diagnostics.deriv?.reconnectAttempts ?? 0} · Symbols:{' '}
                         {diagnostics.deriv?.subscribedSymbolsCount ??
                           (Array.isArray(diagnostics.deriv?.subscribedSymbols)
@@ -5760,36 +5863,36 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           0}
                       </p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                      <p className="text-xs text-slate-400">Server Integrations</p>
-                      <p className="text-xs mt-1.5 font-mono">
-                        Gemini AI: <strong className={diagnostics.environment?.geminiConfigured ? 'text-[#00A878]' : 'text-amber-400'}>{diagnostics.environment?.geminiConfigured ? 'Configured' : 'Missing Key'}</strong>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Server Integrations</p>
+                      <p className="text-xs mt-1.5 font-mono text-slate-700 dark:text-slate-200">
+                        Gemini AI: <strong className={diagnostics.environment?.geminiConfigured ? 'text-[#00A878]' : 'text-amber-600 dark:text-amber-400'}>{diagnostics.environment?.geminiConfigured ? 'Configured' : 'Missing Key'}</strong>
                       </p>
-                      <p className="text-xs font-mono">
-                        Brevo Mail: <strong className={diagnostics.environment?.brevoConfigured ? 'text-[#00A878]' : 'text-slate-400'}>{diagnostics.environment?.brevoConfigured ? 'Configured' : 'Not Set'}</strong>
+                      <p className="text-xs font-mono text-slate-700 dark:text-slate-200">
+                        Brevo Mail: <strong className={diagnostics.environment?.brevoConfigured ? 'text-[#00A878]' : 'text-slate-500 dark:text-slate-400'}>{diagnostics.environment?.brevoConfigured ? 'Configured' : 'Not Set'}</strong>
                       </p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-[#181C25] border border-[#2A2F3D]">
-                      <p className="text-xs text-slate-400">Runtime Environment</p>
-                      <p className="font-mono text-sm font-bold mt-1">{diagnostics.environment?.nodeEnv || 'production'}</p>
-                      <p className="text-[11px] text-slate-400 font-mono">Deriv App ID: {diagnostics.environment?.derivAppId}</p>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Runtime Environment</p>
+                      <p className="font-mono text-sm font-bold text-slate-900 dark:text-white mt-1">{diagnostics.environment?.nodeEnv || 'production'}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">Deriv App ID: {diagnostics.environment?.derivAppId}</p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2">
-                      <h2 className="font-display text-sm font-bold mb-2">Admin Login Attempts & Rate-Limit Log</h2>
-                      <div className="max-h-72 overflow-y-auto divide-y divide-[#2A2F3D] text-xs">
+                    <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
+                      <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Admin Login Attempts & Rate-Limit Log</h2>
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A] text-xs">
                         {(diagnostics.loginAttempts || []).map((a: any) => (
                           <div key={a.id} className="py-2 flex items-center justify-between gap-2">
                             <div>
                               <span className={a.success ? 'text-[#00A878] font-bold' : 'text-[#FF444F] font-bold'}>
                                 {a.success ? 'SUCCESS' : 'BLOCKED/FAIL'}
                               </span>{' '}
-                              · {a.email}
-                              <p className="text-[11px] text-slate-400">{a.reason} · IP {a.ip_address}</p>
+                              <span className="text-slate-800 dark:text-slate-200">· {a.email}</span>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">{a.reason} · IP {a.ip_address}</p>
                             </div>
-                            <span className="font-mono text-[11px] text-slate-400">
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                               {new Date(a.created_at).toLocaleString()}
                             </span>
                           </div>
@@ -5797,18 +5900,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       </div>
                     </div>
 
-                    <div className="bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-4 space-y-2">
-                      <h2 className="font-display text-sm font-bold mb-2">System Error & Upstream Logs</h2>
-                      <div className="max-h-72 overflow-y-auto divide-y divide-[#2A2F3D] text-xs">
+                    <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
+                      <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">System Error & Upstream Logs</h2>
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A] text-xs">
                         {(diagnostics.errorLogs || []).length === 0 ? (
-                          <p className="text-slate-400 py-4 text-center">No system errors recorded.</p>
+                          <p className="text-slate-500 dark:text-slate-400 py-4 text-center">No system errors recorded.</p>
                         ) : (
                           (diagnostics.errorLogs || []).map((e: any) => (
                             <div key={e.id} className="py-2 flex items-center justify-between gap-2">
-                              <div>
+                              <div className="text-slate-700 dark:text-slate-200">
                                 <span className="font-bold text-[#FF444F]">[{e.source}]</span> {e.message}
                               </div>
-                              <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
                                 {new Date(e.created_at).toLocaleTimeString()}
                               </span>
                             </div>
@@ -5826,38 +5929,38 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Full User Profile & All-Wallets Edit Modal */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-5">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">Edit Trader Profile &amp; All Wallets</h3>
-                <p className="text-xs text-slate-400">#{editingUser.id} · {editingUser.email}</p>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Edit Trader Profile &amp; All Wallets</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">#{editingUser.id} · {editingUser.email}</p>
                 <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
                   <span
                     className={`px-1.5 py-0.5 rounded font-bold ${
                       editingUser.ownership_verification_status === 'verified'
                         ? 'bg-[#00A878]/15 text-[#00A878]'
-                        : 'bg-amber-500/15 text-amber-300'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                     }`}
                   >
                     {editingUser.ownership_verification_status === 'verified' ? 'Verified Scope' : 'Pending Verification'}
                   </span>
                   {editingUser.originating_device_uid && (
-                    <span className="px-1.5 py-0.5 rounded bg-white/5 text-slate-300 font-mono-num">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300 font-mono-num">
                       Device: {editingUser.originating_device_uid}
                     </span>
                   )}
                   {editingUser.assigned_admin_email && (
-                    <span className="text-slate-400">Assigned Admin: {editingUser.assigned_admin_email}</span>
+                    <span className="text-slate-500 dark:text-slate-400">Assigned Admin: {editingUser.assigned_admin_email}</span>
                   )}
                 </div>
               </div>
-              <button type="button" onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             {!isSuperAdmin && (
-              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-700 dark:text-amber-200">
                 Ownership &amp; device binding are read-only for delegated administrators. Only the Super Admin can reassign clients or devices.
               </div>
             )}
@@ -5908,70 +6011,70 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Display Profile Name (Full Name)</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Display Profile Name (Full Name)</label>
                   <input
                     type="text"
                     required
                     value={editingUser.full_name || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, full_name: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Deriv Nickname / Handle</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Nickname / Handle</label>
                   <input
                     type="text"
                     value={editingUser.deriv_nickname || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_nickname: e.target.value }))}
                     placeholder="e.g. TraderPro"
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Email</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Email</label>
                   <input
                     type="email"
                     required
                     value={editingUser.email || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, email: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Preferred Currency</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Preferred Currency</label>
                   <select
                     value={editingUser.preferred_currency || 'USD'}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, preferred_currency: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="USD">USD (US Dollar)</option>
                     <option value="KSH">KSH (Kenyan Shilling)</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Phone</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Phone</label>
                   <input
                     type="text"
                     value={editingUser.phone || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, phone: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Country</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Country</label>
                   <input
                     type="text"
                     value={editingUser.country || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, country: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Status</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Status</label>
                   <select
                     value={editingUser.status || 'active'}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, status: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="active">Active</option>
                     <option value="suspended">Suspended</option>
@@ -5979,23 +6082,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Deriv Client ID</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Client ID</label>
                   <input
                     type="text"
                     value={editingUser.deriv_client_id || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_client_id: e.target.value }))}
                     placeholder="e.g. CR7087887"
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Reset Password (optional, min 6 chars)</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Reset Password (optional, min 6 chars)</label>
                   <input
                     type="password"
                     placeholder="Leave blank to keep unchanged"
                     value={editingUser.password || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, password: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
               </div>
@@ -6007,14 +6110,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
                 return (
                   <div className="space-y-4">
-                    <div className="p-4 rounded-xl bg-[#111319] border border-[#FF444F]/30 space-y-3">
+                    <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/30 space-y-3">
                       <div className="flex items-center justify-between">
                         <p className="font-bold text-[#FF444F]">Real Wallets &amp; Matched Real Accounts (USD)</p>
-                        <span className="text-[10px] font-mono-num text-slate-400">{realMatched.length} connected</span>
+                        <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">{realMatched.length} connected</span>
                       </div>
 
                       {realMatched.length > 0 && (
-                        <div className="space-y-2 pb-2 border-b border-white/5">
+                        <div className="space-y-2 pb-2 border-b border-slate-200 dark:border-white/[0.06]">
                           {realMatched.map((a: any) => (
                             <div key={a.id} className="flex items-center gap-2">
                               <span className="px-2 py-1 rounded bg-[#FF444F]/15 text-[#FF444F] font-mono-num text-[10px] font-bold shrink-0">
@@ -6024,9 +6127,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 type="text"
                                 value={accountNames[a.id] ?? a.account_type ?? ''}
                                 onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                                className="flex-1 px-2.5 py-1 rounded-lg bg-[#181C25] border border-[#2A2F3D] text-xs"
+                                className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
                               />
-                              <span className="text-slate-400 font-mono-num text-[11px] shrink-0">
+                              <span className="text-slate-500 dark:text-slate-400 font-mono-num text-[11px] shrink-0">
                                 {Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)} {a.currency || 'USD'}
                               </span>
                               <button
@@ -6041,7 +6144,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   await loadAllAdminData();
                                   flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer shrink-0"
+                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
                               >
                                 Save Name
                               </button>
@@ -6063,63 +6166,63 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 real_wallets: { ...p.real_wallets, main_usd: e.target.value },
                               }))
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#FF444F]/50 font-mono-num"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#FF444F]/50 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Options Real (Transfer)</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Options Real (Transfer)</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.real_wallets?.options ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">MT5 Standard Real</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Standard Real</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.real_wallets?.mt5_standard ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">MT5 Gold Real</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Gold Real</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.real_wallets?.mt5_gold ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Exchange USDT Real</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Exchange USDT Real</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.real_wallets?.exchange_usdt ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                       </div>
-                      <p className="text-[10px] text-slate-400">
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
                         Only Main USD Wallet is editable by admin; funds move to Options, CFDs, and Exchange exclusively via trader Transfers.
                       </p>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-[#111319] border border-[#00A878]/30 space-y-3">
+                    <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#00A878]/30 space-y-3">
                       <div className="flex items-center justify-between">
                         <p className="font-bold text-[#00A878]">Demo Wallets &amp; Matched Demo Accounts (USD)</p>
-                        <span className="text-[10px] font-mono-num text-slate-400">{demoMatched.length} connected</span>
+                        <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">{demoMatched.length} connected</span>
                       </div>
 
                       {demoMatched.length > 0 && (
-                        <div className="space-y-2 pb-2 border-b border-white/5">
+                        <div className="space-y-2 pb-2 border-b border-slate-200 dark:border-white/[0.06]">
                           {demoMatched.map((a: any) => (
                             <div key={a.id} className="flex items-center gap-2">
                               <span className="px-2 py-1 rounded bg-[#00A878]/15 text-[#00A878] font-mono-num text-[10px] font-bold shrink-0">
@@ -6129,9 +6232,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 type="text"
                                 value={accountNames[a.id] ?? a.account_type ?? ''}
                                 onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                                className="flex-1 px-2.5 py-1 rounded-lg bg-[#181C25] border border-[#2A2F3D] text-xs"
+                                className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
                               />
-                              <span className="text-slate-400 font-mono-num text-[11px] shrink-0">
+                              <span className="text-slate-500 dark:text-slate-400 font-mono-num text-[11px] shrink-0">
                                 {Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)} {a.currency || 'USD'}
                               </span>
                               <button
@@ -6146,7 +6249,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   await loadAllAdminData();
                                   flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer shrink-0"
+                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
                               >
                                 Save Name
                               </button>
@@ -6163,47 +6266,47 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             step="0.01"
                             value={editingUser.virtual_workspace_balance ?? 0}
                             onChange={(e) => setEditingUser((p: any) => ({ ...p, virtual_workspace_balance: e.target.value }))}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#00A878]/50 font-mono-num"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#00A878]/50 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Options Demo (Transfer)</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Options Demo (Transfer)</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.demo_wallets?.options ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">MT5 Standard Demo</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Standard Demo</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.demo_wallets?.mt5_standard ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">MT5 Gold Demo</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Gold Demo</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.demo_wallets?.mt5_gold ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Exchange USDT Demo</label>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Exchange USDT Demo</label>
                           <input
                             type="number"
                             step="0.01"
                             disabled
                             value={editingUser.demo_wallets?.exchange_usdt ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#181C25] border border-[#2A2F3D] font-mono-num opacity-65 cursor-not-allowed"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
                           />
                         </div>
                       </div>
@@ -6213,14 +6316,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <span className="text-[11px] text-amber-300">
+                <span className="text-[11px] text-amber-600 dark:text-amber-300">
                   Saving Main USD locks DB into Mock trades &amp; data until synced from Deriv.
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setEditingUser(null)}
-                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 font-semibold cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -6240,41 +6343,41 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Immutable Order Audit Inspection & Admin Notes Modal */}
       {editingOrder && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   Inspect Order #{editingOrder.id} ({editingOrder.symbol})
                 </h3>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {editingOrder.user_email} · {editingOrder.side} · {(editingOrder.account_mode || 'demo').toUpperCase()}
                 </p>
               </div>
-              <button type="button" onClick={() => setEditingOrder(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setEditingOrder(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#111319] border border-[#2A2F3D] text-xs">
+            <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs">
               <div>
-                <span className="text-[10px] text-slate-400 block">Status</span>
-                <strong className="font-mono-num">{editingOrder.settlement_status || editingOrder.status}</strong>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Status</span>
+                <strong className="font-mono-num text-slate-900 dark:text-white">{editingOrder.settlement_status || editingOrder.status}</strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">Stake / Gross Payout</span>
-                <strong className="font-mono-num">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Stake / Gross Payout</span>
+                <strong className="font-mono-num text-slate-900 dark:text-white">
                   ${Number(editingOrder.stake).toFixed(2)} / ${Number(editingOrder.gross_payout ?? 0).toFixed(2)}
                 </strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">Entry &rarr; Exit Price</span>
-                <strong className="font-mono-num">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Entry &rarr; Exit Price</span>
+                <strong className="font-mono-num text-slate-900 dark:text-white">
                   {Number(editingOrder.entry_price).toFixed(3)} &rarr; {Number(editingOrder.exit_price).toFixed(3)}
                 </strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">Realized Net P/L</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Realized Net P/L</span>
                 <strong className={`font-mono-num ${Number(editingOrder.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
                   {Number(editingOrder.pnl) >= 0 ? '+' : ''}${Number(editingOrder.pnl).toFixed(2)}
                 </strong>
@@ -6282,23 +6385,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               {(editingOrder.original_predicted_digit !== null && editingOrder.original_predicted_digit !== undefined ||
                 editingOrder.target_digit !== null && editingOrder.target_digit !== undefined ||
                 editingOrder.actual_settlement_digit !== null && editingOrder.actual_settlement_digit !== undefined) && (
-                <div className="col-span-2 pt-2 border-t border-[#2A2F3D] grid grid-cols-3 gap-2">
+                <div className="col-span-2 pt-2 border-t border-slate-200 dark:border-[#262C3A] grid grid-cols-3 gap-2">
                   <div>
-                    <span className="text-[10px] text-slate-400 block">Predicted Digit (Admin)</span>
-                    <strong className="font-mono-num">{editingOrder.original_predicted_digit ?? '—'}</strong>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Predicted Digit (Admin)</span>
+                    <strong className="font-mono-num text-slate-900 dark:text-white">{editingOrder.original_predicted_digit ?? '—'}</strong>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-400 block">Target Digit</span>
-                    <strong className="font-mono-num">{editingOrder.target_digit ?? '—'}</strong>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Target Digit</span>
+                    <strong className="font-mono-num text-slate-900 dark:text-white">{editingOrder.target_digit ?? '—'}</strong>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-400 block">Settlement Digit</span>
-                    <strong className="font-mono-num">{editingOrder.actual_settlement_digit ?? '—'}</strong>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Settlement Digit</span>
+                    <strong className="font-mono-num text-slate-900 dark:text-white">{editingOrder.actual_settlement_digit ?? '—'}</strong>
                   </div>
                 </div>
               )}
               {(editingOrder.quantum_prediction_id || editingOrder.run_id) && (
-                <div className="col-span-2 text-[10px] font-mono-num text-slate-400 space-y-0.5">
+                <div className="col-span-2 text-[10px] font-mono-num text-slate-500 dark:text-slate-400 space-y-0.5">
                   {editingOrder.quantum_prediction_id && <p>Prediction ID: {editingOrder.quantum_prediction_id}</p>}
                   {editingOrder.run_id && <p>Run ID: {editingOrder.run_id}</p>}
                   {editingOrder.execution_error && <p className="text-[#FF444F]">Error: {editingOrder.execution_error}</p>}
@@ -6327,18 +6430,22 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               className="space-y-3 text-xs"
             >
               <div>
-                <label className="block text-slate-400 mb-1">Admin Audit Notes (Trade P/L is immutable)</label>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">Admin Audit Notes (Trade P/L is immutable)</label>
                 <textarea
                   rows={3}
                   disabled={!hasPerm('clients.manage')}
                   value={editingOrder.notes}
                   onChange={(e) => setEditingOrder((p: any) => ({ ...p, notes: e.target.value }))}
                   placeholder="Record compliance or settlement review notes..."
-                  className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] disabled:opacity-70"
+                  className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-1">
-                <button type="button" onClick={() => setEditingOrder(null)} className="px-4 py-2 rounded-xl bg-white/5 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => setEditingOrder(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                >
                   Close
                 </button>
                 {hasPerm('clients.manage') && (
@@ -6358,14 +6465,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Atomic Credit / Debit Balance Adjustment Modal */}
       {adjustTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">Adjust Trader Balance</h3>
-                <p className="text-xs text-slate-400">{adjustTarget.user.full_name} · {adjustTarget.user.email}</p>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Adjust Trader Balance</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{adjustTarget.user.full_name} · {adjustTarget.user.email}</p>
               </div>
-              <button type="button" onClick={() => setAdjustTarget(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setAdjustTarget(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -6406,22 +6513,22 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             >
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-slate-400 mb-1">Account Mode</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Account Mode</label>
                   <select
                     value={adjustTarget.accountMode}
                     onChange={(e) => setAdjustTarget((p) => (p ? { ...p, accountMode: e.target.value as any } : p))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="demo">Demo</option>
                     <option value="real">Real</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Wallet Bucket</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Wallet Bucket</label>
                   <select
                     value="main_usd"
                     disabled
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] opacity-80"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-slate-300 opacity-80"
                   >
                     <option value="main_usd">Main USD Wallet (USD)</option>
                   </select>
@@ -6429,11 +6536,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-slate-400 mb-1">Operation</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Operation</label>
                   <select
                     value={adjustTarget.operation}
                     onChange={(e) => setAdjustTarget((p) => (p ? { ...p, operation: e.target.value as any } : p))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
                     <option value="credit">Credit (+)</option>
                     <option value="debit">Debit (-)</option>
@@ -6441,7 +6548,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Amount (USD)</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Amount (USD)</label>
                   <input
                     type="number"
                     step="0.01"
@@ -6449,22 +6556,26 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     required
                     value={adjustTarget.amount}
                     onChange={(e) => setAdjustTarget((p) => (p ? { ...p, amount: e.target.value } : p))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] font-mono-num"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Ledger Reason</label>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">Ledger Reason</label>
                 <input
                   type="text"
                   required
                   value={adjustTarget.reason}
                   onChange={(e) => setAdjustTarget((p) => (p ? { ...p, reason: e.target.value } : p))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                  className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setAdjustTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => setAdjustTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                >
                   Cancel
                 </button>
                 <button
@@ -6482,58 +6593,58 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* User Activity Inspection Modal */}
       {(activityData || activityLoading) && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-5 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-5 text-xs">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   {activityLoading ? 'Loading Trader Activity...' : `Trader Activity · ${activityData?.user?.full_name}`}
                 </h3>
                 {!activityLoading && activityData?.user && (
-                  <p className="text-slate-400">
+                  <p className="text-slate-500 dark:text-slate-400">
                     {activityData.user.email} · {activityData.user.deriv_client_id || 'No CID'} · Status: {activityData.user.status}
                     {activityData.user.originating_device_uid ? ` · Device: ${activityData.user.originating_device_uid}` : ''}
                     {activityData.user.assigned_admin_email ? ` · Admin: ${activityData.user.assigned_admin_email}` : ''}
                   </p>
                 )}
               </div>
-              <button type="button" onClick={() => setActivityData(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setActivityData(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {activityLoading ? (
-              <div className="py-12 text-center text-slate-400">Fetching connected accounts, trades, and ledger history...</div>
+              <div className="py-12 text-center text-slate-500 dark:text-slate-400">Fetching connected accounts, trades, and ledger history...</div>
             ) : (
               activityData && (
                 <div className="space-y-4">
-                  <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                    <p className="font-bold text-slate-200 mb-2">Connected Accounts ({(activityData.accounts || []).length})</p>
+                  <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                    <p className="font-bold text-slate-800 dark:text-slate-200 mb-2">Connected Accounts ({(activityData.accounts || []).length})</p>
                     {(activityData.accounts || []).length === 0 ? (
-                      <p className="text-slate-400">No linked accounts.</p>
+                      <p className="text-slate-500 dark:text-slate-400">No linked accounts.</p>
                     ) : (
                       <div className="space-y-1.5">
                         {activityData.accounts.map((acc: any) => (
                           <div key={acc.id} className="flex items-center justify-between">
-                            <span className="font-mono-num">
+                            <span className="font-mono-num text-slate-700 dark:text-slate-200">
                               {acc.deriv_login_id} ({acc.is_virtual ? 'DEMO' : 'REAL'} · {acc.status})
                             </span>
-                            <strong className="font-mono-num">${Number(acc.last_known_balance ?? acc.balance ?? 0).toFixed(2)} {acc.currency}</strong>
+                            <strong className="font-mono-num text-slate-900 dark:text-white">${Number(acc.last_known_balance ?? acc.balance ?? 0).toFixed(2)} {acc.currency}</strong>
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                    <p className="font-bold text-slate-200 mb-2">Recent Trades ({(activityData.orders || []).length})</p>
+                  <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                    <p className="font-bold text-slate-800 dark:text-slate-200 mb-2">Recent Trades ({(activityData.orders || []).length})</p>
                     {(activityData.orders || []).length === 0 ? (
-                      <p className="text-slate-400">No orders placed yet.</p>
+                      <p className="text-slate-500 dark:text-slate-400">No orders placed yet.</p>
                     ) : (
-                      <div className="max-h-48 overflow-y-auto divide-y divide-[#2A2F3D]">
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {activityData.orders.map((ord: any) => (
                           <div key={ord.id} className="py-1.5 flex items-center justify-between">
-                            <span>
+                            <span className="text-slate-700 dark:text-slate-200">
                               #{ord.id} {ord.symbol} ({ord.side} · {ord.status})
                             </span>
                             <span className={`font-mono-num font-bold ${Number(ord.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
@@ -6545,18 +6656,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     )}
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D]">
-                    <p className="font-bold text-slate-200 mb-2">Cashier &amp; Adjustment Transactions ({(activityData.transactions || []).length})</p>
+                  <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                    <p className="font-bold text-slate-800 dark:text-slate-200 mb-2">Cashier &amp; Adjustment Transactions ({(activityData.transactions || []).length})</p>
                     {(activityData.transactions || []).length === 0 ? (
-                      <p className="text-slate-400">No cashier transactions recorded.</p>
+                      <p className="text-slate-500 dark:text-slate-400">No cashier transactions recorded.</p>
                     ) : (
-                      <div className="max-h-48 overflow-y-auto divide-y divide-[#2A2F3D]">
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {activityData.transactions.map((tx: any) => (
                           <div key={tx.id} className="py-1.5 flex items-center justify-between">
-                            <span>
+                            <span className="text-slate-700 dark:text-slate-200">
                               {tx.reference_id} · {tx.tx_type} ({tx.method})
                             </span>
-                            <strong className="font-mono-num">
+                            <strong className="font-mono-num text-slate-900 dark:text-white">
                               ${Number(tx.amount || 0).toFixed(2)} {tx.currency}
                             </strong>
                           </div>
@@ -6571,18 +6682,27 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
         </div>
       )}
 
-      {/* Edit Administrator Modal (Super Admin Only) */}
+      {/* Edit Administrator Modal (Super Admin Only — Modify Email, Password & RBAC) */}
       {editingAdmin && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-4 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">Edit Administrator</h3>
-                <p className="text-slate-400">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Edit Administrator Credentials &amp; Role
+                </h3>
+                <p className="text-slate-500 dark:text-slate-400">
                   #{editingAdmin.id} · {editingAdmin.email}
                 </p>
               </div>
-              <button type="button" onClick={() => setEditingAdmin(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAdmin(null);
+                  setShowEditAdminPw(false);
+                }}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -6590,6 +6710,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                const trimmedPassword = String(editingAdmin.password || '').trim();
+                if (trimmedPassword.length > 0 && trimmedPassword.length < 8) {
+                  flash('Reset password must be at least 8 characters.', 'err');
+                  return;
+                }
                 setBusyAction(`edit-adm-${editingAdmin.id}`);
                 await runWithReauth(async () => {
                   await adminFetch(`/api/admin/admins/${editingAdmin.id}`, {
@@ -6601,12 +6726,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       admin_role_id: editingAdmin.role === 'owner' ? undefined : Number(editingAdmin.admin_role_id),
                       status: editingAdmin.status,
                       notes: editingAdmin.notes || '',
-                      password: editingAdmin.password?.trim().length >= 8 ? editingAdmin.password.trim() : undefined,
+                      password: trimmedPassword.length >= 8 ? trimmedPassword : undefined,
                     }),
                   });
                   setEditingAdmin(null);
+                  setShowEditAdminPw(false);
                   await loadAllAdminData();
-                  flash('Administrator details & RBAC role updated');
+                  flash('Administrator email, password, and RBAC settings updated');
                 });
                 setBusyAction(null);
               }}
@@ -6614,42 +6740,42 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Full Name</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Full Name</label>
                   <input
                     type="text"
                     required
                     value={editingAdmin.full_name || ''}
                     onChange={(e) => setEditingAdmin((p: any) => ({ ...p, full_name: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Username</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Username</label>
                   <input
                     type="text"
                     required
                     value={editingAdmin.username || ''}
                     onChange={(e) => setEditingAdmin((p: any) => ({ ...p, username: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Email</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Login Email (Editable)</label>
                   <input
                     type="email"
                     required
                     value={editingAdmin.email || ''}
                     onChange={(e) => setEditingAdmin((p: any) => ({ ...p, email: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Account Status</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Account Status</label>
                   <select
                     disabled={editingAdmin.role === 'owner'}
                     value={editingAdmin.status || 'active'}
                     onChange={(e) => setEditingAdmin((p: any) => ({ ...p, status: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] disabled:opacity-60"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-60"
                   >
                     <option value="active">Active</option>
                     <option value="suspended">Suspended</option>
@@ -6657,12 +6783,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">RBAC Role</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">RBAC Role</label>
                   <select
                     disabled={editingAdmin.role === 'owner'}
                     value={String(editingAdmin.admin_role_id || '')}
                     onChange={(e) => setEditingAdmin((p: any) => ({ ...p, admin_role_id: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D] disabled:opacity-60"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-60"
                   >
                     {rolesList.map((r: any) => (
                       <option key={r.id} value={String(r.id)} disabled={r.slug === 'super_admin' && editingAdmin.role !== 'owner'}>
@@ -6672,27 +6798,47 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Reset Password (optional, min 8 chars)</label>
-                  <input
-                    type="password"
-                    placeholder="Leave blank to keep current"
-                    value={editingAdmin.password || ''}
-                    onChange={(e) => setEditingAdmin((p: any) => ({ ...p, password: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
-                  />
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Reset Password (optional, min 8 chars)</label>
+                  <div className="relative">
+                    <input
+                      type={showEditAdminPw ? 'text' : 'password'}
+                      placeholder="Leave blank to keep current"
+                      value={editingAdmin.password || ''}
+                      onChange={(e) => setEditingAdmin((p: any) => ({ ...p, password: e.target.value }))}
+                      className="w-full pl-3 pr-9 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowEditAdminPw((prev) => !prev)}
+                      aria-label={showEditAdminPw ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                    >
+                      {showEditAdminPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </div>
               </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Updating an administrator&apos;s password automatically revokes their existing active sessions and records an audit trail entry.
+              </p>
               <div>
-                <label className="block text-slate-400 mb-1">Scope Notes</label>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">Scope Notes</label>
                 <textarea
                   rows={2}
                   value={editingAdmin.notes || ''}
                   onChange={(e) => setEditingAdmin((p: any) => ({ ...p, notes: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#111319] border border-[#2A2F3D]"
+                  className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-1">
-                <button type="button" onClick={() => setEditingAdmin(null)} className="px-4 py-2 rounded-xl bg-white/5 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingAdmin(null);
+                    setShowEditAdminPw(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                >
                   Cancel
                 </button>
                 <button
@@ -6708,38 +6854,113 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
         </div>
       )}
 
+      {/* Delete Unverified or Revoked Device Confirmation Modal */}
+      {deletingDevice && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#FF444F]/15 text-[#FF444F] flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Delete Device Permanently
+                  </h3>
+                  <p className="text-slate-500 dark:text-slate-400">Super Admin verification required</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeletingDevice(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-900 dark:text-white">{deletingDevice.device_name || 'Unnamed Device'}</span>
+                <span className="px-2 py-0.5 rounded bg-[#FF444F]/15 text-[#FF444F] font-semibold uppercase text-[10px]">
+                  {!deletingDevice.is_active ? 'Deactivated' : deletingDevice.verification_status}
+                </span>
+              </div>
+              <p className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                UID: {deletingDevice.device_uid}
+              </p>
+            </div>
+
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              This permanently removes the {deletingDevice.is_active ? deletingDevice.verification_status : 'revoked / deactivated'} device record, unlinks any stale device-client references, and clears its session and activity tokens. Active verified devices cannot be deleted unless revoked first.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingDevice(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === 'delete-device-modal'}
+                onClick={async () => {
+                  const target = deletingDevice;
+                  if (!target) return;
+                  setBusyAction('delete-device-modal');
+                  await runWithReauth(async () => {
+                    await adminFetch(`/api/admin/devices/${target.id}`, {
+                      method: 'DELETE',
+                    });
+                    setDeletingDevice(null);
+                    await loadAllAdminData();
+                    flash('Device permanently deleted');
+                  });
+                  setBusyAction(null);
+                }}
+                className="px-5 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer"
+              >
+                {busyAction === 'delete-device-modal' ? 'Deleting...' : 'Delete Device'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Administrator Activity & Scope Inspection Modal */}
       {adminActivityModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-5 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-5 text-xs">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   Administrator Activity · {adminActivityModal.admin?.full_name}
                 </h3>
-                <p className="text-slate-400">
+                <p className="text-slate-500 dark:text-slate-400">
                   {adminActivityModal.admin?.email} ·{' '}
                   {adminActivityModal.admin?.role_name || adminActivityModal.admin?.role} ·{' '}
                   {adminActivityModal.admin?.status}
                 </p>
               </div>
-              <button type="button" onClick={() => setAdminActivityModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setAdminActivityModal(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-2">
-                <p className="font-bold text-slate-200">
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+                <p className="font-bold text-slate-800 dark:text-slate-200">
                   Assigned Devices ({(adminActivityModal.devices || []).length})
                 </p>
                 {(adminActivityModal.devices || []).length === 0 ? (
-                  <p className="text-slate-400">No devices assigned.</p>
+                  <p className="text-slate-500 dark:text-slate-400">No devices assigned.</p>
                 ) : (
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
                     {adminActivityModal.devices.map((d: any) => (
                       <div key={d.id} className="flex items-center justify-between gap-2">
-                        <span className="font-mono-num text-white">{d.device_uid} · {d.device_name}</span>
+                        <span className="font-mono-num text-slate-900 dark:text-white">{d.device_uid} · {d.device_name}</span>
                         <span className={d.is_active ? 'text-[#00A878]' : 'text-[#FF444F]'}>
                           {d.is_active ? d.verification_status : 'inactive'}
                         </span>
@@ -6749,18 +6970,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 )}
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-2">
-                <p className="font-bold text-slate-200">
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+                <p className="font-bold text-slate-800 dark:text-slate-200">
                   Managed Clients ({(adminActivityModal.clients || []).length})
                 </p>
                 {(adminActivityModal.clients || []).length === 0 ? (
-                  <p className="text-slate-400">No clients within scope.</p>
+                  <p className="text-slate-500 dark:text-slate-400">No clients within scope.</p>
                 ) : (
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
                     {adminActivityModal.clients.map((c: any) => (
                       <div key={c.id} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{c.full_name} ({c.email})</span>
-                        <span className="font-mono-num text-slate-400 shrink-0">{c.deriv_client_id || `#${c.id}`}</span>
+                        <span className="truncate text-slate-700 dark:text-slate-200">{c.full_name} ({c.email})</span>
+                        <span className="font-mono-num text-slate-500 dark:text-slate-400 shrink-0">{c.deriv_client_id || `#${c.id}`}</span>
                       </div>
                     ))}
                   </div>
@@ -6768,15 +6989,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-2">
-              <p className="font-bold text-slate-200">Recent Sessions ({(adminActivityModal.sessions || []).length})</p>
-              <div className="max-h-36 overflow-y-auto divide-y divide-[#2A2F3D]">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+              <p className="font-bold text-slate-800 dark:text-slate-200">Recent Sessions ({(adminActivityModal.sessions || []).length})</p>
+              <div className="max-h-36 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                 {(adminActivityModal.sessions || []).map((s: any) => (
                   <div key={s.session_jti} className="py-1.5 flex items-center justify-between gap-2">
-                    <span className="font-mono-num">
+                    <span className="font-mono-num text-slate-700 dark:text-slate-200">
                       {s.device_uid || 'Super/No Device'} · IP {s.ip_address || '—'}
                     </span>
-                    <span className={s.status === 'active' ? 'text-[#00A878] font-bold' : 'text-slate-400'}>
+                    <span className={s.status === 'active' ? 'text-[#00A878] font-bold' : 'text-slate-500 dark:text-slate-400'}>
                       {s.status} · {new Date(s.created_at).toLocaleString()}
                     </span>
                   </div>
@@ -6784,15 +7005,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] space-y-2">
-              <p className="font-bold text-slate-200">Admin Audit History ({(adminActivityModal.auditLogs || []).length})</p>
-              <div className="max-h-44 overflow-y-auto divide-y divide-[#2A2F3D]">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+              <p className="font-bold text-slate-800 dark:text-slate-200">Admin Audit History ({(adminActivityModal.auditLogs || []).length})</p>
+              <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                 {(adminActivityModal.auditLogs || []).map((l: any) => (
                   <div key={l.id} className="py-1.5 flex items-center justify-between gap-2">
-                    <span>
+                    <span className="text-slate-700 dark:text-slate-200">
                       <strong>{l.action}</strong> · {l.target_type} #{l.target_id}
                     </span>
-                    <span className="text-slate-400 shrink-0">
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
                       {l.action_result || 'success'} · {new Date(l.created_at).toLocaleString()}
                     </span>
                   </div>
@@ -6805,36 +7026,36 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Device Access History Modal */}
       {deviceHistoryModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-4 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display text-base font-bold">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   Device Activity · {deviceHistoryModal.device?.device_name}
                 </h3>
-                <p className="font-mono-num text-slate-400">
+                <p className="font-mono-num text-slate-500 dark:text-slate-400">
                   {deviceHistoryModal.device?.device_uid} · Status:{' '}
                   {deviceHistoryModal.device?.is_active ? deviceHistoryModal.device?.verification_status : 'inactive'}
                 </p>
               </div>
-              <button type="button" onClick={() => setDeviceHistoryModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setDeviceHistoryModal(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[#111319] border border-[#2A2F3D] divide-y divide-[#2A2F3D] max-h-96 overflow-y-auto">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] divide-y divide-slate-200 dark:divide-[#262C3A] max-h-96 overflow-y-auto">
               {(deviceHistoryModal.logs || []).length === 0 ? (
-                <p className="text-slate-400 py-4 text-center">No device events recorded yet.</p>
+                <p className="text-slate-500 dark:text-slate-400 py-4 text-center">No device events recorded yet.</p>
               ) : (
                 deviceHistoryModal.logs.map((ev: any) => (
                   <div key={ev.id} className="py-2 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white">{ev.event_type}</span>
-                      <span className="font-mono-num text-[11px] text-slate-400">
+                      <span className="font-bold text-slate-900 dark:text-white">{ev.event_type}</span>
+                      <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                         {new Date(ev.created_at).toLocaleString()}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {ev.admin_email || 'System'} · IP {ev.ip_address || '—'} · {ev.details_json || ''}
                     </p>
                   </div>
@@ -6847,10 +7068,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
       {/* Sensitive Admin Operation Re-Authentication Modal */}
       {reauthOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#181C25] border border-[#2A2F3D] rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-bold flex items-center gap-2">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[#FF444F]" /> Confirm Administrator Password
               </h3>
               <button
@@ -6859,13 +7080,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   setReauthOpen(false);
                   setPendingReauthAction(null);
                 }}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-400">
-              Sensitive operations (adjusting balances, freezing trading, suspending users, or managing admin credentials) require password re-verification valid for 10 minutes.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Sensitive operations (adjusting balances, freezing trading, suspending users, or managing admin credentials &amp; devices) require password re-verification valid for 10 minutes.
             </p>
             <form onSubmit={handleConfirmReauth} className="space-y-3">
               <input
@@ -6875,7 +7096,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 placeholder="Current Administrator Password"
                 value={reauthPassword}
                 onChange={(e) => setReauthPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-[#2A2F3D] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-sm"
               />
               <button
                 type="submit"

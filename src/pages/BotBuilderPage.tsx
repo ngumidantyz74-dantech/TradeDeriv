@@ -45,6 +45,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { apiFetch, getDbotSettings, updateDbotSettings } from '../lib/api';
 import { getCanonicalBalances, computeLiveOrderMetrics } from '../lib/balances';
+import { resolveTransactionDisplaySpots } from '../lib/transactionSpots';
 import { DepositSheet } from '../components/CashierFlows';
 import { BotInstrumentIcon, BotContractTypeIcon, TradeTypeCell } from '../components/DerivBadges';
 import { BotBlocklyCanvas } from '../components/BotBlocklyCanvas';
@@ -1340,8 +1341,15 @@ export const BotBuilderPage: React.FC = () => {
         const settleDigit = o.status === 'OPEN' ? '' : String(o.actual_settlement_digit || '').trim();
         const settleStatus =
           o.settlement_status ||
-          (o.status === 'OPEN' ? 'OPEN' : Number(o.pnl || 0) > 0 ? 'WON' : 'LOST');
-        return `${refId},${o.quantum_prediction_id || ''},${o.symbol},${getContractDisplayLabel(origContract)},${targetDigitVal},${settleDigit},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${settleStatus},${Number(o.net_profit ?? o.pnl ?? 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
+          (o.status === 'OPEN' ? 'OPEN' : Number(o.net_profit ?? o.pnl ?? 0) > 0 ? 'WON' : 'LOST');
+        const isClosedWin = o.status !== 'OPEN' && settleStatus === 'WON';
+        const { entrySpot: entrySpotFmt, exitSpot: exitSpotFmt } = resolveTransactionDisplaySpots({
+          entryPrice: o.entry_price,
+          exitPrice: exitSpot,
+          isClosedWin,
+          decimals: 2,
+        });
+        return `${refId},${o.quantum_prediction_id || ''},${o.symbol},${getContractDisplayLabel(origContract)},${targetDigitVal},${settleDigit},${entrySpotFmt},${exitSpotFmt},${Number(o.stake).toFixed(2)},${settleStatus},${Number(o.net_profit ?? o.pnl ?? 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
       }),
     ].join('\n');
     const blob = new Blob([rows], { type: 'text/csv' });
@@ -1986,6 +1994,13 @@ export const BotBuilderPage: React.FC = () => {
                       const settleStatus =
                         o.settlement_status ||
                         (isProcessing ? 'OPEN' : win ? 'WON' : 'LOST');
+                      const isClosedWin = !isProcessing && (String(o.settlement_status || '').toUpperCase() === 'WON' || live.pnl > 0);
+                      const { entrySpot, exitSpot } = resolveTransactionDisplaySpots({
+                        entryPrice: o.entry_price,
+                        exitPrice: exitVal,
+                        isClosedWin,
+                        decimals: 2,
+                      });
                       return (
                         <React.Fragment key={o.id}>
                           {hasRunSeparator && (
@@ -2025,11 +2040,11 @@ export const BotBuilderPage: React.FC = () => {
                               <div className="flex flex-col items-center tabular-nums space-y-0.5 text-[#374151] dark:text-slate-300">
                                 <div className="flex items-center gap-2.5">
                                   <span className="w-[9px] h-[9px] rounded-full border-[2px] border-[#e75c68] shrink-0" />
-                                  <span>{Number(o.entry_price || 0).toFixed(2)}</span>
+                                  <span>{entrySpot}</span>
                                 </div>
                                 <div className="flex items-center gap-2.5 text-[#4b5563] dark:text-slate-400">
                                   <span className="w-[9px] h-[9px] rounded-full border-[2px] border-[#9ca3af] shrink-0" />
-                                  <span>{exitVal.toFixed(2)}</span>
+                                  <span>{exitSpot}</span>
                                 </div>
                               </div>
                             )}
@@ -2279,6 +2294,13 @@ export const BotBuilderPage: React.FC = () => {
                 const settleStatus =
                   o.settlement_status ||
                   (isProcessing ? 'OPEN' : live.pnl > 0 ? 'WON' : 'LOST');
+                const isClosedWin = !isProcessing && settleStatus === 'WON';
+                const { entrySpot, exitSpot } = resolveTransactionDisplaySpots({
+                  entryPrice: o.entry_price,
+                  exitPrice: exitVal,
+                  isClosedWin,
+                  decimals: 2,
+                });
                 return (
                   <div
                     key={o.id}
@@ -2357,7 +2379,7 @@ export const BotBuilderPage: React.FC = () => {
                           <span className="mt-1.5 inline-block w-16 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
                         ) : (
                           <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                            {Number(o.entry_price || 0).toFixed(2)}
+                            {entrySpot}
                           </p>
                         )}
                       </div>
@@ -2367,7 +2389,7 @@ export const BotBuilderPage: React.FC = () => {
                           <span className="mt-1.5 inline-block w-16 h-3.5 rounded bg-slate-300 dark:bg-white/10 animate-pulse" />
                         ) : (
                           <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                            {exitVal.toFixed(2)}
+                            {exitSpot}
                           </p>
                         )}
                       </div>

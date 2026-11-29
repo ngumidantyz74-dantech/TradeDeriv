@@ -564,7 +564,8 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
     return;
   }
   const { full_name, email, username, admin_role_id, status, password, notes } = req.body || {};
-  if (email !== undefined && !ADMIN_EMAIL_RE.test(String(email).trim().toLowerCase())) {
+  const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : undefined;
+  if (cleanEmail !== undefined && !ADMIN_EMAIL_RE.test(cleanEmail)) {
     res.status(400).json({ error: 'Valid administrator email address is required.' });
     return;
   }
@@ -573,6 +574,16 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
   if (!target) {
     res.status(404).json({ error: 'Administrator not found.' });
     return;
+  }
+  if (cleanEmail !== undefined && cleanEmail !== String(target.email || '').toLowerCase()) {
+    const emailTaken = await queryOne<{ id: number }>(
+      'SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2',
+      [cleanEmail, targetId]
+    );
+    if (emailTaken) {
+      res.status(409).json({ error: 'Another account already uses this email address.' });
+      return;
+    }
   }
   if (target.role === 'owner' && (status && status !== 'active')) {
     res.status(403).json({ error: 'Primary Super Admin cannot be suspended or deactivated.' });
@@ -594,10 +605,20 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
     }
   }
 
+  const rawPassword = password !== undefined && password !== null ? String(password).trim() : '';
+  if (rawPassword.length > 0 && rawPassword.length < 8) {
+    res.status(400).json({ error: 'Administrator password must be at least 8 characters.' });
+    return;
+  }
+  const emailChanged = cleanEmail !== undefined && cleanEmail !== String(target.email || '').toLowerCase();
+  const passwordReset = rawPassword.length >= 8;
+  if ((emailChanged || passwordReset) && !checkReauth(req, res)) {
+    return;
+  }
+
   let pwHash: string | null = null;
-  if (password && String(password).trim().length >= 8) {
-    if (!checkReauth(req, res)) return;
-    pwHash = await hashPasswordArgon2id(String(password).trim());
+  if (passwordReset) {
+    pwHash = await hashPasswordArgon2id(rawPassword);
   }
 
   const updated = await withTransaction(async (client) => {
@@ -615,7 +636,7 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
        RETURNING id, email, full_name, role, admin_role_id, status, updated_at`,
       [
         full_name !== undefined ? String(full_name).trim().slice(0, 120) : null,
-        email !== undefined ? String(email).trim().toLowerCase() : null,
+        cleanEmail !== undefined ? cleanEmail : null,
         username !== undefined ? String(username).trim().slice(0, 60) : null,
         admin_role_id !== undefined && target.role !== 'owner' ? Number(admin_role_id) : null,
         status ? String(status) : null,
@@ -644,6 +665,8 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
 
     if (status && status !== 'active') {
       await revokeAllSessionsForAdmin(targetId, ctx.userId, `admin_${status}`, client);
+    } else if (passwordReset && targetId !== ctx.userId) {
+      await revokeAllSessionsForAdmin(targetId, ctx.userId, 'admin_password_reset', client);
     }
 
     return uRes.rows[0];
@@ -657,17 +680,22 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
     'update_delegated_admin',
     'users',
     String(targetId),
-    { status: updated.status, admin_role_id: updated.admin_role_id },
     {
-      previousValue: `status=${target.status}, roleId=${target.admin_role_id}`,
-      newValue: `status=${updated.status}, roleId=${updated.admin_role_id}`,
+      status: updated.status,
+      admin_role_id: updated.admin_role_id,
+      emailChanged,
+      passwordReset,
+    },
+    {
+      previousValue: `email=${target.email}, status=${target.status}, roleId=${target.admin_role_id}`,
+      newValue: `email=${updated.email}, status=${updated.status}, roleId=${updated.admin_role_id}${passwordReset ? ', password=reset' : ''}`,
       ipAddress: reqIp(req),
       actionResult: 'success',
       actorRole: ctx.adminRoleSlug,
     }
   );
 
-  res.json({ admin: updated });
+  res.json({ admin: updated, emailChanged, passwordReset });
 });
 
 router.post('/admin/admins/:id/revoke-sessions', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
@@ -1272,6 +1300,69 @@ router.patch('/admin/devices/:id/status', requireDb, requireAdmin, requireSuperA
   );
 
   res.json({ ok: true, is_active: isActive });
+});
+
+router.delete('/admin/devices/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  if (!checkReauth(req, res)) return;
+  const ctx = getAdminRequestContext(req)!;
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
+
+  const dev = await queryOne<any>(
+    'SELECT id, device_uid, device_name, verification_status, is_active, revoked_at FROM registered_devices WHERE id = $1',
+    [deviceId]
+  );
+  if (!dev) {
+    res.status(404).json({ error: 'Device not found' });
+    return;
+  }
+
+  const isRevokedOrInactive = dev.verification_status === 'revoked' || !dev.is_active || Boolean(dev.revoked_at);
+  const isUnverified = dev.verification_status !== 'verified';
+  if (!isRevokedOrInactive && !isUnverified) {
+    res.status(409).json({
+      error: 'Active verified devices cannot be deleted directly. Revoke or deactivate the device first.',
+    });
+    return;
+  }
+
+  await withTransaction(async (client) => {
+    await revokeSessionsForDevice(deviceId, ctx.userId, 'device_deleted', undefined, client);
+    await client.query('UPDATE admin_sessions SET device_id = NULL WHERE device_id = $1', [deviceId]);
+    await client.query('UPDATE client_admin_assignments SET device_id = NULL WHERE device_id = $1', [deviceId]);
+    await client.query('UPDATE users SET originating_device_id = NULL WHERE originating_device_id = $1', [deviceId]);
+    await client.query('UPDATE device_activity_logs SET device_id = NULL WHERE device_id = $1', [deviceId]);
+    await client.query('UPDATE administrator_audit_logs SET device_id = NULL WHERE device_id = $1', [deviceId]);
+    await client.query('DELETE FROM admin_devices WHERE device_id = $1', [deviceId]);
+    await client.query('DELETE FROM client_device_assignments WHERE device_id = $1', [deviceId]);
+    await client.query('DELETE FROM registered_devices WHERE id = $1', [deviceId]);
+  });
+
+  invalidateAllDeviceCaches();
+  await logAdminAction(
+    ctx.userId,
+    'delete_device',
+    'registered_devices',
+    String(deviceId),
+    {
+      deviceUid: dev.device_uid,
+      deviceName: dev.device_name,
+      previousStatus: dev.verification_status,
+      wasActive: dev.is_active,
+    },
+    {
+      previousValue: `${dev.device_uid} (${dev.verification_status})`,
+      newValue: 'deleted',
+      ipAddress: reqIp(req),
+      actionResult: 'success',
+      actorRole: ctx.adminRoleSlug,
+    }
+  );
+
+  res.json({ ok: true, deletedDeviceId: deviceId, deviceUid: dev.device_uid });
 });
 
 router.get('/admin/devices/:id/history', requireDb, requireAdmin, requirePermission('devices.view'), async (req, res) => {
