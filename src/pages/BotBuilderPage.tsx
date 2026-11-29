@@ -665,7 +665,7 @@ export const BotBuilderPage: React.FC = () => {
           if (Number(s.stop_loss) > 0) {
             next.assignments = setAssignmentVal(next.assignments, 'lossThreshold', String(s.stop_loss));
           }
-          next.maxTrades = String(Math.max(1, Math.min(3, Number(s.max_trades) || 3)));
+          next.maxTrades = String(Math.max(1, Math.min(5, Number(s.max_trades) || 5)));
           return next;
         });
       })
@@ -889,8 +889,8 @@ export const BotBuilderPage: React.FC = () => {
         : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');
 
       const resolvedMaxTrades = Math.min(
-        3,
-        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 3)
+        5,
+        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 5)
       );
       const resolvedBaseStake = Number(overrides?.baseStake ?? baseStake) || 1;
       const effectiveMaxStake = resolvedMaxStake ?? Math.max(resolvedBaseStake, 5);
@@ -1860,7 +1860,7 @@ export const BotBuilderPage: React.FC = () => {
                             <p className="text-[#555] dark:text-slate-300 font-medium">
                               {latestBotOrder.status === 'OPEN'
                                 ? `Tick 0 / ${latestBotOrder.duration || 1}`
-                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(3, telemetry?.maxTrades || 3)}`}
+                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(5, telemetry?.maxTrades || 5)}`}
                             </p>
                             <span
                               className={`inline-block w-2.5 h-2.5 rounded-full mt-1 ${

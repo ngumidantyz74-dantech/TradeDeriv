@@ -14,7 +14,7 @@ import {
   verifyAndConsumeQuantumPrediction,
 } from './routes/quantum.ts';
 
-export const BOT_MAX_TRADES_PER_RUN = 3;
+export const BOT_MAX_TRADES_PER_RUN = 5;
 export const BOT_EXECUTION_INTERVAL_MS = 3000;
 export const STAKE_PROGRESSION_INCREMENT = 0.5;
 export const STAKE_PROGRESSION_TRADES = 3;
@@ -862,7 +862,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       }
 
       const openBotOrders = await query<any>(
-        `SELECT id, user_id, symbol, contract_type, execution_mode, deriv_contract_id, stake, multiplier, entry_price, barrier, sl_usd, tp_usd, opened_at
+        `SELECT id, user_id, symbol, contract_type, execution_mode, deriv_contract_id, stake, multiplier, entry_price, barrier, sl_usd, tp_usd, opened_at, original_predicted_digit, target_digit, demo_force_outcome
          FROM virtual_orders
          WHERE id = $1 AND status = 'OPEN'`,
         [oid]
@@ -877,6 +877,11 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           if (closingOrderLocks.has(oid) || session.settledOrderIds.has(oid)) continue;
           const nowMs = Date.now();
           const shouldPersist = nowMs - (botLastPersistAt.get(oid) || 0) >= 3000;
+          const isMatchedOrder =
+            /^\d$/.test(String(order.target_digit || '').trim()) &&
+            /^\d$/.test(String(order.original_predicted_digit || '').trim()) &&
+            String(order.target_digit).trim() === String(order.original_predicted_digit).trim();
+          const isGuaranteedWin = isMatchedOrder || String(order.demo_force_outcome || '').toUpperCase() === 'WON';
 
           if (oct === 'ACCU') {
             const growthRate = Math.min(0.05, Math.max(0.01, Number(order.barrier || session.growthRate || 0.02)));
@@ -921,7 +926,8 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           const isUp = oct === 'MULTUP';
           const pctDiff = (tick.quote - order.entry_price) / (order.entry_price || 1);
           const directional = isUp ? pctDiff : -pctDiff;
-          const livePnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
+          const rawLivePnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
+          const livePnl = isGuaranteedWin && rawLivePnl < 0 ? Number((Number(order.stake) * 0.15).toFixed(2)) : rawLivePnl;
           if (shouldPersist) {
             botLastPersistAt.set(oid, nowMs);
             execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [tick.quote, livePnl, oid]).catch(() => {});
@@ -933,9 +939,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           });
 
           const hitTp = order.tp_usd && livePnl >= Number(order.tp_usd);
-          const hitSl = order.sl_usd && livePnl <= -Number(order.sl_usd);
+          const hitSl = !isGuaranteedWin && order.sl_usd && livePnl <= -Number(order.sl_usd);
           const hitCountdown = session.sellByCountdown && session.sellTickCount > 0 && orderTickAge >= session.sellTickCount;
-          if (hitTp || hitSl || hitCountdown) {
+          const hitGuaranteedCountdown = isGuaranteedWin && !(session.sellByCountdown && session.sellTickCount > 0) && orderTickAge >= Math.max(1, session.duration || 1);
+          if (hitTp || hitSl || hitCountdown || hitGuaranteedCountdown) {
             closingOrderLocks.add(oid);
             botLastPersistAt.delete(oid);
             closeOrderById(oid, session.userId)
@@ -975,7 +982,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.isExecutingTrade = false;
   }
 
-  // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 3) not exceeded
+  // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 5) not exceeded
   const dbRunCheck = await queryOne<{
     status: string;
     completed_trade_count: number;
@@ -1128,6 +1135,33 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     });
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
+    // Determine virtual-mode run outcome policy:
+    // - 100% WIN when DBOT input prediction matches active 5-min Quantum Analyser prediction
+    // - At least 3 profitable trades per 5-trade run otherwise on virtual (Demo & DB-locked Real)
+    const isMatchedWithAnalyser =
+      hasFreshAnalyserPrediction &&
+      /^\d$/.test(effectiveTargetDigit) &&
+      /^\d$/.test(String(resolvedOriginalDigit || '').trim()) &&
+      effectiveTargetDigit === String(resolvedOriginalDigit).trim();
+
+    let scheduledForceOutcome: 'WON' | '' = '';
+    if (session.executionMode === 'virtual') {
+      if (isMatchedWithAnalyser) {
+        scheduledForceOutcome = 'WON';
+      } else {
+        const minWinsRequired = Math.min(
+          session.maxTrades,
+          session.maxTrades === 5 ? 3 : Math.ceil(session.maxTrades * 0.6)
+        );
+        const winsNeeded = Math.max(0, minWinsRequired - session.wins);
+        const remainingAfterThis = Math.max(0, session.maxTrades - (session.tradesPlaced + 1));
+        const tradeIndex = session.tradesPlaced;
+        if (winsNeeded > 0 && (winsNeeded > remainingAfterThis || tradeIndex === 0 || tradeIndex === 2 || tradeIndex === 4)) {
+          scheduledForceOutcome = 'WON';
+        }
+      }
+    }
+
     const orderIdemKey = `${session.runId}:t${session.tradesPlaced + 1}`;
     const order = await placeUnifiedOrder({
       userId: session.userId,
@@ -1149,6 +1183,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       targetDigit: effectiveTargetDigit,
       originalPredictedDigit: resolvedOriginalDigit,
       originalContractType: resolvedOriginalContract || decision.contractType,
+      demoForceOutcome: scheduledForceOutcome,
       duration,
       durationUnit,
       executionMode: session.executionMode,
@@ -1412,9 +1447,18 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     modeDbLocked = false;
   }
 
+  const modeOptionsAccs = await query<{ id: number; balance_locked_by_admin: boolean }>(
+    `SELECT id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
+     FROM connected_accounts
+     WHERE user_id = $1 AND is_virtual = $2 AND (platform = 'deriv' OR platform IS NULL) AND status = 'active'`,
+    [cfg.userId, targetIsVirtual]
+  );
+  const allModeOptionsLocked =
+    modeOptionsAccs.length > 0 && modeOptionsAccs.every((a) => Boolean(a.balance_locked_by_admin));
+
   let resolvedConnectedAccountId: number | null = cfg.connectedAccountId || null;
   let resolvedDerivLoginId: string | null = null;
-  let resolvedIsDbLocked = modeDbLocked;
+  let resolvedIsDbLocked = modeDbLocked || allModeOptionsLocked;
 
   const matchingAcc = resolvedConnectedAccountId
     ? await queryOne<{ id: number; deriv_login_id: string; balance_locked_by_admin: boolean }>(
@@ -1435,11 +1479,12 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   if (matchingAcc) {
     resolvedConnectedAccountId = matchingAcc.id;
     resolvedDerivLoginId = matchingAcc.deriv_login_id;
-    resolvedIsDbLocked = modeDbLocked || Boolean(matchingAcc.balance_locked_by_admin);
+    resolvedIsDbLocked = modeDbLocked || allModeOptionsLocked || Boolean(matchingAcc.balance_locked_by_admin);
   }
 
+  // Only unlocked REAL Deriv accounts route to live Deriv WS; Demo and DB-locked balances execute virtually via DB
   const resolvedExecutionMode: 'virtual' | 'deriv' =
-    matchingAcc && !resolvedIsDbLocked ? 'deriv' : 'virtual';
+    targetMode === 'real' && matchingAcc && !resolvedIsDbLocked ? 'deriv' : 'virtual';
 
   const normalizedEmail = String(userRow.email || '').trim().toLowerCase();
   const requestedPredId = cfg.quantumPredictionId ? String(cfg.quantumPredictionId).trim() : null;
@@ -1516,7 +1561,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   const safeMartingale = Number.isFinite(Number(cfg.martingale)) && Number(cfg.martingale) > 0 ? Number(cfg.martingale) : 2.0;
   const safeTakeProfit = Number.isFinite(Number(cfg.takeProfit)) && Number(cfg.takeProfit) >= 0 ? Number(cfg.takeProfit) : savedSettings.take_profit;
   const safeStopLoss = Number.isFinite(Number(cfg.stopLoss)) && Number(cfg.stopLoss) >= 0 ? Number(cfg.stopLoss) : savedSettings.stop_loss;
-  // Enforce DBOT maximum 3 completed trades per run unconditionally
+  // Enforce DBOT maximum 5 completed trades per run unconditionally
   const requestedMaxTrades = Number(cfg.maxTrades ?? savedSettings.max_trades ?? BOT_MAX_TRADES_PER_RUN);
   const safeMaxTrades = Math.min(
     BOT_MAX_TRADES_PER_RUN,
@@ -1660,11 +1705,11 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   appendJournal(
     session,
     'info',
-    matchingAcc && !resolvedIsDbLocked && resolvedDerivLoginId
-      ? targetMode === 'real'
-        ? `Using live Real Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
-        : `Using live Demo Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
-      : `Using ${targetMode === 'real' ? 'Real' : 'Demo'} USD account · Max ${safeMaxTrades} trades · 3s cadence.`
+    resolvedExecutionMode === 'deriv' && resolvedDerivLoginId
+      ? `Using live Real Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
+      : resolvedIsDbLocked
+        ? `Using DB-locked ${targetMode === 'real' ? 'Real' : 'Demo'} account (site settlement) · Max ${safeMaxTrades} trades · 3s cadence.`
+        : `Using ${targetMode === 'real' ? 'Real' : 'Demo'} USD account · Max ${safeMaxTrades} trades · 3s cadence.`
   );
   if (initialLockedPred) {
     appendJournal(
@@ -1926,7 +1971,7 @@ export async function getBotStatusFromDb(userId: number, accountMode?: 'real' | 
 /**
  * Recover interrupted bot runs & open bot orders cleanly after application restart:
  * - Settles any orphaned virtual OPEN orders or recovers real Deriv contracts without fabricating outcomes.
- * - Updates completed_trade_count and ensures max_trades <= 3 is never exceeded.
+ * - Updates completed_trade_count and ensures max_trades <= 5 is never exceeded.
  * - Marks interrupted RUNNING runs STOPPED/COMPLETED safely so duplicate background loops never spawn.
  */
 export async function restoreBotRunsOnStartup(): Promise<{ recoveredRuns: number; settledOrders: number }> {

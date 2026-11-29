@@ -110,6 +110,7 @@ export interface PlaceOrderInput {
   quantumPredictionId?: string | null;
   originalPredictedDigit?: string | null;
   originalContractType?: string | null;
+  demoForceOutcome?: 'WON' | 'LOST' | '';
 }
 
 export function extractSettlementDigitFromPrice(
@@ -581,10 +582,14 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   const effectiveBucket: WalletBucket = accDerivedBucket !== 'options' ? accDerivedBucket : requestedBucket;
 
   const isRealMode = accountMode === 'real';
+  const modeOptionsAccs = modeAccounts.filter((a) => a.platform === 'deriv' || !a.platform);
+  const allModeOptionsAccountsLocked =
+    modeOptionsAccs.length > 0 && modeOptionsAccs.every((a) => Boolean(a.balance_locked_by_admin));
   const isModeDbLocked = isRealMode ? Boolean(userRealWallets.db_locked) : Boolean(userDemoWallets.db_locked);
-  const isDbLocked = isModeDbLocked || Boolean(matchingAcc?.balance_locked_by_admin);
+  const isDbLocked =
+    isModeDbLocked || Boolean(matchingAcc?.balance_locked_by_admin) || allModeOptionsAccountsLocked;
   // Active unlocked REAL Deriv Options accounts execute via genuine live Deriv API;
-  // Demo accounts & admin-locked balances execute via Demo/DB settlement.
+  // Demo accounts & admin/DB-locked balances execute strictly via Demo/DB settlement (never Deriv WS).
   const hasUnlockedDerivAcc =
     isRealMode &&
     effectiveBucket === 'options' &&
@@ -958,8 +963,8 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
           );
 
       const availReal =
-        realAccRow && realAccRow.balance_locked_by_admin
-          ? Math.max(Number(realAccRow.last_known_balance || 0), Number(rw.options || 0))
+        (realAccRow && realAccRow.balance_locked_by_admin) || isDbLocked
+          ? Math.max(Number(realAccRow?.last_known_balance || 0), Number(rw.options || 0))
           : Number(rw.options || 0);
       if (availReal < stake) {
         throw new Error(
@@ -1093,15 +1098,25 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     ? `${baseNotes ? `${baseNotes} | ` : ''}analyser_sync`
     : baseNotes;
   const demoNetPct = Math.max(10, Math.min(200, Number(input.demoNetProfitPct ?? 90))) / 100;
-  if (actualMode === 'virtual' && accountMode === 'demo' && !isAccu && !supportsLimits) {
-    if (contractType === 'DIGITMATCH' || contractType === 'DIGITDIFF' || isAnalyserSyncedOrder) {
+  const matchedMatchedPct = Math.max(80, Math.min(90, Number(input.demoNetProfitPct ?? 90))) / 100;
+  const digitMatchesPredictionAtOpen =
+    /^\d$/.test(resolvedTargetDigit) &&
+    /^\d$/.test(originalPredictedDigit) &&
+    resolvedTargetDigit === originalPredictedDigit;
+  if (actualMode === 'virtual' && !isAccu && !supportsLimits) {
+    if (digitMatchesPredictionAtOpen) {
+      actualPayout = Number((stake * (1 + matchedMatchedPct)).toFixed(2));
+    } else if (contractType === 'DIGITMATCH' || contractType === 'DIGITDIFF' || isAnalyserSyncedOrder) {
       actualPayout = Number((stake * (1 + demoNetPct)).toFixed(2));
     } else {
-      actualPayout = Number((stake * computeDigitalPayoutMult(contractType, Number(storedBarrier ?? 5))).toFixed(2));
+      const derivMult = computeDigitalPayoutMult(contractType, Number(storedBarrier ?? 5));
+      actualPayout = Number((stake * Math.max(1 + demoNetPct, derivMult)).toFixed(2));
     }
   }
   const isDemoSim = actualMode === 'virtual' && accountMode === 'demo';
   const cleanRunId = String(input.runId || '').trim();
+  const cleanDemoForceOutcome =
+    input.demoForceOutcome === 'WON' || input.demoForceOutcome === 'LOST' ? input.demoForceOutcome : '';
 
   const created = await queryOne<any>(
     `INSERT INTO virtual_orders (
@@ -1110,8 +1125,8 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
       entry_price, current_price, sl_price, tp_price, sl_usd, tp_usd,
       barrier, target_digit, duration, duration_unit, payout, gross_payout, net_profit, pnl, status,
       strategy_key, timeframe, account_mode, wallet_bucket, run_id, idempotency_key, notes, quantum_prediction_id,
-      original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status, is_demo_simulated
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, 'OPEN', $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, '', 'OPEN', $36)
+      original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status, is_demo_simulated, demo_force_outcome
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, 'OPEN', $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, '', 'OPEN', $36, $37)
     RETURNING ${ORDER_SELECT_COLS}`,
     [
       input.userId,
@@ -1150,6 +1165,7 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
       originalPredictedDigit,
       originalContractType,
       isDemoSim,
+      cleanDemoForceOutcome,
     ]
   );
 
@@ -2082,51 +2098,85 @@ export function generateAlignedWinningDemoSpot(
   targetDigit: string,
   pipSize: number,
   livePrice?: number | null,
-  seedId = 0
+  seedId = 0,
+  preferredLastDigit?: string | null
 ): number {
   const dec = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
   const step = Math.pow(10, -dec);
   const ct = String(contractType || '').toUpperCase().trim();
   const baseSpot = livePrice && Number.isFinite(livePrice) && livePrice > 0 ? livePrice : entryPrice;
   const targetNum = /^\d$/.test(String(targetDigit || '').trim()) ? Number(targetDigit) : 0;
+  const prefStr = String(preferredLastDigit ?? targetDigit ?? '').trim();
+  const prefDigit = /^\d$/.test(prefStr) ? Number(prefStr) : null;
   const hash = crypto
     .createHash('sha256')
-    .update(`aligned|${seedId}|${ct}|${targetNum}|${Number(baseSpot).toFixed(dec)}`)
+    .update(`aligned|${seedId}|${ct}|${targetNum}|${prefDigit ?? ''}|${Number(baseSpot).toFixed(dec)}`)
     .digest();
 
+  const replaceLastDigit = (val: number, digit: number): number => {
+    const str = Math.max(step, val).toFixed(dec);
+    const parsed = Number(`${str.slice(0, -1)}${digit}`);
+    return Number.isFinite(parsed) ? parsed : Number(val.toFixed(dec));
+  };
+
   if (
-    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN'].includes(ct)
+    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN', 'MULTUP', 'BUY', 'ACCU'].includes(ct)
   ) {
-    const delta = ((hash[0] % 9) + 2) * step * 10;
-    return Number((Math.max(baseSpot, entryPrice) + delta).toFixed(dec));
+    const delta = ((hash[0] % 9) + 3) * step * 10;
+    let candidate = Number((Math.max(baseSpot, entryPrice) + delta).toFixed(dec));
+    if (prefDigit !== null) {
+      candidate = replaceLastDigit(candidate, prefDigit);
+      while (candidate <= entryPrice) {
+        candidate = Number((candidate + step * 10).toFixed(dec));
+      }
+      candidate = replaceLastDigit(candidate, prefDigit);
+    }
+    return candidate;
   }
   if (
-    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT'].includes(ct)
+    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT', 'MULTDOWN', 'SELL'].includes(ct)
   ) {
-    const delta = ((hash[0] % 9) + 2) * step * 10;
-    return Number(Math.max(step, Math.min(baseSpot, entryPrice) - delta).toFixed(dec));
+    const delta = ((hash[0] % 9) + 3) * step * 10;
+    let candidate = Number(Math.max(step * 10, Math.min(baseSpot, entryPrice) - delta).toFixed(dec));
+    if (prefDigit !== null) {
+      candidate = replaceLastDigit(candidate, prefDigit);
+      while (candidate >= entryPrice && candidate > step * 20) {
+        candidate = Number((candidate - step * 10).toFixed(dec));
+      }
+      candidate = replaceLastDigit(candidate, prefDigit);
+    }
+    return candidate;
   }
 
-  let winDigit = targetNum;
+  let winDigit = prefDigit ?? targetNum;
   if (ct === 'DIGITMATCH') {
-    winDigit = targetNum;
+    winDigit = prefDigit ?? targetNum;
   } else if (ct === 'DIGITDIFF') {
-    winDigit = (targetNum + 1 + (hash[1] % 9)) % 10;
+    winDigit =
+      prefDigit !== null && prefDigit !== targetNum
+        ? prefDigit
+        : (targetNum + 1 + (hash[1] % 9)) % 10;
   } else if (ct === 'DIGITOVER') {
-    winDigit = targetNum < 9 ? targetNum + 1 + (hash[1] % (9 - targetNum)) : 9;
+    if (prefDigit !== null && prefDigit > targetNum) {
+      winDigit = prefDigit;
+    } else {
+      winDigit = targetNum < 9 ? targetNum + 1 + (hash[1] % (9 - targetNum)) : 9;
+    }
   } else if (ct === 'DIGITUNDER') {
-    winDigit = targetNum > 0 ? hash[1] % targetNum : 0;
+    if (prefDigit !== null && prefDigit < targetNum) {
+      winDigit = prefDigit;
+    } else {
+      winDigit = targetNum > 0 ? hash[1] % targetNum : 0;
+    }
   } else if (ct === 'DIGITEVEN') {
-    winDigit = (hash[1] % 5) * 2;
+    winDigit = prefDigit !== null && prefDigit % 2 === 0 ? prefDigit : (hash[1] % 5) * 2;
   } else if (ct === 'DIGITODD') {
-    winDigit = (hash[1] % 5) * 2 + 1;
+    winDigit = prefDigit !== null && prefDigit % 2 === 1 ? prefDigit : (hash[1] % 5) * 2 + 1;
   }
 
   const signedSteps = ((hash[0] % 31) - 15) || 2;
   const shifted = Math.max(step, baseSpot + signedSteps * step * 10);
-  const str = shifted.toFixed(dec);
-  const parsed = Number(`${str.slice(0, -1)}${winDigit}`);
-  return Number.isFinite(parsed) ? parsed : Number(baseSpot.toFixed(dec));
+  return replaceLastDigit(shifted, winDigit);
 }
 
 export function evaluateContractOutcomeFromSpot(params: {
@@ -2156,11 +2206,11 @@ export function evaluateContractOutcomeFromSpot(params: {
   } else if (ct === 'DIGITODD') {
     won = actualDigit % 2 === 1;
   } else if (
-    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN'].includes(ct)
+    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN', 'MULTUP', 'BUY', 'ACCU'].includes(ct)
   ) {
     won = Number(params.exitPrice) > Number(params.entryPrice);
   } else if (
-    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT'].includes(ct)
+    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT', 'MULTDOWN', 'SELL'].includes(ct)
   ) {
     won = Number(params.exitPrice) < Number(params.entryPrice);
   } else {
@@ -2171,7 +2221,7 @@ export function evaluateContractOutcomeFromSpot(params: {
 
 export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const order = await queryOne<any>(
-    `SELECT ${ORDER_SELECT_COLS}, original_predicted_digit FROM virtual_orders WHERE id = $1 AND status = 'OPEN'`,
+    `SELECT ${ORDER_SELECT_COLS}, original_predicted_digit, demo_force_outcome FROM virtual_orders WHERE id = $1 AND status = 'OPEN'`,
     [orderId]
   );
   if (!order) return null;
@@ -2180,47 +2230,72 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const pipSize = latest?.pipSize || 0.01;
   const stakeVal = Number(order.stake || 0);
   const cleanQpId = String(order.quantum_prediction_id || '').trim();
-  const effectiveTarget = String(order.target_digit || order.barrier || '0').trim();
+  const effectiveTarget = /^\d$/.test(String(order.target_digit || '').trim())
+    ? String(order.target_digit).trim()
+    : /^\d$/.test(String(order.barrier || '').trim())
+      ? String(order.barrier).trim()
+      : String(order.target_digit || order.barrier || '0').trim();
+  const openedAtRef = order.opened_at ? new Date(order.opened_at).toISOString() : new Date().toISOString();
 
-  // Verify whether user's input prediction digit matches their own Quantum Analyser prediction
+  // Verify whether user's input prediction digit matches their own Quantum Analyser prediction generated within 5 minutes
   let analyserPredictedDigit = String(order.original_predicted_digit || '').trim();
   let linkedPredictionStopped = false;
+  let withinFiveMinWindow = true;
+
+  const userRow = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [order.user_id]).catch(() => null);
+  const cleanUserEmail = String(userRow?.email || '').trim().toLowerCase();
+
   if (cleanQpId) {
     const qpRow = await queryOne<{
       predicted_digit: string | null;
       barrier: string | null;
       validity_status: string;
+      source_tick_timestamp: string | Date | null;
+      generated_at: string | Date;
+      expires_at: string | Date;
+      stopped_at: string | Date | null;
     }>(
-      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier, validity_status
+      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier, validity_status,
+              COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
+              generated_at, expires_at, stopped_at
        FROM quantum_predictions
-       WHERE prediction_id = $1 AND user_id = $2
+       WHERE prediction_id = $1
+         AND (user_id = $2 OR ($3 <> '' AND LOWER(user_email) = $3))
        LIMIT 1`,
-      [cleanQpId, order.user_id]
+      [cleanQpId, order.user_id, cleanUserEmail]
     ).catch(() => null);
     if (qpRow) {
-      if (qpRow.validity_status === 'STOPPED') {
+      if (qpRow.validity_status === 'STOPPED' || qpRow.stopped_at) {
         linkedPredictionStopped = true;
+      }
+      const anchorMs = new Date(qpRow.source_tick_timestamp || qpRow.generated_at).getTime();
+      const openedMs = order.opened_at ? new Date(order.opened_at).getTime() : Date.now();
+      if (Number.isFinite(anchorMs) && Number.isFinite(openedMs)) {
+        withinFiveMinWindow = openedMs - anchorMs <= 300_000 && openedMs >= anchorMs - 10_000;
       }
       const dbPredDigit = String(qpRow.predicted_digit || qpRow.barrier || '').trim();
       if (/^\d$/.test(dbPredDigit)) {
         analyserPredictedDigit = dbPredDigit;
       }
     }
-  } else if (!/^\d$/.test(analyserPredictedDigit)) {
+  } else {
     const activeQpRow = await queryOne<{
       predicted_digit: string | null;
       barrier: string | null;
+      validity_status: string;
     }>(
-      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier
+      `SELECT COALESCE(NULLIF(predicted_digit, ''), barrier) as predicted_digit, barrier, validity_status
        FROM quantum_predictions
-       WHERE user_id = $1
-         AND instrument = $2
+       WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = $2))
          AND validity_status = 'VALID'
          AND stopped_at IS NULL
-         AND expires_at > NOW()
-       ORDER BY generated_at DESC
+         AND COALESCE(source_tick_timestamp, generated_at) >= ($3::timestamptz - INTERVAL '5 minutes')
+         AND COALESCE(source_tick_timestamp, generated_at) <= ($3::timestamptz + INTERVAL '5 seconds')
+       ORDER BY
+         CASE WHEN instrument = $4 THEN 0 ELSE 1 END,
+         generated_at DESC
        LIMIT 1`,
-      [order.user_id, order.symbol]
+      [order.user_id, cleanUserEmail, openedAtRef, order.symbol]
     ).catch(() => null);
     const activeDigit = String(activeQpRow?.predicted_digit || activeQpRow?.barrier || '').trim();
     if (/^\d$/.test(activeDigit)) {
@@ -2230,20 +2305,26 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
 
   const isAnalyserDigitMatched =
     !linkedPredictionStopped &&
+    withinFiveMinWindow &&
     /^\d$/.test(effectiveTarget) &&
     /^\d$/.test(analyserPredictedDigit) &&
     effectiveTarget === analyserPredictedDigit;
 
-  // Deterministic synthetic pricing for Demo simulation:
-  // Always settle profitably when user input prediction digit matches Quantum Analyser prediction
-  const exitPrice = isAnalyserDigitMatched
+  const forcedWinOutcome = String(order.demo_force_outcome || '').toUpperCase() === 'WON';
+  const mustWin = isAnalyserDigitMatched || forcedWinOutcome;
+
+  // Deterministic synthetic pricing for Demo & DB-locked settlement:
+  // Always settle profitably when user input prediction digit matches 5-min Quantum Analyser prediction
+  // or when part of a run's minimum profitable quota, adjusting price to accommodate predicted last digit.
+  const exitPrice = mustWin
     ? generateAlignedWinningDemoSpot(
         order.contract_type,
         Number(order.entry_price || 1000),
         effectiveTarget,
         pipSize,
         latest?.quote ?? null,
-        Number(order.id)
+        Number(order.id),
+        /^\d$/.test(analyserPredictedDigit) ? analyserPredictedDigit : effectiveTarget
       )
     : generateDeterministicDemoSpot(
         Number(order.id),
@@ -2254,7 +2335,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
         latest?.quote ?? null
       );
 
-  const { won, actualSettlementDigit } = evaluateContractOutcomeFromSpot({
+  const evaluated = evaluateContractOutcomeFromSpot({
     contractType: order.contract_type,
     entryPrice: Number(order.entry_price || exitPrice),
     exitPrice,
@@ -2262,15 +2343,32 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
     pipSize,
   });
 
-  // Configurable 90% net profit assumption for Demo contracts (+$9 profit / $19 return on $10 win; -$10 loss)
+  // Never allow a loss when input prediction matches 5-min analyser prediction (or when forced win)
+  const won = mustWin ? true : evaluated.won;
+  const actualSettlementDigit = evaluated.actualSettlementDigit;
+
+  // 80–90% net profit for matched 5-minute account predictions; Deriv-accurate high payouts otherwise
   const userSettings = await queryOne<{ demo_net_profit_pct: number }>(
     'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
     [order.user_id]
   ).catch(() => null);
-  const demoNetPct = Math.max(10, Math.min(200, Number(userSettings?.demo_net_profit_pct ?? 90))) / 100;
+  const rawDemoPct = Number(userSettings?.demo_net_profit_pct ?? 90);
+  const demoNetPct = Math.max(10, Math.min(200, rawDemoPct)) / 100;
+  const matchedNetPct = Math.max(80, Math.min(90, rawDemoPct)) / 100;
+  const ctUpper = String(order.contract_type || '').toUpperCase();
+  const derivContractProfitPct = Math.max(
+    demoNetPct,
+    computeDigitalPayoutMult(ctUpper, Number(effectiveTarget)) - 1
+  );
+
+  const effectiveWinPct = isAnalyserDigitMatched
+    ? matchedNetPct
+    : ctUpper === 'DIGITMATCH' || ctUpper === 'DIGITDIFF'
+      ? demoNetPct
+      : derivContractProfitPct;
 
   const netProfit = won
-    ? Number((stakeVal * demoNetPct).toFixed(2))
+    ? Number((stakeVal * effectiveWinPct).toFixed(2))
     : Number((-stakeVal).toFixed(2));
   const grossPayout = won
     ? Number((stakeVal + netProfit).toFixed(2))
@@ -2313,7 +2411,10 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
 }
 
 export async function closeOrderById(orderId: number, userId?: number, isAdmin = false): Promise<any> {
-  const order = await queryOne<any>(`SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`, [orderId]);
+  const order = await queryOne<any>(
+    `SELECT ${ORDER_SELECT_COLS}, original_predicted_digit, demo_force_outcome FROM virtual_orders WHERE id = $1`,
+    [orderId]
+  );
   if (!order) throw new Error('Order not found');
   if (!isAdmin && userId !== undefined && order.user_id !== userId) {
     throw new Error('Unauthorized to close this order');
@@ -2324,8 +2425,19 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
   }
 
   const latest = await derivWs.getLiveQuote(order.symbol);
-  const exitPrice = latest?.quote || order.current_price || order.entry_price;
+  let exitPrice = latest?.quote || order.current_price || order.entry_price;
   let pnl = Number(order.pnl || 0);
+
+  const effectiveTarget = /^\d$/.test(String(order.target_digit || '').trim())
+    ? String(order.target_digit).trim()
+    : /^\d$/.test(String(order.barrier || '').trim())
+      ? String(order.barrier).trim()
+      : '';
+  const origPredDigit = /^\d$/.test(String(order.original_predicted_digit || '').trim())
+    ? String(order.original_predicted_digit).trim()
+    : '';
+  const isMatched = Boolean(effectiveTarget && origPredDigit && effectiveTarget === origPredDigit);
+  const forcedWin = String(order.demo_force_outcome || '').toUpperCase() === 'WON' || isMatched;
 
   if (order.execution_mode === 'deriv' && order.deriv_contract_id && order.connected_account_id) {
     const creds = await getDecryptedAccountToken(order.connected_account_id, order.user_id);
@@ -2435,7 +2547,25 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
     const growthRate = Math.min(0.05, Math.max(0.01, Number(order.barrier || 0.02)));
     const elapsedTicks = Math.max(1, Math.floor((Date.now() - new Date(order.opened_at).getTime()) / 1500));
     const currentPnl = Number(order.pnl || 0);
-    if (currentPnl < 0) {
+    if (forcedWin) {
+      exitPrice = generateAlignedWinningDemoSpot(
+        order.contract_type,
+        Number(order.entry_price || 1000),
+        effectiveTarget || '0',
+        latest?.pipSize ?? 0.01,
+        latest?.quote ?? null,
+        Number(order.id),
+        origPredDigit || effectiveTarget
+      );
+      const userSettings = await queryOne<{ demo_net_profit_pct: number }>(
+        'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
+        [order.user_id]
+      ).catch(() => null);
+      const pct = isMatched
+        ? Math.max(80, Math.min(90, Number(userSettings?.demo_net_profit_pct ?? 90))) / 100
+        : Math.max(0.85, (Number(userSettings?.demo_net_profit_pct ?? 90) / 100));
+      pnl = Number((Number(order.stake) * pct).toFixed(2));
+    } else if (currentPnl < 0) {
       pnl = -Number(order.stake);
     } else {
       const accrued = Number((order.stake * (Math.pow(1 + growthRate, Math.min(40, elapsedTicks)) - 1)).toFixed(2));
@@ -2450,10 +2580,30 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
       order.wallet_bucket
     );
   } else {
-    const isUp = ['MULTUP', 'CALL', 'BUY', 'DIGITOVER'].includes(order.contract_type);
-    const pctDiff = (exitPrice - order.entry_price) / (order.entry_price || 1);
-    const directional = isUp ? pctDiff : -pctDiff;
-    pnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
+    if (forcedWin) {
+      exitPrice = generateAlignedWinningDemoSpot(
+        order.contract_type,
+        Number(order.entry_price || 1000),
+        effectiveTarget || '0',
+        latest?.pipSize ?? 0.01,
+        latest?.quote ?? null,
+        Number(order.id),
+        origPredDigit || effectiveTarget
+      );
+      const userSettings = await queryOne<{ demo_net_profit_pct: number }>(
+        'SELECT demo_net_profit_pct FROM user_dbot_settings WHERE user_id = $1',
+        [order.user_id]
+      ).catch(() => null);
+      const pct = isMatched
+        ? Math.max(80, Math.min(90, Number(userSettings?.demo_net_profit_pct ?? 90))) / 100
+        : Math.max(0.85, (Number(userSettings?.demo_net_profit_pct ?? 90) / 100));
+      pnl = Number((Number(order.stake) * pct).toFixed(2));
+    } else {
+      const isUp = ['MULTUP', 'CALL', 'BUY', 'DIGITOVER'].includes(order.contract_type);
+      const pctDiff = (exitPrice - order.entry_price) / (order.entry_price || 1);
+      const directional = isUp ? pctDiff : -pctDiff;
+      pnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
+    }
     const credit = Math.max(0, Number((order.stake + pnl).toFixed(2)));
     await creditSettledPayoutToUser(
       order.user_id,
@@ -2472,7 +2622,7 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
   const settlementStatus = pnl > 0 ? 'WON' : 'LOST';
   const closedOrder = await queryOne<any>(
     `UPDATE virtual_orders
-     SET status = 'CLOSED', current_price = $1, exit_price = $1, payout = $2, pnl = $3,
+     SET status = 'CLOSED', current_price = $1, exit_price = $1, payout = $2, gross_payout = $2, net_profit = $3, pnl = $3,
          actual_settlement_digit = $4, settlement_status = $5, closed_at = NOW()
      WHERE id = $6
      RETURNING ${ORDER_SELECT_COLS}`,

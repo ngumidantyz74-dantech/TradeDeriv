@@ -666,7 +666,7 @@ export async function getActivePredictionForUserEmail(params: {
             COALESCE(source_tick_timestamp, generated_at) as source_tick_timestamp,
             generated_at, expires_at, stopped_at, validity_status, signature_hmac, rationale, session_id
      FROM quantum_predictions
-     WHERE user_id = $1
+     WHERE (user_id = $1 OR ($3 <> '' AND LOWER(user_email) = $3))
        AND validity_status = 'VALID'
        AND stopped_at IS NULL
        AND expires_at > NOW()
@@ -675,7 +675,7 @@ export async function getActivePredictionForUserEmail(params: {
        CASE WHEN $2 <> '' AND instrument = $2 THEN 0 ELSE 1 END,
        generated_at DESC
      LIMIT 1`,
-    [params.userId, targetSymbol]
+    [params.userId, targetSymbol, cleanEmail]
   ).catch(() => null);
 
   if (!row) return null;
