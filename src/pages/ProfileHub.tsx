@@ -27,7 +27,7 @@ import {
   Settings2,
   Code2,
   X,
-  UserCircle2,
+  Search,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -37,6 +37,7 @@ export const ProfileHub: React.FC = () => {
     user,
     unreadCount,
     setActiveTab,
+    openSearch,
     openAskAmy,
     toggleTheme,
     logout,
@@ -96,7 +97,7 @@ export const ProfileHub: React.FC = () => {
 
   const rawClientId = user?.deriv_client_id || '019e...6cdd';
   const displayClientId =
-    rawClientId.length > 12 ? `${rawClientId.slice(0, 4)}...${rawClientId.slice(-4)}` : rawClientId;
+    rawClientId.length > 8 ? `${rawClientId.slice(0, 4)}....${rawClientId.slice(-4)}` : rawClientId;
 
   const handleCopyId = () => {
     if (!user?.deriv_client_id) return;
@@ -223,14 +224,24 @@ export const ProfileHub: React.FC = () => {
       {/* Dark Rounded Profile Header */}
       <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-3 pb-7 rounded-b-[24px] lg:rounded-3xl lg:mt-4">
         <div className="flex items-center justify-between mb-6">
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] flex items-center justify-center cursor-pointer"
-            aria-label="Back to Home"
-          >
-            <ArrowLeft className="w-[18px] h-[18px]" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] flex items-center justify-center cursor-pointer"
+              aria-label="Back to Home"
+            >
+              <ArrowLeft className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={openSearch}
+              className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] flex items-center justify-center cursor-pointer"
+              aria-label="Search markets and tools"
+            >
+              <Search className="w-[17px] h-[17px]" />
+            </button>
+          </div>
 
           <button
             type="button"
@@ -249,17 +260,23 @@ export const ProfileHub: React.FC = () => {
 
         <div className="flex flex-col items-center text-center">
           <div className="w-16 h-16 rounded-full bg-[#242833] flex items-center justify-center mb-3.5">
-            <UserCircle2 className="w-9 h-9 text-white" />
+            <svg viewBox="0 0 24 24" className="w-8 h-8" aria-hidden="true">
+              <circle cx="12" cy="12" r="10.5" fill="#FFFFFF" />
+              <circle cx="12" cy="9.2" r="3.4" fill="#242833" />
+              <path
+                d="M6.3 18.2C7.4 15.6 9.5 14.2 12 14.2C14.5 14.2 16.6 15.6 17.7 18.2"
+                fill="#242833"
+              />
+            </svg>
           </div>
           <h1 className="font-display text-[19px] font-bold tracking-tight text-white">
-            Hello, {(user?.full_name || 'DERIV TRADER').toUpperCase()}!
+            {(user?.full_name || 'DERIV TRADER').toUpperCase()}
           </h1>
           <button
             type="button"
             onClick={handleCopyId}
-            className="mt-2.5 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#242833] hover:bg-[#2E3342] text-[12px] text-[#C7CDD6] cursor-pointer"
+            className="mt-2.5 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#242833]/90 hover:bg-[#2E3342] border border-white/10 text-[12px] text-[#C7CDD6] cursor-pointer"
           >
-            <span>Client ID:</span>
             <span className="font-mono-num">{displayClientId}</span>
             <Copy className="w-3.5 h-3.5 text-[#8E95A2]" />
           </button>

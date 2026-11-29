@@ -1,4 +1,4 @@
-import type { ConnectedAccount, OrderRecord, TickData, UserProfile } from '../types';
+import type { ConnectedAccount, ExchangePair, OrderRecord, TickData, UserProfile } from '../types';
 
 export function computeLiveOrderMetrics(
   order: OrderRecord,
@@ -135,13 +135,14 @@ export function getCanonicalBalances(
   accountMode: 'real' | 'demo',
   activeConnectedAccount: ConnectedAccount | null,
   tradingScope: TradingScope = 'options',
-  activeCfdBucket: CfdBucket = 'mt5_standard'
+  activeCfdBucket: CfdBucket = 'mt5_standard',
+  exchangePairs?: ExchangePair[]
 ): CanonicalBalances {
   const isModeAccount = (a: ConnectedAccount) =>
     a.status === 'active' && (accountMode === 'demo' ? Boolean(a.is_virtual) : !a.is_virtual);
 
   const modeAccounts = accounts.filter(isModeAccount);
-  const optionsAcc = modeAccounts.find((a) => !isCfdConnectedAccount(a));
+  const optAccs = modeAccounts.filter((a) => !isCfdConnectedAccount(a));
   const cfdModeAccounts = modeAccounts.filter((a) => isCfdConnectedAccount(a));
   const stdAccs = cfdModeAccounts.filter((a) => getCfdAccountBucket(a) === 'mt5_standard');
   const goldAccs = cfdModeAccounts.filter((a) => getCfdAccountBucket(a) === 'mt5_gold');
@@ -154,14 +155,18 @@ export function getCanonicalBalances(
       : Number(user?.virtual_workspace_balance ?? user?.demo_wallets?.main_usd ?? 10000);
 
   // Options & Bot Trading Account: completely independent from Main USD Wallet (moves only via Transfer or trade settlement)
-  const optionsBal =
+  const walletOpts =
     accountMode === 'real'
-      ? modeLocked || optionsAcc?.balance_locked_by_admin || !optionsAcc
-        ? Number(user?.real_wallets?.options ?? optionsAcc?.balance ?? 0)
-        : Number(optionsAcc.balance ?? user?.real_wallets?.options ?? 0)
-      : modeLocked || optionsAcc?.balance_locked_by_admin || !optionsAcc
-        ? Number(user?.demo_wallets?.options ?? optionsAcc?.balance ?? 0)
-        : Number(optionsAcc.balance ?? user?.demo_wallets?.options ?? 0);
+      ? Number(user?.real_wallets?.options ?? 0)
+      : Number(user?.demo_wallets?.options ?? 0);
+  const optSum = Number(optAccs.reduce((sum, a) => sum + Number(a.balance ?? 0), 0).toFixed(2));
+  const optLocked = optAccs.some((a) => a.balance_locked_by_admin);
+  const optionsBal =
+    modeLocked || optLocked || optAccs.length === 0
+      ? walletOpts
+      : optSum === 0 && walletOpts > 0
+        ? walletOpts
+        : optSum;
 
   const walletStd =
     accountMode === 'real'
@@ -191,19 +196,48 @@ export function getCanonicalBalances(
 
   const cfdsTotalBal = Number((mt5StdBal + mt5GoldBal).toFixed(2));
 
-  const spotBalances =
+  const rawSpot =
     accountMode === 'real'
-      ? user?.real_exchange_balances || { USDT: Number(user?.real_wallets?.exchange_usdt ?? 0), USDC: 0, BTC: 0, ETH: 0 }
-      : user?.exchange_balances || { USDT: Number(user?.demo_wallets?.exchange_usdt ?? 0), USDC: 0, BTC: 0, ETH: 0 };
+      ? user?.real_exchange_balances
+      : user?.exchange_balances;
+  const fallbackUsdt =
+    accountMode === 'real'
+      ? Number(user?.real_wallets?.exchange_usdt ?? 0)
+      : Number(user?.demo_wallets?.exchange_usdt ?? 0);
+  const spotBalances: Record<string, number> = {
+    USDT: Number(rawSpot?.USDT ?? fallbackUsdt),
+    USDC: Number(rawSpot?.USDC ?? 0),
+    BTC: Number(rawSpot?.BTC ?? 0),
+    ETH: Number(rawSpot?.ETH ?? 0),
+    ...(rawSpot || {}),
+  };
 
-  const exchangeUsdt = Number(
-    (
-      Number(spotBalances.USDT || 0) +
-      Number(spotBalances.USDC || 0) +
-      Number(spotBalances.BTC || 0) * 91450 +
-      Number(spotBalances.ETH || 0) * 3180
-    ).toFixed(2)
-  );
+  const findPairPrice = (pairName: string): number =>
+    Number(exchangePairs?.find((p) => p.pair === pairName)?.price || 0);
+  const btcUsdt = findPairPrice('BTC/USDT') || 91450;
+  const ethUsdt = findPairPrice('ETH/USDT') || 3180;
+
+  let exchangeUsdtRaw = 0;
+  for (const [coin, rawAmt] of Object.entries(spotBalances)) {
+    const qty = Number(rawAmt || 0);
+    if (qty <= 0) continue;
+    if (coin === 'USDT' || coin === 'USDC') {
+      exchangeUsdtRaw += qty;
+    } else {
+      const directUsdt = findPairPrice(`${coin}/USDT`);
+      if (directUsdt > 0) {
+        exchangeUsdtRaw += qty * directUsdt;
+      } else {
+        const viaBtc = findPairPrice(`${coin}/BTC`);
+        const viaEth = findPairPrice(`${coin}/ETH`);
+        if (viaBtc > 0) exchangeUsdtRaw += qty * viaBtc * btcUsdt;
+        else if (viaEth > 0) exchangeUsdtRaw += qty * viaEth * ethUsdt;
+        else if (coin === 'BTC') exchangeUsdtRaw += qty * btcUsdt;
+        else if (coin === 'ETH') exchangeUsdtRaw += qty * ethUsdt;
+      }
+    }
+  }
+  const exchangeUsdt = Number(exchangeUsdtRaw.toFixed(2));
 
   const totalPortfolioUsd = Number((mainUsdBal + optionsBal + cfdsTotalBal + exchangeUsdt).toFixed(2));
 

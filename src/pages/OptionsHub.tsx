@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   TrendingUp,
   ArrowUpDown,
+  RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -33,6 +34,7 @@ export const OptionsHub: React.FC = () => {
     kesRate,
     instruments,
     ticks,
+    refreshAccounts,
     refreshAll,
     setActiveTab,
     setSelectedSymbol,
@@ -42,6 +44,7 @@ export const OptionsHub: React.FC = () => {
 
   const [tradeFilter, setTradeFilter] = useState<'Deriv Trader' | 'Deriv Bot' | 'SmartTrader'>('Deriv Trader');
   const [resetting, setResetting] = useState(false);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [featuredSlide, setFeaturedSlide] = useState<0 | 1>(0);
   const [featuredPaused, setFeaturedPaused] = useState(false);
   const featuredTouchStartX = useRef<number | null>(null);
@@ -80,6 +83,17 @@ export const OptionsHub: React.FC = () => {
         {formatted} {isKsh ? 'KSH' : 'USD'}
       </span>
     );
+  };
+
+  const handleRefreshBalance = async () => {
+    if (refreshingBalance) return;
+    setRefreshingBalance(true);
+    try {
+      await refreshAccounts(true);
+      await refreshAll();
+    } finally {
+      setRefreshingBalance(false);
+    }
   };
 
   const handleResetBalance = async () => {
@@ -177,7 +191,18 @@ export const OptionsHub: React.FC = () => {
         </div>
 
         <p className="text-[13px] text-[#9BA3B0]">Balance</p>
-        <div className="mt-0.5">{renderHeroBalance()}</div>
+        <div className="mt-0.5 flex items-center gap-2">
+          {renderHeroBalance()}
+          <button
+            type="button"
+            aria-label="Refresh balance"
+            disabled={refreshingBalance}
+            onClick={handleRefreshBalance}
+            className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+          >
+            <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
         <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
 
         <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">

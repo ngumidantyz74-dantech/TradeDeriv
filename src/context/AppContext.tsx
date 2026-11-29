@@ -82,6 +82,9 @@ interface AppContextValue {
   adminGateOpen: boolean;
   setAdminGateOpen: (v: boolean) => void;
   openAdminPortal: () => void;
+  searchOpen: boolean;
+  setSearchOpen: (v: boolean) => void;
+  openSearch: () => void;
   amyOpen: boolean;
   setAmyOpen: (v: boolean) => void;
   openAskAmy: () => void;
@@ -140,7 +143,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [workspacePreferences, setWorkspacePreferences] = useState<WorkspacePreferences>({});
   const [adminGateOpen, setAdminGateOpen] = useState<boolean>(false);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [amyOpen, setAmyOpen] = useState<boolean>(false);
+  const initialLiveSyncUserRef = useRef<number | null>(null);
   const [publicSettings, setPublicSettings] = useState<PublicSettings>({
     branding: {
       appName: 'DERIV',
@@ -231,6 +236,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const openAdminPortal = useCallback(() => {
     window.location.hash = '#/admin_console';
     setAdminGateOpen(true);
+  }, []);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
   }, []);
 
   const openAskAmy = useCallback(() => {
@@ -365,6 +374,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setWatchlist(wlRes.symbols || []);
       setNotifications(notifRes.notifications || []);
       setWorkspacePreferences(prefRes || {});
+
+      if (
+        meRes.user &&
+        meRes.user.role !== 'owner' &&
+        meRes.user.role !== 'admin' &&
+        (meRes.accounts || []).length > 0 &&
+        initialLiveSyncUserRef.current !== meRes.user.id
+      ) {
+        initialLiveSyncUserRef.current = meRes.user.id;
+        apiFetch<{ accounts: ConnectedAccount[] }>('/api/deriv/accounts?sync=1')
+          .then(async (syncRes) => {
+            if (syncRes?.accounts) {
+              setAccounts(syncRes.accounts);
+            }
+            const freshMe = await apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>('/api/auth/me').catch(
+              () => null
+            );
+            if (freshMe?.user) {
+              setUser(freshMe.user);
+              if (freshMe.accounts) setAccounts(freshMe.accounts);
+            }
+          })
+          .catch(() => {});
+      }
     } catch {
       setStoredToken(null);
       setToken(null);
@@ -417,6 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logout = useCallback(() => {
+    initialLiveSyncUserRef.current = null;
     clearLegacySessionCaches();
     setStoredToken(null);
     setToken(null);
@@ -1028,6 +1062,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminGateOpen,
         setAdminGateOpen,
         openAdminPortal,
+        searchOpen,
+        setSearchOpen,
+        openSearch,
         amyOpen,
         setAmyOpen,
         openAskAmy,

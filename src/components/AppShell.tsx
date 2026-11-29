@@ -18,7 +18,6 @@ import {
   Shield,
   Sliders,
   ArrowLeft,
-  UserCircle2,
   Home,
   Layers,
   Wallet,
@@ -152,23 +151,33 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     registerLogoTap,
     registerHomeTap,
     openAdminPortal,
+    searchOpen,
+    setSearchOpen,
     openAskAmy,
+    exchangePairs,
     formatMoney,
   } = useApp();
 
   const appName = publicSettings.branding?.appName || 'DERIV';
   const isOwnerSession = user?.role === 'owner' || user?.role === 'admin';
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const canonical = getCanonicalBalances(user, accounts, accountMode, activeConnectedAccount, tradingScope, activeCfdBucket);
+  const canonical = getCanonicalBalances(
+    user,
+    accounts,
+    accountMode,
+    activeConnectedAccount,
+    tradingScope,
+    activeCfdBucket,
+    exchangePairs
+  );
 
-  const initials = (user?.full_name || user?.email || 'DR')
-    .split(/\s+/)
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  const nameSource = (user?.full_name || user?.email?.split('@')[0] || 'DR').trim();
+  const nameParts = nameSource.split(/\s+/).filter(Boolean);
+  const initials =
+    nameParts.length >= 2
+      ? `${nameParts[0][0]}${nameParts[nameParts.length - 1][0]}`.toUpperCase()
+      : nameSource.slice(0, 2).toUpperCase();
 
   const tickerText =
     publicSettings.global?.tickerText ||
@@ -408,22 +417,32 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {activeTab !== 'profile' && isCoreMobileHub && (
           <header className="lg:hidden bg-[#171A21] text-white px-4 pt-3 pb-2 flex items-center justify-between sticky top-0 z-30">
             {/* Left Slot */}
-            <div className="w-20 flex items-center justify-start">
+            <div className="w-20 flex items-center justify-start gap-2 shrink-0">
               {activeTab === 'home' ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('profile')}
-                  aria-label="Open profile"
-                  className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] text-slate-200 flex items-center justify-center cursor-pointer"
-                >
-                  <UserCircle2 className="w-[19px] h-[19px]" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('profile')}
+                    aria-label="Open profile"
+                    className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] text-slate-200 text-[12px] font-semibold tracking-tight flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    {initials}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    aria-label="Search markets and tools"
+                    className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Search className="w-[17px] h-[17px]" />
+                  </button>
+                </>
               ) : activeTab === 'exchange' ? (
                 <button
                   type="button"
                   onClick={() => setSearchOpen(true)}
                   aria-label="Search markets"
-                  className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] text-slate-200 flex items-center justify-center cursor-pointer"
+                  className="w-9 h-9 rounded-full bg-[#242833] hover:bg-[#2E3342] text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
                 >
                   <Search className="w-[17px] h-[17px]" />
                 </button>

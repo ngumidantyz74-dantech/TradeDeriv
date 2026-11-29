@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
-  RefreshCw,
+  RotateCw,
   Plus,
   Send,
   ArrowLeftRight,
@@ -84,6 +84,7 @@ export const ExchangeHub: React.FC = () => {
     accountMode,
     setAccountMode,
     exchangePairs,
+    refreshAccounts,
     refreshAll,
     showToast,
     hideBalances,
@@ -530,14 +531,19 @@ export const ExchangeHub: React.FC = () => {
               <button
                 type="button"
                 aria-label="Refresh balance"
+                disabled={refreshing}
                 onClick={async () => {
                   setRefreshing(true);
-                  await refreshAll();
-                  setRefreshing(false);
+                  try {
+                    await refreshAccounts(true);
+                    await refreshAll();
+                  } finally {
+                    setRefreshing(false);
+                  }
                 }}
-                className="p-1 rounded-full hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
               >
-                <RefreshCw className={`w-4 h-4 text-[#C7CDD6] ${refreshing ? 'animate-spin' : ''}`} />
+                <RotateCw className={`w-[15px] h-[15px] ${refreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
 

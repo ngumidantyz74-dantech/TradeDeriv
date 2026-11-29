@@ -11,6 +11,7 @@ import {
   CreditCard,
   Globe,
   Wallet as WalletIcon,
+  RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -55,6 +56,8 @@ export const PortfolioHub: React.FC = () => {
     hideBalances,
     currencyDisplay,
     kesRate,
+    exchangePairs,
+    refreshAccounts,
     refreshAll,
     setActiveTab,
     showToast,
@@ -85,6 +88,7 @@ export const PortfolioHub: React.FC = () => {
   const [verifyCode, setVerifyCode] = useState('');
   const [hintCode, setHintCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
 
   // Portfolio hub always operates strictly on Real accounts (completely separated from Demo)
   const loadPortfolioData = useCallback(async () => {
@@ -113,7 +117,18 @@ export const PortfolioHub: React.FC = () => {
     mt5GoldBal,
     exchangeUsdt,
     totalPortfolioUsd: totalWalletUsd,
-  } = getCanonicalBalances(user, accounts, 'real', null);
+  } = getCanonicalBalances(user, accounts, 'real', null, 'options', 'mt5_standard', exchangePairs);
+
+  const handleRefreshBalance = async () => {
+    if (refreshingBalance) return;
+    setRefreshingBalance(true);
+    try {
+      await refreshAccounts(true);
+      await Promise.all([refreshAll(), loadPortfolioData()]);
+    } finally {
+      setRefreshingBalance(false);
+    }
+  };
 
   const activeHeadlineUsd =
     subTab === 'wallet'
@@ -278,7 +293,18 @@ export const PortfolioHub: React.FC = () => {
         </div>
 
         <p className="text-[13px] text-[#9BA3B0]">Est. total value</p>
-        <div className="mt-1">{renderAmountText(activeHeadlineUsd, true)}</div>
+        <div className="mt-1 flex items-center gap-2">
+          {renderAmountText(activeHeadlineUsd, true)}
+          <button
+            type="button"
+            aria-label="Refresh balance"
+            disabled={refreshingBalance}
+            onClick={handleRefreshBalance}
+            className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+          >
+            <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
 
         {(subTab === 'overview' || subTab === 'wallet') && (
           <div className="grid grid-cols-3 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-16 mt-6">

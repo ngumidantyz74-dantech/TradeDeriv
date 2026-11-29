@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   Receipt,
   ArrowLeftRight,
+  RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -51,6 +52,7 @@ export const CfdsHub: React.FC = () => {
   const [selectedDetail, setSelectedDetail] = useState<SelectedCfdDetail | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [featuredSlide, setFeaturedSlide] = useState<0 | 1>(0);
   const [featuredPaused, setFeaturedPaused] = useState(false);
   const featuredTouchStartX = useRef<number | null>(null);
@@ -177,6 +179,17 @@ export const CfdsHub: React.FC = () => {
       })()
     : null;
 
+  const handleRefreshBalance = async () => {
+    if (refreshingBalance) return;
+    setRefreshingBalance(true);
+    try {
+      await refreshAccounts(true);
+      await refreshAll();
+    } finally {
+      setRefreshingBalance(false);
+    }
+  };
+
   const handleResetDemo = async () => {
     setResettingDemo(true);
     try {
@@ -254,9 +267,20 @@ export const CfdsHub: React.FC = () => {
               )}
             </div>
 
-            <p className="font-mono-num text-3xl sm:text-4xl font-bold">
-              {formatMoney(liveDetail.balance, { hideable: true })}
-            </p>
+            <div className="inline-flex items-center justify-center gap-2">
+              <p className="font-mono-num text-3xl sm:text-4xl font-bold">
+                {formatMoney(liveDetail.balance, { hideable: true })}
+              </p>
+              <button
+                type="button"
+                aria-label="Refresh balance"
+                disabled={refreshingBalance}
+                onClick={handleRefreshBalance}
+                className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-500 dark:text-[#C7CDD6] cursor-pointer"
+              >
+                <RotateCw className={`w-4 h-4 ${refreshingBalance ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
 
             <div className="flex items-center gap-2 mt-2">
               <span className="text-sm text-[#525866] dark:text-slate-300">{liveDetail.title}</span>
@@ -543,7 +567,18 @@ export const CfdsHub: React.FC = () => {
         </div>
 
         <p className="text-[13px] text-[#9BA3B0]">Total trading value</p>
-        <div className="mt-0.5">{renderSplitMoney(totalValue, true)}</div>
+        <div className="mt-0.5 flex items-center gap-2">
+          {renderSplitMoney(totalValue, true)}
+          <button
+            type="button"
+            aria-label="Refresh balance"
+            disabled={refreshingBalance}
+            onClick={handleRefreshBalance}
+            className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+          >
+            <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
         <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
 
         {accountMode === 'real' ? (

@@ -13,9 +13,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Sparkles,
+  RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getCanonicalBalances } from '../lib/balances';
+import { getCanonicalBalances, getCfdAccountBucket } from '../lib/balances';
 import {
   Mt5Badge,
   CTraderBadge,
@@ -91,16 +92,48 @@ const P2PSquareBadge: React.FC = () => (
   </div>
 );
 
+const UsFlagCircleIcon: React.FC = () => (
+  <svg viewBox="0 0 28 28" className="w-7 h-7 rounded-full shrink-0 border border-slate-200 dark:border-white/15" aria-hidden="true">
+    <clipPath id="td-us-flag-circle">
+      <circle cx="14" cy="14" r="14" />
+    </clipPath>
+    <g clipPath="url(#td-us-flag-circle)">
+      <rect width="28" height="28" fill="#FFFFFF" />
+      <rect y="0" width="28" height="2.2" fill="#B22234" />
+      <rect y="4.3" width="28" height="2.2" fill="#B22234" />
+      <rect y="8.6" width="28" height="2.2" fill="#B22234" />
+      <rect y="12.9" width="28" height="2.2" fill="#B22234" />
+      <rect y="17.2" width="28" height="2.2" fill="#B22234" />
+      <rect y="21.5" width="28" height="2.2" fill="#B22234" />
+      <rect y="25.8" width="28" height="2.2" fill="#B22234" />
+      <rect width="14" height="15.1" fill="#3C3B6E" />
+      <circle cx="3" cy="3" r="0.8" fill="#FFFFFF" />
+      <circle cx="7" cy="3" r="0.8" fill="#FFFFFF" />
+      <circle cx="11" cy="3" r="0.8" fill="#FFFFFF" />
+      <circle cx="5" cy="5.8" r="0.8" fill="#FFFFFF" />
+      <circle cx="9" cy="5.8" r="0.8" fill="#FFFFFF" />
+      <circle cx="3" cy="8.6" r="0.8" fill="#FFFFFF" />
+      <circle cx="7" cy="8.6" r="0.8" fill="#FFFFFF" />
+      <circle cx="11" cy="8.6" r="0.8" fill="#FFFFFF" />
+      <circle cx="5" cy="11.4" r="0.8" fill="#FFFFFF" />
+      <circle cx="9" cy="11.4" r="0.8" fill="#FFFFFF" />
+    </g>
+  </svg>
+);
+
 export const HomeHub: React.FC = () => {
   const {
     user,
     accounts,
+    exchangePairs,
     setActiveTab,
     setSelectedSymbol,
     openAskAmy,
     hideBalances,
     currencyDisplay,
     kesRate,
+    refreshAccounts,
+    refreshAll,
     publicSettings,
   } = useApp();
 
@@ -109,6 +142,8 @@ export const HomeHub: React.FC = () => {
   const [promoIdx, setPromoIdx] = useState(0);
   const [promoPaused, setPromoPaused] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [totalValueOpen, setTotalValueOpen] = useState(false);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const highlightsRef = useRef<HTMLDivElement | null>(null);
@@ -125,12 +160,32 @@ export const HomeHub: React.FC = () => {
 
   // Home balance & trading accounts ALWAYS display Real accounts separated from Demo
   const {
+    mainUsdBal,
     optionsBal,
     mt5StdBal,
     mt5GoldBal,
     exchangeUsdt,
     totalPortfolioUsd,
-  } = getCanonicalBalances(user, accounts, 'real', null);
+  } = getCanonicalBalances(user, accounts, 'real', null, 'options', 'mt5_standard', exchangePairs);
+
+  const handleRefreshBalance = async () => {
+    if (refreshingBalance) return;
+    setRefreshingBalance(true);
+    try {
+      await refreshAccounts(true);
+      await refreshAll();
+    } finally {
+      setRefreshingBalance(false);
+    }
+  };
+
+  const formatBreakdownMoney = (usdAmount: number, unitOverride?: string) => {
+    if (hideBalances) return '*****';
+    const isKsh = currencyDisplay === 'KSH' && !unitOverride;
+    const val = isKsh ? usdAmount * kesRate : usdAmount;
+    const formatted = val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `${formatted} ${unitOverride || (isKsh ? 'KSH' : 'USD')}`;
+  };
 
   const renderSplitMoney = (usdAmount: number, size: 'hero' | 'card' = 'card', customUnit?: string) => {
     if (hideBalances) {
@@ -151,7 +206,7 @@ export const HomeHub: React.FC = () => {
 
     if (size === 'hero') {
       return (
-        <span className="font-display text-[26px] sm:text-[30px] font-bold tracking-tight tabular-nums text-white">
+        <span className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums text-white whitespace-nowrap">
           {formatted} {unit}
         </span>
       );
@@ -166,8 +221,25 @@ export const HomeHub: React.FC = () => {
   };
 
   const cfdRealAccounts = accounts.filter(
-    (a) => (a.platform?.includes('mt5') || a.platform === 'ctrader') && !a.is_virtual
+    (a) => a.status === 'active' && (a.platform?.includes('mt5') || a.platform === 'ctrader') && !a.is_virtual
   );
+
+  const getDisplayedCfdCardBalance = (acc: {
+    account_type?: string;
+    platform?: string;
+    balance?: number;
+    balance_locked_by_admin?: boolean;
+  }) => {
+    const raw = Number(acc.balance || 0);
+    if (raw > 0 || acc.balance_locked_by_admin) return raw;
+    const bucket = getCfdAccountBucket(acc);
+    const bucketAccs = cfdRealAccounts.filter((a) => getCfdAccountBucket(a) === bucket);
+    const bucketSum = bucketAccs.reduce((s, a) => s + Number(a.balance || 0), 0);
+    if (bucketSum === 0) {
+      return bucket === 'mt5_gold' ? mt5GoldBal : mt5StdBal;
+    }
+    return raw;
+  };
 
   const cfdCards =
     cfdRealAccounts.length >= 1
@@ -185,7 +257,7 @@ export const HomeHub: React.FC = () => {
           return {
             key: `${acc.id}-${idx}`,
             title: t,
-            bal: Number(acc.balance || 0),
+            bal: getDisplayedCfdCardBalance(acc),
             unit: undefined as string | undefined,
             badgeType: isCTrader ? ('CT' as const) : ('MT5' as const),
             variant: mt5Variant,
@@ -244,33 +316,57 @@ export const HomeHub: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto">
       {/* Upper Dark Hero Block */}
-      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
-        <p className="text-[13px] text-[#9BA3B0]">Total value</p>
-        <div className="mt-0.5">{renderSplitMoney(totalPortfolioUsd, 'hero')}</div>
-        <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
+      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-3 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => setTotalValueOpen(true)}
+              className="inline-flex items-center gap-1 text-[13px] text-[#9BA3B0] hover:text-white transition-colors cursor-pointer"
+            >
+              <span>Total value</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
 
-        <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
-          <button
-            type="button"
-            onClick={() => setDepositOpen(true)}
-            className="flex flex-col items-center gap-1.5 cursor-pointer group"
-          >
-            <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-sm">
-              <Plus className="w-5 h-5 stroke-[2.3]" />
-            </span>
-            <span className="text-[12px] font-medium text-white/95">Deposit</span>
-          </button>
+            <div className="mt-0.5 flex items-center gap-2">
+              {renderSplitMoney(totalPortfolioUsd, 'hero')}
+              <button
+                type="button"
+                aria-label="Refresh balance"
+                disabled={refreshingBalance}
+                onClick={handleRefreshBalance}
+                className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setTransferOpen(true)}
-            className="flex flex-col items-center gap-1.5 cursor-pointer group"
-          >
-            <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
-              <ArrowLeftRight className="w-[18px] h-[18px]" />
-            </span>
-            <span className="text-[12px] font-medium text-white/95">Transfer</span>
-          </button>
+            <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
+          </div>
+
+          <div className="flex items-center gap-4 sm:gap-6 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDepositOpen(true)}
+              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+            >
+              <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-sm">
+                <Plus className="w-5 h-5 stroke-[2.3]" />
+              </span>
+              <span className="text-[12px] font-medium text-white/95">Deposit</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTransferOpen(true)}
+              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+            >
+              <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
+                <ArrowLeftRight className="w-[18px] h-[18px]" />
+              </span>
+              <span className="text-[12px] font-medium text-white/95">Transfer</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -708,6 +804,117 @@ export const HomeHub: React.FC = () => {
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Total value Breakdown Bottom Sheet */}
+      {totalValueOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setTotalValueOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-white dark:bg-[#181B22] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-3xl px-5 pt-3 pb-7 border-t sm:border border-slate-200 dark:border-white/10 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mb-4" />
+            <h3 className="font-display text-[17px] font-bold text-center mb-5">Total value</h3>
+
+            <div>
+              <p className="text-[12px] font-medium text-[#6B7280] dark:text-[#8E95A2] mb-1">Wallet</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setTotalValueOpen(false);
+                  setActiveTab('portfolio');
+                }}
+                className="w-full py-3.5 flex items-center justify-between gap-3 border-b border-slate-200/80 dark:border-white/[0.08] text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <UsFlagCircleIcon />
+                  <span className="text-[14px] font-medium text-[#111319] dark:text-white">US Dollar</span>
+                </div>
+                <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                  {formatBreakdownMoney(mainUsdBal)}
+                </span>
+              </button>
+            </div>
+
+            <div className="mt-5">
+              <p className="text-[12px] font-medium text-[#6B7280] dark:text-[#8E95A2] mb-1">Trading</p>
+              <div className="divide-y divide-slate-200/80 dark:divide-white/[0.08] border-b border-slate-200/80 dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalValueOpen(false);
+                    setActiveTab('cfds');
+                  }}
+                  className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Mt5Badge variant="STD" size="sm" />
+                    <span className="text-[14px] font-medium text-[#111319] dark:text-white">CFDs | Standard</span>
+                  </div>
+                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                    {formatBreakdownMoney(mt5StdBal)}
+                  </span>
+                </button>
+
+                {mt5GoldBal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTotalValueOpen(false);
+                      setActiveTab('cfds');
+                    }}
+                    className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Mt5Badge variant="SWF" size="sm" />
+                      <span className="text-[14px] font-medium text-[#111319] dark:text-white">Swap-Free</span>
+                    </div>
+                    <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                      {formatBreakdownMoney(mt5GoldBal)}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalValueOpen(false);
+                    setActiveTab('options');
+                  }}
+                  className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <OptionsSquareBadge size="sm" />
+                    <span className="text-[14px] font-medium text-[#111319] dark:text-white">Options</span>
+                  </div>
+                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                    {formatBreakdownMoney(optionsBal)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalValueOpen(false);
+                    setActiveTab('exchange');
+                  }}
+                  className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <DxnSquareBadge size="sm" />
+                    <span className="text-[14px] font-medium text-[#111319] dark:text-white">Crypto</span>
+                  </div>
+                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                    {formatBreakdownMoney(exchangeUsdt, 'USDT')}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
