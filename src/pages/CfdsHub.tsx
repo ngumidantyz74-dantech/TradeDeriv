@@ -606,7 +606,7 @@ export const CfdsHub: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="flex justify-center lg:justify-start mt-6">
+          <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
             <button
               type="button"
               onClick={handleOpenHeroTrade}
@@ -616,6 +616,18 @@ export const CfdsHub: React.FC = () => {
                 <CandlestickChart className="w-5 h-5 text-white" />
               </span>
               <span className="text-[12px] font-medium text-white/95">Trade</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={resettingDemo}
+              onClick={handleResetDemo}
+              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+            >
+              <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 flex items-center justify-center transition-colors">
+                <RotateCcw className={`w-[18px] h-[18px] text-white ${resettingDemo ? 'animate-spin' : ''}`} />
+              </span>
+              <span className="text-[12px] font-medium text-white/95">Reset balance</span>
             </button>
           </div>
         )}

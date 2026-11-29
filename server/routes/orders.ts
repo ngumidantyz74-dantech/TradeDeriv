@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { pool, query, queryOne, execute, ensureDatabaseSchema, requireDb, addNotification } from '../db.ts';
 import { SEEDED_BOT_STRATEGIES } from '../catalog.ts';
 import { derivWs } from '../deriv-client.ts';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import {
   placeUnifiedOrder,
   closeOrderById,
@@ -419,8 +419,10 @@ router.post('/orders/reset-balance', requireDb, requireAuth, async (req: AuthReq
           derivWs.emitUserEvent(req.user!.id, 'account_updated', { accountId: a.id, balance: val });
         }
         dw[b] = 10000.0;
-      } else {
+      } else if (resetBucket === b || (b === 'mt5_standard' && demoCfdAccs.length === 0)) {
         dw[b] = 10000.0;
+      } else {
+        dw[b] = 0;
       }
     }
 
@@ -428,6 +430,7 @@ router.post('/orders/reset-balance', requireDb, requireAuth, async (req: AuthReq
       JSON.stringify(dw),
       req.user!.id,
     ]);
+    invalidateAuthUserCache(req.user!.id);
     derivWs.emitUserEvent(req.user!.id, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
 
     await addNotification(
@@ -481,6 +484,7 @@ router.post('/orders/reset-balance', requireDb, requireAuth, async (req: AuthReq
      WHERE user_id = $1 AND is_virtual = TRUE AND (platform = 'deriv' OR platform IS NULL)`,
     [req.user!.id]
   );
+  invalidateAuthUserCache(req.user!.id);
   derivWs.emitUserEvent(req.user!.id, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
   derivWs.emitUserEvent(req.user!.id, 'account_updated', { userId: req.user!.id });
   await addNotification(
