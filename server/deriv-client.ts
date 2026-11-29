@@ -121,10 +121,39 @@ export class DerivWebSocketClient {
   private microTickTimer: NodeJS.Timeout | null = null;
   private lastOpenOrderSyncAt = 0;
   private latestTicks = new Map<string, TickData>();
+  private latestTickMs = new Map<string, number>();
   private tickHistoryBuffers = new Map<string, number[]>();
   private exchangePairsState = new Map<string, LiveExchangePair>();
   private dbCheckedSymbols = new Set<string>();
   private contractsForCache = new Map<string, { ts: number; data: any }>();
+  private accountSockets = new Map<
+    string,
+    {
+      cacheKey: string;
+      authMode: 'oauth2' | 'token';
+      tokenDigest: string;
+      ws: WebSocket | null;
+      connectingPromise: Promise<WebSocket> | null;
+      authorized: boolean;
+      preferUnderlying: boolean;
+      reqIdCounter: number;
+      pending: Map<number, { resolve: (val: any) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }>;
+      pocWatchers: Map<
+        string,
+        {
+          contractId: string;
+          latestPoc: any;
+          sentSellExpired: boolean;
+          onPocUpdate?: (poc: any) => void;
+          resolve: (poc: any | null) => void;
+          timer: NodeJS.Timeout;
+        }
+      >;
+      keepAliveTimer: NodeJS.Timeout | null;
+      idleCloseTimer: NodeJS.Timeout | null;
+      lastUsedAt: number;
+    }
+  >();
 
   constructor() {
     this.seedInitialPricesFromCatalog();
@@ -214,6 +243,7 @@ export class DerivWebSocketClient {
 
   private broadcastTick(tick: TickData): void {
     this.latestTicks.set(tick.symbol, tick);
+    this.latestTickMs.set(tick.symbol, Date.now());
     if (tick.source === 'deriv_ws') {
       this.lastDerivTickAt = Date.now();
     }
@@ -233,6 +263,20 @@ export class DerivWebSocketClient {
 
   public getLatestTick(symbol: string): TickData | undefined {
     return this.latestTicks.get(symbol);
+  }
+
+  public getLiveTickFast(symbol: string, maxAgeMs = 5000): TickData | undefined {
+    const existing = this.latestTicks.get(symbol);
+    if (!this.activeStreamSymbols.has(symbol)) {
+      this.ensureSymbolSubscribed(symbol).catch(() => {});
+    }
+    if (!existing) return undefined;
+    if (existing.source !== 'deriv_ws' && existing.source !== 'live_pulse') return undefined;
+    const recordedMs = this.latestTickMs.get(symbol) || existing.epoch * 1000;
+    if (Date.now() - recordedMs <= maxAgeMs) {
+      return existing;
+    }
+    return undefined;
   }
 
   public getAllLatestTicks(): Record<string, TickData> {
@@ -290,12 +334,13 @@ export class DerivWebSocketClient {
     });
     if (engineCfg.liveMicroTickEnabled === false) return;
 
-    const nowEpoch = Math.floor(Date.now() / 1000);
-    // Keep all curated symbols ticking smoothly when Deriv WS hasn't pushed a frame in the last ~2s
+    const nowMs = Date.now();
+    const nowEpoch = Math.floor(nowMs / 1000);
+    // Keep all curated symbols ticking at exact 1Hz cadence when Deriv WS hasn't pushed a frame in the last ~1.5s
     for (const inst of CURATED_DERIV_INSTRUMENTS) {
       const current = this.latestTicks.get(inst.symbol);
       if (!current) continue;
-      if (current.source === 'deriv_ws' && nowEpoch - current.epoch < 2) continue;
+      if (current.source === 'deriv_ws' && nowMs - (this.latestTickMs.get(inst.symbol) || 0) < 1500) continue;
 
       const dec = inst.pip_size < 0.0001 ? 5 : inst.pip_size < 0.001 ? 4 : inst.pip_size < 0.01 ? 3 : 2;
       const volScale =
@@ -488,7 +533,7 @@ export class DerivWebSocketClient {
     if (this.microTickTimer) clearInterval(this.microTickTimer);
     this.microTickTimer = setInterval(() => {
       this.runLiveMicroTickPulse();
-    }, 1500);
+    }, 1000);
 
     if (this.quoteKeepaliveTimer) clearInterval(this.quoteKeepaliveTimer);
     this.quoteKeepaliveTimer = setInterval(async () => {
@@ -1207,6 +1252,487 @@ export class DerivWebSocketClient {
       },
       7000
     );
+  }
+
+  private getOrCreateAccountEntry(
+    cacheKey: string,
+    authMode: 'oauth2' | 'token',
+    tokenDigest: string
+  ) {
+    const existing = this.accountSockets.get(cacheKey);
+    if (existing && (existing.authMode !== authMode || existing.tokenDigest !== tokenDigest)) {
+      this.evictAccountSocket(cacheKey);
+    }
+    let entry = this.accountSockets.get(cacheKey);
+    if (!entry) {
+      entry = {
+        cacheKey,
+        authMode,
+        tokenDigest,
+        ws: null,
+        connectingPromise: null,
+        authorized: false,
+        preferUnderlying: false,
+        reqIdCounter: 1000,
+        pending: new Map(),
+        pocWatchers: new Map(),
+        keepAliveTimer: null,
+        idleCloseTimer: null,
+        lastUsedAt: Date.now(),
+      };
+      this.accountSockets.set(cacheKey, entry);
+    }
+    return entry;
+  }
+
+  public evictAccountSocket(cacheKey: string): void {
+    const entry = this.accountSockets.get(cacheKey);
+    if (!entry) return;
+    this.accountSockets.delete(cacheKey);
+    if (entry.keepAliveTimer) {
+      clearInterval(entry.keepAliveTimer);
+      entry.keepAliveTimer = null;
+    }
+    if (entry.idleCloseTimer) {
+      clearTimeout(entry.idleCloseTimer);
+      entry.idleCloseTimer = null;
+    }
+    for (const [, p] of entry.pending.entries()) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Deriv account socket recycled'));
+    }
+    entry.pending.clear();
+    for (const [, w] of entry.pocWatchers.entries()) {
+      clearTimeout(w.timer);
+      w.resolve(w.latestPoc);
+    }
+    entry.pocWatchers.clear();
+    try {
+      if (entry.ws && (entry.ws.readyState === WebSocket.OPEN || entry.ws.readyState === WebSocket.CONNECTING)) {
+        entry.ws.close();
+      }
+    } catch {
+      // ignore
+    }
+    entry.ws = null;
+    entry.authorized = false;
+  }
+
+  private scheduleAccountIdleClose(entry: NonNullable<ReturnType<DerivWebSocketClient['accountSockets']['get']>>): void {
+    if (entry.idleCloseTimer) clearTimeout(entry.idleCloseTimer);
+    entry.idleCloseTimer = setTimeout(() => {
+      if (entry.pocWatchers.size > 0 || entry.pending.size > 0) {
+        this.scheduleAccountIdleClose(entry);
+        return;
+      }
+      if (Date.now() - entry.lastUsedAt >= 240_000) {
+        this.evictAccountSocket(entry.cacheKey);
+      } else {
+        this.scheduleAccountIdleClose(entry);
+      }
+    }, 60_000);
+  }
+
+  private async ensureAccountSocket(opts: {
+    cacheKey: string;
+    authMode: 'oauth2' | 'token';
+    token?: string;
+    getOtpUrl?: () => Promise<string>;
+  }) {
+    const tokenDigest = opts.token ? `${opts.token.length}:${opts.token.slice(0, 8)}:${opts.token.slice(-6)}` : opts.authMode;
+    const entry = this.getOrCreateAccountEntry(opts.cacheKey, opts.authMode, tokenDigest);
+    entry.lastUsedAt = Date.now();
+
+    if (entry.ws && entry.ws.readyState === WebSocket.OPEN && entry.authorized) {
+      return entry;
+    }
+    if (entry.connectingPromise) {
+      await entry.connectingPromise;
+      return entry;
+    }
+
+    entry.connectingPromise = (async () => {
+      let wsUrl = '';
+      if (opts.authMode === 'oauth2') {
+        if (!opts.getOtpUrl) throw new Error('Missing OTP URL provider for OAuth2 socket');
+        wsUrl = await opts.getOtpUrl();
+        entry.preferUnderlying = !wsUrl.includes('/websockets/v3');
+      } else {
+        const appId = getWsFeedAppId();
+        const base = this.lastWorkingEndpoint || config.derivWsUrl;
+        wsUrl = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
+        entry.preferUnderlying = false;
+      }
+
+      const socket = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(wsUrl);
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            s.terminate();
+          } catch {
+            // ignore
+          }
+          reject(new Error('Deriv pooled socket connect timed out'));
+        }, 8000);
+
+        s.once('open', () => {
+          if (opts.authMode === 'oauth2') {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            entry.authorized = true;
+            resolve(s);
+          } else {
+            s.send(JSON.stringify({ authorize: opts.token, req_id: 1 }));
+          }
+        });
+
+        s.on('message', (raw) => {
+          try {
+            const data = JSON.parse(raw.toString());
+            if (!settled && opts.authMode === 'token' && data.req_id === 1) {
+              settled = true;
+              clearTimeout(timer);
+              if (data.error) {
+                try {
+                  s.close();
+                } catch {
+                  // ignore
+                }
+                reject(new Error(data.error.message || 'Deriv token authorization failed'));
+              } else {
+                entry.authorized = true;
+                resolve(s);
+              }
+              return;
+            }
+
+            if (data.req_id && entry.pending.has(data.req_id)) {
+              const handler = entry.pending.get(data.req_id)!;
+              clearTimeout(handler.timer);
+              entry.pending.delete(data.req_id);
+              if (data.error) {
+                handler.reject(new Error(data.error.message || 'Deriv API call rejected'));
+              } else {
+                handler.resolve(data);
+              }
+            }
+
+            if (data?.proposal_open_contract) {
+              const poc = data.proposal_open_contract;
+              const cidKey = String(poc.contract_id || '');
+              const watcher = entry.pocWatchers.get(cidKey);
+              if (watcher) {
+                watcher.latestPoc = poc;
+                if (watcher.onPocUpdate) watcher.onPocUpdate(poc);
+                const isClosed =
+                  Boolean(poc.is_sold) ||
+                  poc.status === 'won' ||
+                  poc.status === 'lost' ||
+                  poc.status === 'sold' ||
+                  (Boolean(poc.is_expired) && (poc.profit !== undefined || poc.sell_price !== undefined));
+                if (isClosed) {
+                  clearTimeout(watcher.timer);
+                  entry.pocWatchers.delete(cidKey);
+                  const subId = poc.subscription?.id || data.subscription?.id;
+                  if (subId && s.readyState === WebSocket.OPEN) {
+                    try {
+                      s.send(JSON.stringify({ forget: subId }));
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  watcher.resolve(poc);
+                } else if (Boolean(poc.is_expired) && !watcher.sentSellExpired) {
+                  watcher.sentSellExpired = true;
+                  try {
+                    s.send(JSON.stringify({ sell_expired: 1, req_id: entry.reqIdCounter++ }));
+                    s.send(
+                      JSON.stringify({
+                        proposal_open_contract: 1,
+                        contract_id: Number(poc.contract_id),
+                        req_id: entry.reqIdCounter++,
+                      })
+                    );
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore malformed JSON frame
+          }
+        });
+
+        s.on('close', () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error('Deriv pooled socket closed during handshake'));
+          }
+          if (entry.ws === s) {
+            entry.ws = null;
+            entry.authorized = false;
+            if (entry.keepAliveTimer) {
+              clearInterval(entry.keepAliveTimer);
+              entry.keepAliveTimer = null;
+            }
+            for (const [, p] of entry.pending.entries()) {
+              clearTimeout(p.timer);
+              p.reject(new Error('Deriv pooled socket closed'));
+            }
+            entry.pending.clear();
+            for (const [, w] of entry.pocWatchers.entries()) {
+              clearTimeout(w.timer);
+              w.resolve(w.latestPoc);
+            }
+            entry.pocWatchers.clear();
+          }
+        });
+
+        s.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err instanceof Error ? err : new Error('Deriv pooled socket error'));
+          }
+        });
+      });
+
+      entry.ws = socket;
+      if (entry.keepAliveTimer) clearInterval(entry.keepAliveTimer);
+      entry.keepAliveTimer = setInterval(() => {
+        if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+          try {
+            entry.ws.send(JSON.stringify({ ping: 1 }));
+          } catch {
+            // ignore
+          }
+        }
+      }, 25_000);
+      this.scheduleAccountIdleClose(entry);
+      return socket;
+    })();
+
+    try {
+      await entry.connectingPromise;
+      return entry;
+    } finally {
+      entry.connectingPromise = null;
+    }
+  }
+
+  private sendOnPooledSocket<T = any>(
+    entry: NonNullable<ReturnType<DerivWebSocketClient['accountSockets']['get']>>,
+    payload: Record<string, unknown>,
+    timeoutMs = 8000
+  ): Promise<T> {
+    if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Deriv pooled socket not open'));
+    }
+    entry.lastUsedAt = Date.now();
+    const reqId = entry.reqIdCounter++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        entry.pending.delete(reqId);
+        reject(new Error('Deriv pooled request timed out'));
+      }, timeoutMs);
+      entry.pending.set(reqId, { resolve, reject, timer });
+      try {
+        entry.ws!.send(JSON.stringify({ ...payload, req_id: reqId }));
+      } catch (err) {
+        clearTimeout(timer);
+        entry.pending.delete(reqId);
+        reject(err instanceof Error ? err : new Error('Failed to send on Deriv pooled socket'));
+      }
+    });
+  }
+
+  public async pooledRequest<T = any>(opts: {
+    cacheKey: string;
+    authMode: 'oauth2' | 'token';
+    token?: string;
+    getOtpUrl?: () => Promise<string>;
+    payload: Record<string, unknown>;
+    timeoutMs?: number;
+  }): Promise<T> {
+    const timeoutMs = opts.timeoutMs ?? 8000;
+    try {
+      const entry = await this.ensureAccountSocket(opts);
+      return await this.sendOnPooledSocket<T>(entry, opts.payload, timeoutMs);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('socket') || msg.includes('timed out') || msg.includes('closed') || msg.includes('authorization')) {
+        this.evictAccountSocket(opts.cacheKey);
+        const freshEntry = await this.ensureAccountSocket(opts);
+        return await this.sendOnPooledSocket<T>(freshEntry, opts.payload, timeoutMs);
+      }
+      throw err;
+    }
+  }
+
+  public async pooledProposalAndBuy(opts: {
+    cacheKey: string;
+    authMode: 'oauth2' | 'token';
+    token?: string;
+    getOtpUrl?: () => Promise<string>;
+    buildProposalPayload: (preferUnderlying: boolean) => Record<string, unknown>;
+    stake: number;
+    timeoutMs?: number;
+    keepAliveForSettlement?: boolean;
+    settlementTimeoutMs?: number;
+    onPocUpdate?: (poc: any) => void;
+  }): Promise<{ proposal: any; buy: any; settlementPromise?: Promise<any | null> }> {
+    const timeoutMs = opts.timeoutMs ?? 9000;
+
+    const executeOnSocket = async () => {
+      const entry = await this.ensureAccountSocket(opts);
+      let propResp: any;
+      try {
+        propResp = await this.sendOnPooledSocket(
+          entry,
+          opts.buildProposalPayload(entry.preferUnderlying),
+          timeoutMs
+        );
+      } catch (propErr) {
+        const msg = propErr instanceof Error ? propErr.message.toLowerCase() : '';
+        if (msg.includes('underlying_symbol') || msg.includes('symbol')) {
+          entry.preferUnderlying = !entry.preferUnderlying;
+          propResp = await this.sendOnPooledSocket(
+            entry,
+            opts.buildProposalPayload(entry.preferUnderlying),
+            timeoutMs
+          );
+        } else {
+          throw propErr;
+        }
+      }
+
+      const propId = propResp?.proposal?.id;
+      if (!propId) {
+        throw new Error('Deriv did not return a valid proposal ID');
+      }
+
+      const buyResp = await this.sendOnPooledSocket(
+        entry,
+        { buy: propId, price: opts.stake },
+        timeoutMs
+      );
+
+      const contractId = buyResp?.buy?.contract_id;
+      let settlementPromise: Promise<any | null> | undefined;
+      if (opts.keepAliveForSettlement && contractId && entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+        const cidKey = String(contractId);
+        settlementPromise = new Promise<any | null>((resolve) => {
+          const timer = setTimeout(() => {
+            const w = entry.pocWatchers.get(cidKey);
+            entry.pocWatchers.delete(cidKey);
+            resolve(w?.latestPoc ?? null);
+          }, opts.settlementTimeoutMs ?? 25000);
+
+          entry.pocWatchers.set(cidKey, {
+            contractId: cidKey,
+            latestPoc: null,
+            sentSellExpired: false,
+            onPocUpdate: opts.onPocUpdate,
+            resolve,
+            timer,
+          });
+        });
+
+        try {
+          entry.ws.send(
+            JSON.stringify({
+              proposal_open_contract: 1,
+              contract_id: Number(contractId),
+              subscribe: 1,
+              req_id: entry.reqIdCounter++,
+            })
+          );
+        } catch {
+          // fallback monitor will recover if subscribe send fails
+        }
+      }
+
+      return {
+        proposal: propResp.proposal,
+        buy: buyResp.buy,
+        settlementPromise,
+      };
+    };
+
+    try {
+      return await executeOnSocket();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('socket') || msg.includes('closed') || msg.includes('timed out') || msg.includes('authorization')) {
+        this.evictAccountSocket(opts.cacheKey);
+        return await executeOnSocket();
+      }
+      throw err;
+    }
+  }
+
+  public async pooledWaitForContractSettlement(opts: {
+    cacheKey: string;
+    authMode: 'oauth2' | 'token';
+    token?: string;
+    getOtpUrl?: () => Promise<string>;
+    contractId: string | number;
+    onUpdate?: (poc: any) => void;
+    maxWaitMs?: number;
+  }): Promise<any | null> {
+    try {
+      const entry = await this.ensureAccountSocket(opts);
+      const cidKey = String(opts.contractId);
+      const existing = entry.pocWatchers.get(cidKey);
+      if (existing) {
+        return new Promise((resolve) => {
+          const prevResolve = existing.resolve;
+          existing.resolve = (poc) => {
+            prevResolve(poc);
+            resolve(poc);
+          };
+        });
+      }
+      return await new Promise<any | null>((resolve) => {
+        const timer = setTimeout(() => {
+          const w = entry.pocWatchers.get(cidKey);
+          entry.pocWatchers.delete(cidKey);
+          resolve(w?.latestPoc ?? null);
+        }, opts.maxWaitMs ?? 15000);
+
+        entry.pocWatchers.set(cidKey, {
+          contractId: cidKey,
+          latestPoc: null,
+          sentSellExpired: false,
+          onPocUpdate: opts.onUpdate,
+          resolve,
+          timer,
+        });
+
+        if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.send(
+            JSON.stringify({
+              proposal_open_contract: 1,
+              contract_id: Number(opts.contractId),
+              subscribe: 1,
+              req_id: entry.reqIdCounter++,
+            })
+          );
+        } else {
+          clearTimeout(timer);
+          entry.pocWatchers.delete(cidKey);
+          resolve(null);
+        }
+      });
+    } catch {
+      return null;
+    }
   }
 }
 

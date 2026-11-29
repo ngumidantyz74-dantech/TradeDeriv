@@ -8,7 +8,8 @@ import {
   recoverAndSettleDerivOrder,
   registerBotOrderSettledListener,
 } from './trade-execution.ts';
-import { computeLiveAnalyserSignal } from './routes/intelligence.ts';
+import { computeFastAnalyserSignalFromBuffer } from './routes/intelligence.ts';
+import { getActivePredictionForUserEmail, verifyAndConsumeQuantumPrediction } from './routes/quantum.ts';
 
 export interface BotSessionConfig {
   userId: number;
@@ -100,6 +101,7 @@ export interface BotTelemetry {
 
 interface InternalBotSession extends BotTelemetry {
   userId: number;
+  userEmail: string;
   runId: string;
   barrier: string;
   duration: number;
@@ -136,7 +138,11 @@ interface InternalBotSession extends BotTelemetry {
   hasRestartRules: boolean;
   lastProfit: number;
   openOrderId: number | null;
-  openOrderPollTimer: ReturnType<typeof setInterval> | null;
+  openOrderMode: 'virtual' | 'deriv' | null;
+  openOrderContractType: string | null;
+  openOrderOpenedAt: number;
+  lastOrphanCheckAt: number;
+  openOrderPollTimer: ReturnType<typeof setTimeout> | null;
   settledOrderIds: Set<number>;
   openOrderTickCounts: Map<number, number>;
   quantumPredictionId: string | null;
@@ -194,7 +200,7 @@ registerBotOrderSettledListener((closedOrder) => {
   if (session.settledOrderIds.has(oid)) return;
   session.settledOrderIds.add(oid);
   if (session.openOrderPollTimer) {
-    clearInterval(session.openOrderPollTimer);
+    clearTimeout(session.openOrderPollTimer);
     session.openOrderPollTimer = null;
   }
   handleBotTradeSettled(session, Number(closedOrder.pnl || 0));
@@ -240,6 +246,9 @@ function flipBotTradeSide(side: string): string {
 function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
   session.lastProfit = pnl;
   session.openOrderId = null;
+  session.openOrderMode = null;
+  session.openOrderContractType = null;
+  session.openOrderOpenedAt = 0;
   session.openOrderTickCounts.clear();
   session.realizedPnl = Number((session.realizedPnl + pnl).toFixed(2));
   session.runState = pnl >= 0 ? 'won' : 'lost';
@@ -284,10 +293,10 @@ function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
     const attemptNext = (retriesLeft = 12) => {
       if (!session.running) return;
       if (session.isExecutingTrade) {
-        if (retriesLeft > 0) setTimeout(() => attemptNext(retriesLeft - 1), 150);
+        if (retriesLeft > 0) setTimeout(() => attemptNext(retriesLeft - 1), 60);
         return;
       }
-      const latest = derivWs.getLatestTick(session.symbol);
+      const latest = derivWs.getLiveTickFast(session.symbol, 5000) || derivWs.getLatestTick(session.symbol);
       if (latest) {
         evaluateAndExecuteBotTick(session, latest).catch(() => {});
         return;
@@ -302,9 +311,9 @@ function handleBotTradeSettled(session: InternalBotSession, pnl: number): void {
         .catch(() => {});
     };
     if (session.executionSpeed === 'fast') {
-      setTimeout(() => attemptNext(12), 40);
+      setTimeout(() => attemptNext(12), 10);
     } else {
-      setTimeout(() => attemptNext(12), 1250);
+      setTimeout(() => attemptNext(12), 1200);
     }
   }
 }
@@ -558,115 +567,144 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
   session.recentPrices.push(tick.quote);
   if (session.recentPrices.length > 20) session.recentPrices.shift();
 
-  const openBotOrders = await query<any>(
-    `SELECT id, user_id, symbol, contract_type, execution_mode, deriv_contract_id, stake, multiplier, entry_price, barrier, sl_usd, tp_usd, opened_at
-     FROM virtual_orders
-     WHERE user_id = $1 AND symbol = $2 AND account_mode = $3 AND status = 'OPEN' AND source = 'bot'
-     LIMIT 20`,
-    [session.userId, session.symbol, session.accountMode]
-  );
+  // Fast in-memory open order tracking eliminates redundant per-tick DB queries
+  if (session.openOrderId !== null) {
+    const oid = session.openOrderId;
+    if (session.settledOrderIds.has(oid)) {
+      session.openOrderId = null;
+      session.openOrderMode = null;
+      session.openOrderContractType = null;
+      session.openOrderOpenedAt = 0;
+    } else {
+      const orderTickAge = (session.openOrderTickCounts.get(oid) || 0) + 1;
+      session.openOrderTickCounts.set(oid, orderTickAge);
+      const oct = String(session.openOrderContractType || session.contractType || '').toUpperCase();
 
-  for (const order of openBotOrders) {
-    const oid = Number(order.id);
-    if (closingOrderLocks.has(oid) || session.settledOrderIds.has(oid)) continue;
-    const orderTickAge = (session.openOrderTickCounts.get(oid) || 0) + 1;
-    session.openOrderTickCounts.set(oid, orderTickAge);
-
-    // Live Deriv contracts settle via monitorDerivOpenContract, EXCEPT explicit Sell Countdown rule
-    if (order.execution_mode === 'deriv') {
-      if (session.sellByCountdown && session.sellTickCount > 0 && orderTickAge >= session.sellTickCount) {
-        closingOrderLocks.add(oid);
-        closeOrderById(oid, session.userId)
-          .finally(() => closingOrderLocks.delete(oid))
-          .catch(() => {});
+      if (session.openOrderMode === 'deriv') {
+        if (session.sellByCountdown && session.sellTickCount > 0 && orderTickAge >= session.sellTickCount && !closingOrderLocks.has(oid)) {
+          closingOrderLocks.add(oid);
+          closeOrderById(oid, session.userId)
+            .finally(() => closingOrderLocks.delete(oid))
+            .catch(() => {});
+        }
+        return;
       }
-      continue;
-    }
 
-    const oct = String(order.contract_type || '').toUpperCase();
-    const nowMs = Date.now();
-    const shouldPersist = nowMs - (botLastPersistAt.get(oid) || 0) >= 3000;
+      if (!['MULTUP', 'MULTDOWN', 'ACCU'].includes(oct)) {
+        // Virtual digital contracts settle cleanly on exact Deriv tick count arrival
+        if (
+          session.durationUnit.toLowerCase() === 't' &&
+          orderTickAge >= session.duration &&
+          !closingOrderLocks.has(oid)
+        ) {
+          closingOrderLocks.add(oid);
+          settleVirtualDigitalOrder(oid)
+            .finally(() => closingOrderLocks.delete(oid))
+            .catch(() => {});
+        }
+        return;
+      }
 
-    if (oct === 'ACCU') {
-      const growthRate = Math.min(0.05, Math.max(0.01, Number(order.barrier || session.growthRate || 0.02)));
-      const tickMs = order.execution_mode === 'virtual' ? 650 : 1500;
-      const elapsedTicks = Math.max(
-        orderTickAge,
-        Math.floor((Date.now() - new Date(order.opened_at).getTime()) / tickMs)
+      const openBotOrders = await query<any>(
+        `SELECT id, user_id, symbol, contract_type, execution_mode, deriv_contract_id, stake, multiplier, entry_price, barrier, sl_usd, tp_usd, opened_at
+         FROM virtual_orders
+         WHERE id = $1 AND status = 'OPEN'`,
+        [oid]
       );
-      const knockoutChance = Math.min(0.12, growthRate * 1.4);
-      if (elapsedTicks >= 2 && Math.random() < knockoutChance) {
-        closingOrderLocks.add(oid);
-        botLastPersistAt.delete(oid);
-        await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
-          tick.quote,
-          -Number(order.stake),
-          oid,
-        ]).catch(() => {});
-        closeOrderById(oid, session.userId)
-          .finally(() => closingOrderLocks.delete(oid))
-          .catch(() => {});
-        continue;
+      if (openBotOrders.length === 0) {
+        session.openOrderId = null;
+        session.openOrderMode = null;
+        session.openOrderContractType = null;
+        session.openOrderOpenedAt = 0;
+      } else {
+        for (const order of openBotOrders) {
+          if (closingOrderLocks.has(oid) || session.settledOrderIds.has(oid)) continue;
+          const nowMs = Date.now();
+          const shouldPersist = nowMs - (botLastPersistAt.get(oid) || 0) >= 3000;
+
+          if (oct === 'ACCU') {
+            const growthRate = Math.min(0.05, Math.max(0.01, Number(order.barrier || session.growthRate || 0.02)));
+            const elapsedTicks = Math.max(
+              orderTickAge,
+              Math.floor((Date.now() - new Date(order.opened_at).getTime()) / 1000)
+            );
+            const knockoutChance = Math.min(0.12, growthRate * 1.4);
+            if (elapsedTicks >= 2 && Math.random() < knockoutChance) {
+              closingOrderLocks.add(oid);
+              botLastPersistAt.delete(oid);
+              await execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
+                tick.quote,
+                -Number(order.stake),
+                oid,
+              ]).catch(() => {});
+              closeOrderById(oid, session.userId)
+                .finally(() => closingOrderLocks.delete(oid))
+                .catch(() => {});
+              continue;
+            }
+
+            const accruedPnl = Number((order.stake * (Math.pow(1 + growthRate, elapsedTicks) - 1)).toFixed(2));
+            if (shouldPersist) {
+              botLastPersistAt.set(oid, nowMs);
+              execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
+                tick.quote,
+                accruedPnl,
+                oid,
+              ]).catch(() => {});
+            }
+            derivWs.emitUserEvent(session.userId, 'order_updated', {
+              id: oid,
+              current_price: tick.quote,
+              pnl: accruedPnl,
+            });
+
+            const countdownReached =
+              session.sellByCountdown && session.sellTickCount > 0 && elapsedTicks >= session.sellTickCount;
+            const defaultTargetReached =
+              !(session.sellByCountdown && session.sellTickCount > 0) && elapsedTicks >= 3;
+            if (
+              countdownReached ||
+              defaultTargetReached ||
+              accruedPnl >= Number(order.tp_usd || order.stake * 0.15)
+            ) {
+              closingOrderLocks.add(oid);
+              botLastPersistAt.delete(oid);
+              closeOrderById(oid, session.userId)
+                .finally(() => closingOrderLocks.delete(oid))
+                .catch(() => {});
+            }
+            continue;
+          }
+
+          if (!['MULTUP', 'MULTDOWN'].includes(oct)) continue;
+
+          const isUp = oct === 'MULTUP';
+          const pctDiff = (tick.quote - order.entry_price) / (order.entry_price || 1);
+          const directional = isUp ? pctDiff : -pctDiff;
+          const livePnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
+          if (shouldPersist) {
+            botLastPersistAt.set(oid, nowMs);
+            execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [tick.quote, livePnl, oid]).catch(() => {});
+          }
+          derivWs.emitUserEvent(session.userId, 'order_updated', {
+            id: oid,
+            current_price: tick.quote,
+            pnl: livePnl,
+          });
+
+          const hitTp = order.tp_usd && livePnl >= Number(order.tp_usd);
+          const hitSl = order.sl_usd && livePnl <= -Number(order.sl_usd);
+          const hitCountdown = session.sellByCountdown && session.sellTickCount > 0 && orderTickAge >= session.sellTickCount;
+          if (hitTp || hitSl || hitCountdown) {
+            closingOrderLocks.add(oid);
+            botLastPersistAt.delete(oid);
+            closeOrderById(oid, session.userId)
+              .finally(() => closingOrderLocks.delete(oid))
+              .catch(() => {});
+          }
+        }
+        return;
       }
-
-      const accruedPnl = Number((order.stake * (Math.pow(1 + growthRate, elapsedTicks) - 1)).toFixed(2));
-      if (shouldPersist) {
-        botLastPersistAt.set(oid, nowMs);
-        execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
-          tick.quote,
-          accruedPnl,
-          oid,
-        ]).catch(() => {});
-      }
-      derivWs.emitUserEvent(session.userId, 'order_updated', {
-        id: oid,
-        current_price: tick.quote,
-        pnl: accruedPnl,
-      });
-
-      const countdownReached =
-        session.sellByCountdown && session.sellTickCount > 0 && elapsedTicks >= session.sellTickCount;
-      const defaultTargetReached =
-        !(session.sellByCountdown && session.sellTickCount > 0) && elapsedTicks >= 3;
-      if (
-        countdownReached ||
-        defaultTargetReached ||
-        accruedPnl >= Number(order.tp_usd || order.stake * 0.15)
-      ) {
-        closingOrderLocks.add(oid);
-        botLastPersistAt.delete(oid);
-        closeOrderById(oid, session.userId)
-          .finally(() => closingOrderLocks.delete(oid))
-          .catch(() => {});
-      }
-      continue;
-    }
-
-    if (!['MULTUP', 'MULTDOWN'].includes(oct)) continue;
-
-    const isUp = oct === 'MULTUP';
-    const pctDiff = (tick.quote - order.entry_price) / (order.entry_price || 1);
-    const directional = isUp ? pctDiff : -pctDiff;
-    const livePnl = Number(Math.max(-order.stake, directional * order.stake * order.multiplier).toFixed(2));
-    if (shouldPersist) {
-      botLastPersistAt.set(oid, nowMs);
-      execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [tick.quote, livePnl, oid]).catch(() => {});
-    }
-    derivWs.emitUserEvent(session.userId, 'order_updated', {
-      id: oid,
-      current_price: tick.quote,
-      pnl: livePnl,
-    });
-
-    const hitTp = order.tp_usd && livePnl >= Number(order.tp_usd);
-    const hitSl = order.sl_usd && livePnl <= -Number(order.sl_usd);
-    const hitCountdown = session.sellByCountdown && session.sellTickCount > 0 && orderTickAge >= session.sellTickCount;
-    if (hitTp || hitSl || hitCountdown) {
-      closingOrderLocks.add(oid);
-      botLastPersistAt.delete(oid);
-      closeOrderById(oid, session.userId)
-        .finally(() => closingOrderLocks.delete(oid))
-        .catch(() => {});
     }
   }
 
@@ -694,26 +732,34 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
   if (session.executionSpeed === 'normal' && Date.now() - session.lastTradeAt < 1200) {
     return;
   }
-  if (openBotOrders.length > 0) return;
-  const stillOpen = await queryOne<{ id: number; execution_mode: string; opened_at: string }>(
-    "SELECT id, execution_mode, opened_at FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' ORDER BY id ASC LIMIT 1",
-    [session.userId, session.accountMode]
-  );
-  if (stillOpen) {
-    const ageMs = Date.now() - new Date(stillOpen.opened_at).getTime();
-    const unitSec = session.durationUnit === 'm' ? 60 : session.durationUnit === 'h' ? 3600 : 1;
-    const expectedMs =
-      session.durationUnit.toLowerCase() === 't'
-        ? Math.max(4000, session.duration * 2500)
-        : Math.max(5000, session.duration * unitSec * 1000);
-    if (ageMs >= expectedMs + 8000) {
-      if (stillOpen.execution_mode === 'deriv') {
-        recoverAndSettleDerivOrder(Number(stillOpen.id)).catch(() => {});
-      } else {
-        settleVirtualDigitalOrder(Number(stillOpen.id)).catch(() => {});
+
+  // Lightweight periodic orphan DB safety check (every 12s) instead of querying on every tick
+  if (Date.now() - session.lastOrphanCheckAt >= 12000) {
+    session.lastOrphanCheckAt = Date.now();
+    const stillOpen = await queryOne<{ id: number; execution_mode: string; contract_type: string; opened_at: string }>(
+      "SELECT id, execution_mode, contract_type, opened_at FROM virtual_orders WHERE user_id = $1 AND account_mode = $2 AND status = 'OPEN' AND source = 'bot' ORDER BY id ASC LIMIT 1",
+      [session.userId, session.accountMode]
+    );
+    if (stillOpen) {
+      session.openOrderId = Number(stillOpen.id);
+      session.openOrderMode = stillOpen.execution_mode === 'deriv' ? 'deriv' : 'virtual';
+      session.openOrderContractType = String(stillOpen.contract_type || '');
+      session.openOrderOpenedAt = new Date(stillOpen.opened_at).getTime();
+      const ageMs = Date.now() - session.openOrderOpenedAt;
+      const unitSec = session.durationUnit === 'm' ? 60 : session.durationUnit === 'h' ? 3600 : 1;
+      const expectedMs =
+        session.durationUnit.toLowerCase() === 't'
+          ? Math.max(3000, session.duration * 1500)
+          : Math.max(5000, session.duration * unitSec * 1000);
+      if (ageMs >= expectedMs + 6000) {
+        if (stillOpen.execution_mode === 'deriv') {
+          recoverAndSettleDerivOrder(Number(stillOpen.id)).catch(() => {});
+        } else {
+          settleVirtualDigitalOrder(Number(stillOpen.id)).catch(() => {});
+        }
       }
+      return;
     }
-    return;
   }
 
   if (!session.analyserSync) {
@@ -736,60 +782,72 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     const duration = session.duration;
     const durationUnit = session.durationUnit;
 
-    // Check for a fresh Quantum Analyser prediction generated within the last 3 minutes
+    // Strictly resolve Quantum Analyser prediction from the SAME logged-in email account
     let linkedPredictionId: string | null = null;
     let hasFreshAnalyserPrediction = false;
     try {
-      const activeQp = await queryOne<{
-        prediction_id: string;
-        instrument: string;
-        contract_type: string;
-        barrier: string | null;
-      }>(
-        `SELECT prediction_id, instrument, contract_type, barrier
-         FROM quantum_predictions
-         WHERE user_id = $1
-           AND validity_status = 'VALID'
-           AND expires_at > NOW()
-           AND generated_at >= NOW() - INTERVAL '3 minutes'
-         ORDER BY CASE WHEN instrument = $2 THEN 0 ELSE 1 END, generated_at DESC
-         LIMIT 1`,
-        [session.userId, session.symbol]
-      );
+      const activeQp = await getActivePredictionForUserEmail({
+        userId: session.userId,
+        userEmail: session.userEmail,
+        symbol: session.symbol,
+        predictionId: session.quantumPredictionId,
+      });
       if (activeQp) {
         linkedPredictionId = activeQp.prediction_id;
         hasFreshAnalyserPrediction = true;
+        session.quantumPredictionId = activeQp.prediction_id;
+        session.quantumExpiresAt = activeQp.expires_at;
       }
 
-      const allowAnalyserSteer =
-        hasFreshAnalyserPrediction &&
-        session.analyserSync &&
-        session.contractSideMode === 'both' &&
-        !session.beforeHasIf &&
-        (Boolean(session.quantumPredictionId) || session.strategyType !== 'xml_block_flow');
+      const qpMatchesSymbol = Boolean(
+        activeQp &&
+          (activeQp.instrument === session.symbol ||
+            (session.quantumPredictionId && activeQp.prediction_id === session.quantumPredictionId))
+      );
 
-      if (allowAnalyserSteer) {
-        const sig = await computeLiveAnalyserSignal(session.symbol);
+      const allowSameEmailSteer =
+        hasFreshAnalyserPrediction &&
+        (session.analyserSync || qpMatchesSymbol) &&
+        (Boolean(session.quantumPredictionId) ||
+          session.strategyType === 'quantum_minimal_loss' ||
+          session.strategyType !== 'xml_block_flow' ||
+          qpMatchesSymbol);
+
+      if (allowSameEmailSteer && activeQp) {
+        const sig = computeFastAnalyserSignalFromBuffer(session.symbol);
         const currCt = decision.contractType.toUpperCase();
-        const qpForSymbol = activeQp;
-        const qpCt = qpForSymbol ? String(qpForSymbol.contract_type || '').toUpperCase() : '';
+        const qpCt = String(activeQp.contract_type || '').toUpperCase();
         const qpDigit =
-          qpForSymbol && qpForSymbol.barrier !== null && qpForSymbol.barrier !== '' && /^\d$/.test(String(qpForSymbol.barrier).trim())
-            ? String(qpForSymbol.barrier).trim()
+          activeQp.barrier !== null &&
+          activeQp.barrier !== '' &&
+          /^\d$/.test(String(activeQp.barrier).trim())
+            ? String(activeQp.barrier).trim()
             : null;
-        const guideCt = qpCt || sig.contractType.toUpperCase();
+        const allowSideSwitch =
+          (session.contractSideMode === 'both' || session.strategyType === 'quantum_minimal_loss') &&
+          !session.beforeHasIf;
+
+        const sameFamily = (a: string, b: string) =>
+          (['DIGITMATCH', 'DIGITDIFF'].includes(a) && ['DIGITMATCH', 'DIGITDIFF'].includes(b)) ||
+          (['DIGITOVER', 'DIGITUNDER'].includes(a) && ['DIGITOVER', 'DIGITUNDER'].includes(b)) ||
+          (['DIGITEVEN', 'DIGITODD'].includes(a) && ['DIGITEVEN', 'DIGITODD'].includes(b)) ||
+          (['CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER'].includes(a) &&
+            ['CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER'].includes(b));
 
         if (currCt === 'DIGITMATCH' || currCt === 'DIGITDIFF') {
-          const picked =
-            qpCt === 'DIGITMATCH' || qpCt === 'DIGITDIFF'
+          const picked = allowSideSwitch
+            ? qpMatchesSymbol && (qpCt === 'DIGITMATCH' || qpCt === 'DIGITDIFF')
               ? qpCt
               : sig.contractType === 'DIGITMATCH' || sig.contractType === 'DIGITDIFF'
                 ? sig.contractType
-                : currCt;
+                : currCt
+            : currCt;
           const analyserDigit =
-            picked === 'DIGITMATCH'
-              ? (qpDigit || String(sig.hotDigit))
-              : (qpDigit || String(sig.coldDigit));
+            qpMatchesSymbol && qpDigit && sameFamily(picked, qpCt)
+              ? qpDigit
+              : picked === 'DIGITMATCH'
+                ? String(sig.hotDigit)
+                : String(sig.coldDigit);
           decision = {
             ...decision,
             contractType: picked,
@@ -797,16 +855,19 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             barrier: analyserDigit,
           };
         } else if (currCt === 'DIGITOVER' || currCt === 'DIGITUNDER') {
-          const picked =
-            qpCt === 'DIGITOVER' || qpCt === 'DIGITUNDER'
+          const picked = allowSideSwitch
+            ? qpMatchesSymbol && (qpCt === 'DIGITOVER' || qpCt === 'DIGITUNDER')
               ? qpCt
               : sig.under7Pct > sig.over2Pct
                 ? 'DIGITUNDER'
-                : 'DIGITOVER';
+                : 'DIGITOVER'
+            : currCt;
           const analyserBarrier =
-            picked === 'DIGITUNDER'
-              ? (qpCt === 'DIGITUNDER' && qpDigit ? qpDigit : String(sig.bestUnderBarrier))
-              : (qpCt === 'DIGITOVER' && qpDigit ? qpDigit : String(sig.bestOverBarrier));
+            qpMatchesSymbol && qpDigit && picked === qpCt
+              ? qpDigit
+              : picked === 'DIGITUNDER'
+                ? String(sig.bestUnderBarrier)
+                : String(sig.bestOverBarrier);
           decision = {
             ...decision,
             contractType: picked,
@@ -814,26 +875,57 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             barrier: analyserBarrier,
           };
         } else if (currCt === 'DIGITEVEN' || currCt === 'DIGITODD') {
-          const picked = qpCt === 'DIGITODD' || (!qpCt && sig.oddPct > sig.evenPct) ? 'DIGITODD' : 'DIGITEVEN';
+          const picked = allowSideSwitch
+            ? qpMatchesSymbol && (qpCt === 'DIGITEVEN' || qpCt === 'DIGITODD')
+              ? qpCt
+              : sig.oddPct > sig.evenPct
+                ? 'DIGITODD'
+                : 'DIGITEVEN'
+            : currCt;
           decision = {
             ...decision,
             contractType: picked,
             side: picked === 'DIGITEVEN' ? 'EVEN' : 'ODD',
           };
         } else if (currCt === 'CALL' || currCt === 'PUT') {
-          const picked = guideCt === 'PUT' || sig.direction === 'BEARISH' ? 'PUT' : 'CALL';
+          const picked = allowSideSwitch
+            ? qpMatchesSymbol && (qpCt === 'CALL' || qpCt === 'PUT')
+              ? qpCt
+              : sig.direction === 'BEARISH'
+                ? 'PUT'
+                : 'CALL'
+            : currCt;
           decision = { ...decision, contractType: picked, side: picked };
         } else if (currCt === 'HIGHER' || currCt === 'LOWER') {
-          const picked = guideCt === 'PUT' || guideCt === 'LOWER' || sig.direction === 'BEARISH' ? 'LOWER' : 'HIGHER';
+          const picked = allowSideSwitch
+            ? qpMatchesSymbol && (qpCt === 'PUT' || qpCt === 'LOWER')
+              ? 'LOWER'
+              : qpMatchesSymbol && (qpCt === 'CALL' || qpCt === 'HIGHER')
+                ? 'HIGHER'
+                : sig.direction === 'BEARISH'
+                  ? 'LOWER'
+                  : 'HIGHER'
+            : currCt;
           decision = { ...decision, contractType: picked, side: picked };
         } else if (currCt === 'MULTUP' || currCt === 'MULTDOWN') {
-          const picked = guideCt === 'PUT' || guideCt === 'MULTDOWN' || sig.direction === 'BEARISH' ? 'MULTDOWN' : 'MULTUP';
+          const picked = allowSideSwitch
+            ? (qpMatchesSymbol && (qpCt === 'PUT' || qpCt === 'MULTDOWN')) || sig.direction === 'BEARISH'
+              ? 'MULTDOWN'
+              : 'MULTUP'
+            : currCt;
           decision = {
             ...decision,
             contractType: picked,
             side: picked === 'MULTUP' ? 'BUY' : 'SELL',
           };
         }
+
+        verifyAndConsumeQuantumPrediction(
+          session.userId,
+          activeQp.prediction_id,
+          true,
+          session.userEmail
+        ).catch(() => {});
       }
     } catch {
       // Keep running seamlessly with bot config on transient analyser read error
@@ -884,6 +976,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.tradesPlaced += 1;
     session.consecutiveErrors = 0;
     session.openOrderId = Number(order.id);
+    session.openOrderMode = order.execution_mode === 'deriv' ? 'deriv' : 'virtual';
+    session.openOrderContractType = decision.contractType;
+    session.openOrderOpenedAt = Date.now();
     session.runState = 'bought';
     appendJournal(
       session,
@@ -905,71 +1000,41 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       const orderIdNum = Number(order.id);
       const isVirtualOrder = order.execution_mode === 'virtual';
       const unitSec = durationUnit === 'm' ? 60 : durationUnit === 'h' ? 3600 : 1;
-      const expectedMs = isVirtualOrder
+      const watchdogMs = isVirtualOrder
         ? durationUnit.toLowerCase() === 't'
-          ? Math.max(180, Math.min(2000, duration * 350))
-          : Math.max(350, Math.min(2000, duration * unitSec * 120))
+          ? Math.max(2500, duration * 1500 + 1500)
+          : Math.max(3000, duration * unitSec * 1000 + 2500)
         : durationUnit.toLowerCase() === 't'
-          ? Math.max(1500, duration * 1500)
-          : Math.max(2500, duration * unitSec * 1000);
-      const derivRecoveryThresholdMs =
-        durationUnit.toLowerCase() === 't'
-          ? Math.max(7000, duration * 3000 + 4000)
-          : Math.max(9000, duration * unitSec * 1000 + 5000);
-      const pollMs = isVirtualOrder || durationUnit.toLowerCase() === 't' ? 250 : 550;
-      const maxAttempts = Math.max(240, Math.ceil((expectedMs + 15000) / pollMs) + 40);
-      const startedAtMs = Date.now();
-      let attempts = 0;
-      let recoveryInFlight = false;
+          ? Math.max(5500, duration * 2500 + 3000)
+          : Math.max(7000, duration * unitSec * 1000 + 4000);
       if (session.openOrderPollTimer) {
-        clearInterval(session.openOrderPollTimer);
+        clearTimeout(session.openOrderPollTimer);
         session.openOrderPollTimer = null;
       }
-      const checkInterval = setInterval(async () => {
-        if (session.settledOrderIds.has(orderIdNum)) {
-          clearInterval(checkInterval);
-          if (session.openOrderPollTimer === checkInterval) session.openOrderPollTimer = null;
-          return;
-        }
-        attempts += 1;
+      session.openOrderPollTimer = setTimeout(async () => {
+        session.openOrderPollTimer = null;
+        if (!session.running || session.settledOrderIds.has(orderIdNum)) return;
         try {
           const row = await queryOne<{ status: string; pnl: number; execution_mode: string }>(
             'SELECT status, pnl, execution_mode FROM virtual_orders WHERE id = $1',
             [orderIdNum]
           );
           if (!row || row.status === 'CLOSED') {
-            clearInterval(checkInterval);
-            if (session.openOrderPollTimer === checkInterval) session.openOrderPollTimer = null;
             if (row && session.running && !session.settledOrderIds.has(orderIdNum)) {
               session.settledOrderIds.add(orderIdNum);
               handleBotTradeSettled(session, Number(row.pnl || 0));
             }
             return;
           }
-          const elapsedMs = Date.now() - startedAtMs;
-          if (row.execution_mode === 'virtual' && elapsedMs >= expectedMs + 150) {
-            await settleVirtualDigitalOrder(orderIdNum).catch(() => {});
-          } else if (row.execution_mode === 'deriv' && elapsedMs >= derivRecoveryThresholdMs && !recoveryInFlight) {
-            recoveryInFlight = true;
+          if (row.execution_mode === 'deriv') {
             await recoverAndSettleDerivOrder(orderIdNum).catch(() => {});
-            recoveryInFlight = false;
-          } else if (attempts >= maxAttempts || !session.running) {
-            if (row.execution_mode === 'virtual') {
-              await settleVirtualDigitalOrder(orderIdNum).catch(() => {});
-            } else if (row.execution_mode === 'deriv' && !recoveryInFlight) {
-              recoveryInFlight = true;
-              await recoverAndSettleDerivOrder(orderIdNum).catch(() => {});
-              recoveryInFlight = false;
-            }
-            clearInterval(checkInterval);
-            if (session.openOrderPollTimer === checkInterval) session.openOrderPollTimer = null;
+          } else {
+            await settleVirtualDigitalOrder(orderIdNum).catch(() => {});
           }
         } catch {
-          clearInterval(checkInterval);
-          if (session.openOrderPollTimer === checkInterval) session.openOrderPollTimer = null;
+          // ignore transient watchdog failure
         }
-      }, pollMs);
-      session.openOrderPollTimer = checkInterval;
+      }, watchdogMs);
     }
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'Execution paused';
@@ -1042,13 +1107,14 @@ function serializeTelemetry(s: InternalBotSession): BotTelemetry {
 
 export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemetry> {
   const userRow = await queryOne<{
+    email: string;
     status: string;
     trading_suspended: boolean;
     role: string;
     real_wallets_json: string | null;
     demo_wallets_json: string | null;
   }>(
-    'SELECT role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
+    'SELECT email, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
     [cfg.userId]
   );
   if (!userRow || userRow.status !== 'active') {
@@ -1075,9 +1141,9 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     await bulkCloseOrders(cfg.userId, 'bot', targetMode).catch(() => {});
   }
 
-  await derivWs.ensureSymbolSubscribed(cfg.symbol);
+  derivWs.ensureSymbolSubscribed(cfg.symbol).catch(() => {});
   const bufferedPrices = derivWs.getSparkline(cfg.symbol, 25);
-  const immediateQuote = derivWs.getLatestTick(cfg.symbol);
+  const immediateQuote = derivWs.getLiveTickFast(cfg.symbol, 5000) || derivWs.getLatestTick(cfg.symbol);
   const seedPrices =
     bufferedPrices.length >= 10
       ? bufferedPrices
@@ -1153,6 +1219,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
 
   const session: InternalBotSession = {
     userId: cfg.userId,
+    userEmail: String(userRow.email || '').trim().toLowerCase(),
     runId,
     running: true,
     strategyName: cfg.strategyName || 'Deriv Bot',
@@ -1213,6 +1280,10 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     hasRestartRules: Boolean(cfg.hasRestartRules),
     lastProfit: 0,
     openOrderId: null,
+    openOrderMode: null,
+    openOrderContractType: null,
+    openOrderOpenedAt: 0,
+    lastOrphanCheckAt: Date.now(),
     openOrderPollTimer: null,
     settledOrderIds: new Set<number>(),
     openOrderTickCounts: new Map<number, number>(),
@@ -1280,7 +1351,7 @@ export async function stopBotSession(
       session.unsubscribeTick = null;
     }
     if (session.openOrderPollTimer) {
-      clearInterval(session.openOrderPollTimer);
+      clearTimeout(session.openOrderPollTimer);
       session.openOrderPollTimer = null;
     }
     const snap = serializeTelemetry(session);

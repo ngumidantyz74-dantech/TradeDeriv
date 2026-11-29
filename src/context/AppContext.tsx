@@ -10,6 +10,8 @@ import type {
   PublicSettings,
   WorkspacePreferences,
   ExchangePair,
+  BotTelemetry,
+  QuantumPrediction,
 } from '../types';
 import { apiFetch, getStoredToken, setStoredToken, getClientDerivAppId, setClientDerivAppId } from '../lib/api';
 import {
@@ -64,6 +66,8 @@ interface AppContextValue {
   ticks: Record<string, TickData>;
   wsConnected: boolean;
   lastDerivTickAt: number | null;
+  botTelemetryByMode: Record<'real' | 'demo', BotTelemetry | null>;
+  setBotTelemetryForMode: (mode: 'real' | 'demo', telemetry: BotTelemetry | null) => void;
   instruments: MarketInstrument[];
   exchangePairs: ExchangePair[];
   orders: OrderRecord[];
@@ -122,6 +126,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ticks, setTicks] = useState<Record<string, TickData>>({});
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [lastDerivTickAt, setLastDerivTickAt] = useState<number | null>(null);
+  const [botTelemetryByMode, setBotTelemetryByMode] = useState<Record<'real' | 'demo', BotTelemetry | null>>({
+    real: null,
+    demo: null,
+  });
+  const setBotTelemetryForMode = useCallback((mode: 'real' | 'demo', telemetry: BotTelemetry | null) => {
+    setBotTelemetryByMode((prev) => ({ ...prev, [mode]: telemetry }));
+  }, []);
   const [instruments, setInstruments] = useState<MarketInstrument[]>([]);
   const [exchangePairs, setExchangePairs] = useState<ExchangePair[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -413,6 +424,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAccounts([]);
     setOrders([]);
     setWorkspacePreferences({});
+    setBotTelemetryByMode({ real: null, demo: null });
     setTradingScope('options');
     setActiveCfdBucket('mt5_standard');
     setActiveConnectedAccountId(null);
@@ -442,7 +454,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [loginWithToken, setActiveTab, showToast]);
 
-  // Consume deep link query params (?tab=bot-builder) cleanly without exposing Quantum UI inside main site
+  // Consume deep link query params (?tab=bot-builder&quantum=...) cleanly without exposing Quantum UI inside main site
   useEffect(() => {
     if (!user || !token) return;
     const isQuantumIsolated =
@@ -452,9 +464,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isQuantumIsolated) return;
     const params = new URLSearchParams(window.location.search || '');
     const tabParam = params.get('tab') as NavTab | null;
-    if (!tabParam) return;
-    setActiveTab(tabParam);
+    const quantumParam = params.get('quantum');
+    if (!tabParam && !quantumParam) return;
     window.history.replaceState({}, '', window.location.pathname || '/');
+    if (quantumParam) {
+      apiFetch<{ prediction: QuantumPrediction }>(`/api/quantum/predictions/${encodeURIComponent(quantumParam)}`)
+        .then((res) => {
+          const pred = res?.prediction;
+          if (pred) {
+            setSelectedSymbol(pred.instrument);
+            setTradePreset({
+              symbol: pred.instrument,
+              contractType: pred.contract_type,
+              barrier: pred.barrier,
+              stake: Number(pred.stake || 1),
+              duration: Number(pred.duration || 1),
+              durationUnit: pred.duration_unit || 't',
+              strategyType: 'quantum_minimal_loss',
+              analyserSync: true,
+              quantumPredictionId: pred.prediction_id,
+              quantumExpiresAt: pred.expires_at,
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          setActiveTab(tabParam || 'bot-builder');
+        });
+      return;
+    }
+    if (tabParam) setActiveTab(tabParam);
   }, [user, token, setActiveTab, publicSettings.global?.quantumIsolated]);
 
   // Listen for popup postMessage from /api/deriv/oauth/callback
@@ -595,6 +634,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (msg.type === 'bot_order_opened' && msg.data?.order) {
             const ord = msg.data.order;
             setOrders((prev) => [ord, ...prev.filter((o) => o.id !== ord.id)]);
+            if (msg.data.telemetry) {
+              const tel = msg.data.telemetry as BotTelemetry;
+              const mode = tel.accountMode === 'real' ? 'real' : 'demo';
+              setBotTelemetryByMode((prev) => ({ ...prev, [mode]: tel }));
+            }
+          } else if (msg.type === 'bot_status' && msg.data) {
+            const tel = msg.data as BotTelemetry;
+            const mode = tel.accountMode === 'real' ? 'real' : 'demo';
+            setBotTelemetryByMode((prev) => ({ ...prev, [mode]: tel }));
           } else if (msg.type === 'order_updated' && msg.data) {
             setOrders((prev) =>
               prev.map((o) =>
@@ -961,6 +1009,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ticks,
         wsConnected,
         lastDerivTickAt,
+        botTelemetryByMode,
+        setBotTelemetryForMode,
         instruments,
         exchangePairs,
         orders,

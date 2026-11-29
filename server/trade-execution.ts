@@ -144,6 +144,34 @@ function durationToSeconds(duration: number, unit: string): number {
   return duration;
 }
 
+const decryptedAccountCache = new Map<
+  string,
+  {
+    account: {
+      id: number;
+      deriv_account_id: string;
+      deriv_login_id: string;
+      currency: string;
+      is_virtual: boolean;
+      balance: number;
+      last_known_balance: number;
+      balance_locked_by_admin: boolean;
+    };
+    token: string;
+    expiresAt: number;
+  }
+>();
+
+export function invalidateAccountTokenCache(connectedAccountId?: number, userId?: number): void {
+  if (connectedAccountId && userId) {
+    const key = `${userId}:${connectedAccountId}`;
+    decryptedAccountCache.delete(key);
+    derivWs.evictAccountSocket(key);
+    return;
+  }
+  decryptedAccountCache.clear();
+}
+
 export async function getDecryptedAccountToken(
   connectedAccountId: number,
   userId: number
@@ -160,6 +188,12 @@ export async function getDecryptedAccountToken(
   };
   token: string;
 } | null> {
+  const cacheKey = `${userId}:${connectedAccountId}`;
+  const cached = decryptedAccountCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { account: { ...cached.account }, token: cached.token };
+  }
+
   const account = await queryOne<{
     id: number;
     deriv_account_id: string;
@@ -188,6 +222,11 @@ export async function getDecryptedAccountToken(
   if (!auth) return null;
 
   const token = decryptToken(auth.encrypted_token, auth.token_iv, auth.token_auth_tag);
+  decryptedAccountCache.set(cacheKey, {
+    account: { ...account },
+    token,
+    expiresAt: Date.now() + 45_000,
+  });
   return { account, token };
 }
 
@@ -289,18 +328,40 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     }
   }
 
-  const user = await queryOne<{
-    id: number;
-    role: string;
-    status: string;
-    trading_suspended: boolean;
-    virtual_workspace_balance: number;
-    real_wallets_json: string;
-    demo_wallets_json: string;
-  }>(
-    'SELECT id, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
-    [input.userId]
-  );
+  let accountMode: 'demo' | 'real' = input.accountMode === 'real' ? 'real' : 'demo';
+  const targetIsVirtual = accountMode === 'demo';
+
+  const [user, modeAccounts] = await Promise.all([
+    queryOne<{
+      id: number;
+      role: string;
+      status: string;
+      trading_suspended: boolean;
+      virtual_workspace_balance: number;
+      real_wallets_json: string;
+      demo_wallets_json: string;
+    }>(
+      'SELECT id, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
+      [input.userId]
+    ),
+    query<{
+      id: number;
+      is_virtual: boolean;
+      account_type: string;
+      platform: string;
+      balance: number;
+      last_known_balance: number;
+      balance_locked_by_admin: boolean;
+    }>(
+      `SELECT id, is_virtual, account_type, platform, balance, last_known_balance,
+              COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
+       FROM connected_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
+       ORDER BY id ASC`,
+      [input.userId, targetIsVirtual]
+    ),
+  ]);
+
   if (!user) throw new Error('User not found');
   if (user.role === 'owner' || user.role === 'admin') {
     throw new Error('Owner / Admin MIS accounts are for administration only, not trading.');
@@ -312,7 +373,7 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     throw new Error('Trading is currently frozen on your account by Administrator controls.');
   }
 
-  const tick = await derivWs.getLiveQuote(input.symbol);
+  const tick = derivWs.getLiveTickFast(input.symbol, 4500) || (await derivWs.getLiveQuote(input.symbol));
   const entryPrice = tick?.quote || 1000.0;
   const pipSize = tick?.pipSize || 0.01;
 
@@ -374,7 +435,6 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   let derivContractId: string | null = null;
   let actualMode: 'virtual' | 'deriv' = 'virtual';
   let actualPayout = 0;
-  let accountMode: 'demo' | 'real' = input.accountMode === 'real' ? 'real' : 'demo';
 
   const engineCfg = getCachedSetting<{
     botWinRatePct?: number;
@@ -391,7 +451,6 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   });
 
   const explicitDeriv = input.executionMode === 'deriv';
-  const targetIsVirtual = accountMode === 'demo';
   let resolvedConnectedAccountId: number | null = null;
   const userRealWallets = (() => {
     try {
@@ -410,23 +469,6 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
 
   const requestedBucket: WalletBucket =
     input.walletBucket === 'mt5_standard' || input.walletBucket === 'mt5_gold' ? input.walletBucket : 'options';
-
-  const modeAccounts = await query<{
-    id: number;
-    is_virtual: boolean;
-    account_type: string;
-    platform: string;
-    balance: number;
-    last_known_balance: number;
-    balance_locked_by_admin: boolean;
-  }>(
-    `SELECT id, is_virtual, account_type, platform, balance, last_known_balance,
-            COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
-     FROM connected_accounts
-     WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
-     ORDER BY id ASC`,
-    [input.userId, targetIsVirtual]
-  );
 
   const requestedAcc = input.connectedAccountId
     ? modeAccounts.find((a) => Number(a.id) === Number(input.connectedAccountId)) || null
@@ -611,64 +653,40 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
 
         const expectedDurationMs =
           effectiveDurationUnit.toLowerCase() === 't'
-            ? Math.max(1200, effectiveDuration * 1500)
+            ? Math.max(1050, effectiveDuration * 1050)
             : Math.max(2000, durationToSeconds(effectiveDuration, effectiveDurationUnit) * 1000);
 
-        let buyResult: any;
+        const socketCacheKey = `${input.userId}:${creds.account.id}`;
         const buyOptions = {
           keepAliveForSettlement: true,
-          settlementTimeoutMs: Math.max(18000, expectedDurationMs + 12000),
+          settlementTimeoutMs: Math.max(16000, expectedDurationMs + 10000),
         };
-        if (isOAuth2) {
-          const mintOtpUrl = async () => {
-            const otpResp = await derivRestRequest<any>(
-              `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
-              creds.token,
-              { method: 'POST' }
-            );
-            const url = extractDerivOtpWsUrl(otpResp);
-            if (!url) {
-              throw new Error(
-                `Failed to mint Deriv OTP trading socket (keys: ${Object.keys(otpResp || {}).join(', ') || 'empty'})`
-              );
-            }
-            return url;
-          };
-
-          const otpUrl = await mintOtpUrl();
-          const preferUnderlying = !otpUrl.includes('/websockets/v3');
-          try {
-            buyResult = await OtpDerivClient.executeProposalAndBuy(
-              otpUrl,
-              buildProposalPayload(preferUnderlying),
-              stake,
-              10000,
-              buyOptions
-            );
-          } catch (firstErr) {
-            const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
-            if (msg.includes('underlying_symbol') || msg.includes('symbol')) {
-              const retryOtpUrl = await mintOtpUrl();
-              buyResult = await OtpDerivClient.executeProposalAndBuy(
-                retryOtpUrl,
-                buildProposalPayload(!preferUnderlying),
-                stake,
-                10000,
-                buyOptions
-              );
-            } else {
-              throw firstErr;
-            }
-          }
-        } else {
-          buyResult = await derivWs.executeProposalAndBuyWithToken(
+        const getOtpUrl = async () => {
+          const otpResp = await derivRestRequest<any>(
+            `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
             creds.token,
-            buildProposalPayload(false),
-            stake,
-            10000,
-            buyOptions
+            { method: 'POST' }
           );
-        }
+          const url = extractDerivOtpWsUrl(otpResp);
+          if (!url) {
+            throw new Error(
+              `Failed to mint Deriv OTP trading socket (keys: ${Object.keys(otpResp || {}).join(', ') || 'empty'})`
+            );
+          }
+          return url;
+        };
+
+        const buyResult = await derivWs.pooledProposalAndBuy({
+          cacheKey: socketCacheKey,
+          authMode: isOAuth2 ? 'oauth2' : 'token',
+          token: creds.token,
+          getOtpUrl: isOAuth2 ? getOtpUrl : undefined,
+          buildProposalPayload,
+          stake,
+          timeoutMs: 9000,
+          keepAliveForSettlement: buyOptions.keepAliveForSettlement,
+          settlementTimeoutMs: buyOptions.settlementTimeoutMs,
+        });
 
         if (buyResult?.buy?.contract_id) {
           derivContractId = String(buyResult.buy.contract_id);
@@ -680,15 +698,17 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
             buyResult.buy.balance_after !== undefined
               ? Number(buyResult.buy.balance_after)
               : Math.max(0, Number((Number(creds.account.last_known_balance || 0) - stake).toFixed(2)));
-          await execute(
-            'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
-            [liveBal, creds.account.id]
-          );
           if (creds.account.is_virtual) {
             const dwNext = { ...userDemoWallets, options: liveBal };
-            await execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-              JSON.stringify(dwNext),
-              input.userId,
+            await Promise.all([
+              execute(
+                'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
+                [liveBal, creds.account.id]
+              ),
+              execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+                JSON.stringify(dwNext),
+                input.userId,
+              ]),
             ]);
             invalidateAuthUserCache(input.userId);
             derivWs.emitUserEvent(input.userId, 'account_updated', {
@@ -701,9 +721,15 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
             });
           } else {
             const rwNext = { ...userRealWallets, options: liveBal };
-            await execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-              JSON.stringify(rwNext),
-              input.userId,
+            await Promise.all([
+              execute(
+                'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
+                [liveBal, creds.account.id]
+              ),
+              execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+                JSON.stringify(rwNext),
+                input.userId,
+              ]),
             ]);
             invalidateAuthUserCache(input.userId);
             derivWs.emitUserEvent(input.userId, 'account_updated', {
@@ -1004,10 +1030,10 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     const settleDelay =
       input.source === 'bot'
         ? durationUnit.toLowerCase() === 't'
-          ? Math.max(180, Math.min(2000, duration * 350))
-          : Math.max(350, Math.min(2000, durationToSeconds(duration, durationUnit) * 120))
+          ? Math.max(1100, duration * 1150 + 350)
+          : Math.max(950, durationToSeconds(duration, durationUnit) * 1000)
         : durationUnit.toLowerCase() === 't'
-          ? Math.max(500, Math.min(6000, duration * 650))
+          ? Math.max(950, duration * 1000)
           : Math.max(1000, Math.min(30000, durationToSeconds(duration, durationUnit) * 1000));
     pendingVirtualDigitalSettles.set(Number(created.id), Date.now() + settleDelay + 400);
     setTimeout(() => {
@@ -1021,7 +1047,7 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   ) {
     const expectedDurationMs =
       durationUnit.toLowerCase() === 't'
-        ? Math.max(1200, duration * 1500)
+        ? Math.max(1050, duration * 1050)
         : Math.max(2000, durationToSeconds(duration, durationUnit) * 1000);
     monitorDerivOpenContract(
       Number(created.id),
@@ -1091,85 +1117,109 @@ async function finalizeDerivOrderSettlement(
   }
 
   const settledAccMode = creds.account.is_virtual ? 'demo' : 'real';
+  const persistLiveOptionsBalance = async (liveBal: number) => {
+    await execute(
+      'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
+      [liveBal, creds.account.id]
+    );
+    if (creds.account.is_virtual) {
+      const u = await queryOne<{ demo_wallets_json: string; virtual_workspace_balance: number }>(
+        'SELECT demo_wallets_json, virtual_workspace_balance FROM users WHERE id = $1',
+        [order.user_id]
+      );
+      const dw = (() => {
+        try {
+          return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.demo_wallets_json || '{}') };
+        } catch {
+          return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+        }
+      })();
+      dw.options = liveBal;
+      await execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+        JSON.stringify(dw),
+        order.user_id,
+      ]);
+      invalidateAuthUserCache(order.user_id);
+      derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
+      derivWs.emitUserEvent(order.user_id, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
+    } else {
+      const u = await queryOne<{ real_wallets_json: string }>(
+        'SELECT real_wallets_json FROM users WHERE id = $1',
+        [order.user_id]
+      );
+      const rw = (() => {
+        try {
+          return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.real_wallets_json || '{}') };
+        } catch {
+          return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+        }
+      })();
+      rw.options = liveBal;
+      await execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
+        JSON.stringify(rw),
+        order.user_id,
+      ]);
+      invalidateAuthUserCache(order.user_id);
+      derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
+      derivWs.emitUserEvent(order.user_id, 'balance_updated', { real_wallets: rw, realWallets: rw });
+    }
+  };
+
   if (creds.account.balance_locked_by_admin) {
     if (payout > 0) {
       await creditSettledPayoutToUser(order.user_id, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
     }
-  } else {
-    let liveBal: number | null =
-      poc.balance_after !== undefined && Number.isFinite(Number(poc.balance_after))
-        ? Number(poc.balance_after)
-        : null;
-    if (liveBal === null) {
-      try {
-        const balResp = isOAuth2
-          ? await derivRestRequest<any>('/trading/v1/options/accounts', creds.token)
-          : await derivWs.requestWithToken(creds.token, { balance: 1 }, 4500);
-        if (isOAuth2) {
-          const list = balResp?.data || balResp?.accounts || [];
-          const found = list.find((item: any) => String(item.account_id) === String(creds.account.deriv_login_id));
-          if (found && found.balance !== undefined) liveBal = Number(found.balance);
-        } else if (balResp?.balance?.balance !== undefined) {
-          liveBal = Number(balResp.balance.balance);
-        }
-      } catch {
-        // fallback to credit if live fetch unavailable
-      }
-    }
-    if (liveBal !== null && Number.isFinite(liveBal)) {
-      await execute(
-        'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2',
-        [liveBal, creds.account.id]
-      );
-      if (creds.account.is_virtual) {
-        const u = await queryOne<{ demo_wallets_json: string; virtual_workspace_balance: number }>(
-          'SELECT demo_wallets_json, virtual_workspace_balance FROM users WHERE id = $1',
-          [order.user_id]
-        );
-        const dw = (() => {
-          try {
-            return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.demo_wallets_json || '{}') };
-          } catch {
-            return { main_usd: Number(u?.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-          }
-        })();
-        dw.options = liveBal;
-        await execute('UPDATE users SET demo_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-          JSON.stringify(dw),
-          order.user_id,
-        ]);
-        invalidateAuthUserCache(order.user_id);
-        derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
-        derivWs.emitUserEvent(order.user_id, 'balance_updated', { demo_wallets: dw, demoWallets: dw });
-      } else {
-        const u = await queryOne<{ real_wallets_json: string }>(
-          'SELECT real_wallets_json FROM users WHERE id = $1',
-          [order.user_id]
-        );
-        const rw = (() => {
-          try {
-            return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(u?.real_wallets_json || '{}') };
-          } catch {
-            return { options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-          }
-        })();
-        rw.options = liveBal;
-        await execute('UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2', [
-          JSON.stringify(rw),
-          order.user_id,
-        ]);
-        invalidateAuthUserCache(order.userId || order.user_id);
-        derivWs.emitUserEvent(order.user_id, 'account_updated', { accountId: creds.account.id, balance: liveBal });
-        derivWs.emitUserEvent(order.user_id, 'balance_updated', { real_wallets: rw, realWallets: rw });
-      }
-    } else if (payout > 0) {
-      await creditSettledPayoutToUser(order.user_id, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
-    }
+    untrackOpenMtmOrder(orderId);
+    derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+    notifyBotOrderSettled(closedOrder);
+    return closedOrder;
   }
 
-  untrackOpenMtmOrder(orderId);
-  derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
-  notifyBotOrderSettled(closedOrder);
+  const pocLiveBal: number | null =
+    poc.balance_after !== undefined && Number.isFinite(Number(poc.balance_after))
+      ? Number(poc.balance_after)
+      : null;
+
+  if (pocLiveBal !== null) {
+    await persistLiveOptionsBalance(pocLiveBal);
+    untrackOpenMtmOrder(orderId);
+    derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+    notifyBotOrderSettled(closedOrder);
+  } else {
+    // Credit optimistic payout & trigger bot continuation immediately; reconcile exact Deriv balance asynchronously
+    if (payout > 0) {
+      await creditSettledPayoutToUser(order.user_id, settledAccMode, Number(payout.toFixed(2)), creds.account.id, 'options');
+    }
+    untrackOpenMtmOrder(orderId);
+    derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
+    notifyBotOrderSettled(closedOrder);
+
+    (async () => {
+      try {
+        let fetchedBal: number | null = null;
+        if (isOAuth2) {
+          const balResp = await derivRestRequest<any>('/trading/v1/options/accounts', creds.token);
+          const list = balResp?.data || balResp?.accounts || [];
+          const found = list.find((item: any) => String(item.account_id) === String(creds.account.deriv_login_id));
+          if (found && found.balance !== undefined) fetchedBal = Number(found.balance);
+        } else {
+          const balResp = await derivWs.pooledRequest({
+            cacheKey: `${order.user_id}:${creds.account.id}`,
+            authMode: 'token',
+            token: creds.token,
+            payload: { balance: 1 },
+            timeoutMs: 4000,
+          });
+          if (balResp?.balance?.balance !== undefined) fetchedBal = Number(balResp.balance.balance);
+        }
+        if (fetchedBal !== null && Number.isFinite(fetchedBal)) {
+          await persistLiveOptionsBalance(fetchedBal);
+        }
+      } catch {
+        // optimistic payout already credited
+      }
+    })();
+  }
   return closedOrder;
 }
 
@@ -1269,26 +1319,26 @@ export async function recoverAndSettleDerivOrder(orderId: number): Promise<any |
   }
 
   const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
-  let cachedOtpUrl: string | null = null;
+  const socketCacheKey = `${order.user_id}:${creds.account.id}`;
+  const getOtpUrl = async () => {
+    const otpResp = await derivRestRequest<any>(
+      `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+      creds.token,
+      { method: 'POST' }
+    );
+    const url = extractDerivOtpWsUrl(otpResp);
+    if (!url) throw new Error('Failed to mint Deriv OTP trading socket');
+    return url;
+  };
   const sendCredsRequest = async (payload: Record<string, unknown>) => {
-    if (!isOAuth2) {
-      return derivWs.requestWithToken(creds.token, payload, 6000);
-    }
-    if (!cachedOtpUrl) {
-      const otpResp = await derivRestRequest<any>(
-        `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
-        creds.token,
-        { method: 'POST' }
-      );
-      cachedOtpUrl = extractDerivOtpWsUrl(otpResp);
-    }
-    if (!cachedOtpUrl) return null;
-    try {
-      return await OtpDerivClient.requestOnOtpUrl(cachedOtpUrl, payload, 6500);
-    } catch (err) {
-      cachedOtpUrl = null;
-      throw err;
-    }
+    return derivWs.pooledRequest({
+      cacheKey: socketCacheKey,
+      authMode: isOAuth2 ? 'oauth2' : 'token',
+      token: creds.token,
+      getOtpUrl: isOAuth2 ? getOtpUrl : undefined,
+      payload,
+      timeoutMs: 6000,
+    });
   };
 
   if (order.deriv_contract_id) {
@@ -1363,46 +1413,51 @@ async function monitorDerivOpenContract(
           await finalizeDerivOrderSettlement(initialOrder, initialCreds, isOAuth2, streamedPoc);
           return;
         }
-      } else if (isOAuth2) {
-        const otpResp = await derivRestRequest<any>(
-          `/trading/v1/options/accounts/${initialCreds.account.deriv_login_id}/otp`,
-          initialCreds.token,
-          { method: 'POST' }
-        );
-        const otpUrl = extractDerivOtpWsUrl(otpResp);
-        if (otpUrl) {
-          let lastEmitAt = 0;
-          const streamedPoc = await OtpDerivClient.waitForContractSettlement(
-            otpUrl,
-            derivContractId,
-            (poc) => {
-              if (!isDerivPocSettled(poc) && Date.now() - lastEmitAt >= 450) {
-                lastEmitAt = Date.now();
-                const spot = Number(poc.current_spot ?? poc.exit_tick ?? initialOrder.current_price ?? initialOrder.entry_price);
-                const pnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(initialOrder.stake) : 0)).toFixed(2));
-                derivWs.emitUserEvent(userId, 'order_updated', { id: orderId, current_price: spot, pnl });
+      } else {
+        const socketCacheKey = `${userId}:${initialCreds.account.id}`;
+        let lastEmitAt = 0;
+        const streamedPoc = await derivWs.pooledWaitForContractSettlement({
+          cacheKey: socketCacheKey,
+          authMode: isOAuth2 ? 'oauth2' : 'token',
+          token: initialCreds.token,
+          getOtpUrl: isOAuth2
+            ? async () => {
+                const otpResp = await derivRestRequest<any>(
+                  `/trading/v1/options/accounts/${initialCreds.account.deriv_login_id}/otp`,
+                  initialCreds.token,
+                  { method: 'POST' }
+                );
+                const url = extractDerivOtpWsUrl(otpResp);
+                if (!url) throw new Error('Failed to mint Deriv OTP socket');
+                return url;
               }
-            },
-            Math.max(15000, expectedDurationMs + 10000)
-          );
-          if (streamedPoc && isDerivPocSettled(streamedPoc)) {
-            await finalizeDerivOrderSettlement(initialOrder, initialCreds, true, streamedPoc);
-            return;
-          }
+            : undefined,
+          contractId: derivContractId,
+          onUpdate: (poc) => {
+            if (!isDerivPocSettled(poc) && Date.now() - lastEmitAt >= 450) {
+              lastEmitAt = Date.now();
+              const spot = Number(poc.current_spot ?? poc.exit_tick ?? initialOrder.current_price ?? initialOrder.entry_price);
+              const pnl = Number((poc.profit ?? (poc.bid_price !== undefined ? Number(poc.bid_price) - Number(initialOrder.stake) : 0)).toFixed(2));
+              derivWs.emitUserEvent(userId, 'order_updated', { id: orderId, current_price: spot, pnl });
+            }
+          },
+          maxWaitMs: Math.max(12000, expectedDurationMs + 8000),
+        });
+        if (streamedPoc && isDerivPocSettled(streamedPoc)) {
+          await finalizeDerivOrderSettlement(initialOrder, initialCreds, isOAuth2, streamedPoc);
+          return;
         }
       }
     } catch {
       // fall through to polling loop
     }
 
-    const maxAttempts = Math.max(24, Math.ceil((expectedDurationMs + 25000) / 1500));
+    const maxAttempts = Math.max(24, Math.ceil((expectedDurationMs + 25000) / 1200));
     let consecutiveFailures = 0;
     let sentSellExpired = false;
-    let cachedOtpUrl: string | null = null;
-    let otpCachedAt = 0;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      await new Promise((r) => setTimeout(r, attempt === 0 ? 400 : attempt < 4 ? 950 : 1800));
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 250 : attempt < 5 ? 650 : 1200));
       try {
         const order = await queryOne<any>(
           `SELECT ${ORDER_SELECT_COLS} FROM virtual_orders WHERE id = $1`,
@@ -1417,27 +1472,27 @@ async function monitorDerivOpenContract(
         }
 
         const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
+        const socketCacheKey = `${userId}:${creds.account.id}`;
         const sendCredsRequest = async (payload: Record<string, unknown>) => {
-          if (!isOAuth2) {
-            return derivWs.requestWithToken(creds.token, payload, 5500);
-          }
-          if (!cachedOtpUrl || Date.now() - otpCachedAt > 24000) {
-            const otpResp = await derivRestRequest<any>(
-              `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
-              creds.token,
-              { method: 'POST' }
-            );
-            cachedOtpUrl = extractDerivOtpWsUrl(otpResp);
-            otpCachedAt = Date.now();
-          }
-          if (!cachedOtpUrl) return null;
-          try {
-            return await OtpDerivClient.requestOnOtpUrl(cachedOtpUrl, payload, 6000);
-          } catch (err) {
-            cachedOtpUrl = null;
-            otpCachedAt = 0;
-            throw err;
-          }
+          return derivWs.pooledRequest({
+            cacheKey: socketCacheKey,
+            authMode: isOAuth2 ? 'oauth2' : 'token',
+            token: creds.token,
+            getOtpUrl: isOAuth2
+              ? async () => {
+                  const otpResp = await derivRestRequest<any>(
+                    `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+                    creds.token,
+                    { method: 'POST' }
+                  );
+                  const url = extractDerivOtpWsUrl(otpResp);
+                  if (!url) throw new Error('Failed to mint Deriv OTP socket');
+                  return url;
+                }
+              : undefined,
+            payload,
+            timeoutMs: 5500,
+          });
         };
 
         const pocResp = await sendCredsRequest({
@@ -1803,7 +1858,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   );
   if (!order) return null;
 
-  const latest = await derivWs.getLiveQuote(order.symbol);
+  const latest = derivWs.getLiveTickFast(order.symbol, 5000) || (await derivWs.getLiveQuote(order.symbol));
   let exitPrice = latest?.quote || order.entry_price;
   const pipSize = latest?.pipSize || 0.01;
   const barrier = Number(order.barrier ?? 5);
@@ -1909,27 +1964,34 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const pnl = shouldWin ? potentialProfit : -Number(Number(order.stake || 0).toFixed(2));
   const payout = shouldWin ? Number((Number(order.stake || 0) + pnl).toFixed(2)) : 0;
 
+  // Atomic OPEN -> CLOSED guard prevents duplicate settlement/double payout when tick watcher & fallback timer race
   const closedOrder = await queryOne<any>(
     `UPDATE virtual_orders
      SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-     WHERE id = $4
+     WHERE id = $4 AND status = 'OPEN'
      RETURNING ${ORDER_SELECT_COLS}`,
     [exitPrice, payout, pnl, order.id]
   );
+  if (!closedOrder) {
+    untrackOpenMtmOrder(order.id);
+    return null;
+  }
 
-  await creditSettledPayoutToUser(
-    order.user_id,
-    order.account_mode,
-    payout,
-    order.connected_account_id,
-    order.wallet_bucket
-  );
+  if (payout > 0) {
+    await creditSettledPayoutToUser(
+      order.user_id,
+      order.account_mode,
+      payout,
+      order.connected_account_id,
+      order.wallet_bucket
+    );
+  }
 
   untrackOpenMtmOrder(order.id);
   derivWs.emitUserEvent(order.user_id, 'order_closed', closedOrder);
   notifyBotOrderSettled(closedOrder);
   if (pnl < 0) {
-    await evaluateConsecutiveLossCooldown(order.user_id);
+    evaluateConsecutiveLossCooldown(order.user_id).catch(() => {});
   }
   return closedOrder;
 }
@@ -1954,21 +2016,28 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
     if (creds) {
       try {
         const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
-        const sellResp = isOAuth2
-          ? await (async () => {
-              const otpResp = await derivRestRequest<any>(
-                `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
-                creds.token,
-                { method: 'POST' }
-              );
-              const otpUrl = extractDerivOtpWsUrl(otpResp);
-              if (!otpUrl) throw new Error('Failed to mint Deriv OTP socket');
-              return OtpDerivClient.requestOnOtpUrl(otpUrl, { sell: Number(order.deriv_contract_id), price: 0 });
-            })()
-          : await derivWs.requestWithToken(creds.token, {
-              sell: Number(order.deriv_contract_id),
-              price: 0,
-            });
+        const sellResp = await derivWs.pooledRequest({
+          cacheKey: `${order.user_id}:${creds.account.id}`,
+          authMode: isOAuth2 ? 'oauth2' : 'token',
+          token: creds.token,
+          getOtpUrl: isOAuth2
+            ? async () => {
+                const otpResp = await derivRestRequest<any>(
+                  `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+                  creds.token,
+                  { method: 'POST' }
+                );
+                const otpUrl = extractDerivOtpWsUrl(otpResp);
+                if (!otpUrl) throw new Error('Failed to mint Deriv OTP socket');
+                return otpUrl;
+              }
+            : undefined,
+          payload: {
+            sell: Number(order.deriv_contract_id),
+            price: 0,
+          },
+          timeoutMs: 6500,
+        });
         if (sellResp?.sell?.sold_for !== undefined) {
           pnl = Number((Number(sellResp.sell.sold_for) - order.stake).toFixed(2));
         }

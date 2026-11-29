@@ -234,6 +234,204 @@ export interface AnalyserSignalResult {
   updatedAt: string;
 }
 
+function scoreSymbolFromBuffers(sym: string, bufInput: number[]): AnalyserSignalResult {
+  const tick = derivWs.getLatestTick(sym);
+  const meta = CURATED_DERIV_INSTRUMENTS.find((i) => i.symbol === sym);
+  const buf = bufInput.length > 0 ? bufInput : derivWs.getSparkline(sym, 80);
+  const latestPrice = tick?.quote ?? buf[buf.length - 1] ?? meta?.base_price ?? 1000;
+  const pip = tick?.pipSize ?? meta?.pip_size ?? 0.01;
+  const dec = pip < 0.0001 ? 5 : pip < 0.001 ? 4 : pip < 0.01 ? 3 : 2;
+
+  const digits = (buf.length ? buf : [latestPrice]).map((p) => {
+    const s = p.toFixed(dec);
+    return Number(s[s.length - 1] || 0);
+  });
+  const total = Math.max(1, digits.length);
+  const digitCounts = Array(10).fill(0);
+  for (const d of digits) digitCounts[d]++;
+  let minDigit = 0;
+  let minCount = Number.POSITIVE_INFINITY;
+  let hotDigit = 0;
+  let maxCount = -1;
+  for (let d = 0; d <= 9; d++) {
+    if (digitCounts[d] < minCount) {
+      minCount = digitCounts[d];
+      minDigit = d;
+    }
+    if (digitCounts[d] > maxCount) {
+      maxCount = digitCounts[d];
+      hotDigit = d;
+    }
+  }
+
+  let bestOverBarrier = 2;
+  let bestOverEdge = -Infinity;
+  for (const b of [1, 2, 3, 4]) {
+    const pct = (digits.filter((d) => d > b).length / total) * 100;
+    const edge = pct - (9 - b) * 10;
+    if (edge > bestOverEdge) {
+      bestOverEdge = edge;
+      bestOverBarrier = b;
+    }
+  }
+
+  let bestUnderBarrier = 7;
+  let bestUnderEdge = -Infinity;
+  for (const b of [5, 6, 7, 8]) {
+    const pct = (digits.filter((d) => d < b).length / total) * 100;
+    const edge = pct - b * 10;
+    if (edge > bestUnderEdge) {
+      bestUnderEdge = edge;
+      bestUnderBarrier = b;
+    }
+  }
+
+  const evenCount = digits.filter((d) => d % 2 === 0).length;
+  const over2Count = digits.filter((d) => d > 2).length;
+  const under7Count = digits.filter((d) => d < 7).length;
+  const evenPct = Number(((evenCount / total) * 100).toFixed(1));
+  const oddPct = Number((100 - evenPct).toFixed(1));
+  const over2Pct = Number(((over2Count / total) * 100).toFixed(1));
+  const under7Pct = Number(((under7Count / total) * 100).toFixed(1));
+
+  let rises = 0;
+  let falls = 0;
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i < buf.length; i++) {
+    const diff = buf[i] - buf[i - 1];
+    if (diff >= 0) rises++;
+    else falls++;
+    if (i >= buf.length - 14) {
+      if (diff > 0) gains += diff;
+      else losses += Math.abs(diff);
+    }
+  }
+  const ema5Slice = buf.slice(-5);
+  const ema15Slice = buf.slice(-15);
+  const ema5 = ema5Slice.reduce((a, b) => a + b, 0) / Math.max(1, ema5Slice.length);
+  const ema15 = ema15Slice.reduce((a, b) => a + b, 0) / Math.max(1, ema15Slice.length);
+  const rawRisePct = (rises / Math.max(1, rises + falls)) * 100;
+  const emaBoost = ema5 > ema15 ? 4 : ema5 < ema15 ? -4 : 0;
+  const risePct = Number(Math.min(95, Math.max(5, rawRisePct + emaBoost)).toFixed(1));
+  const fallPct = Number((100 - risePct).toFixed(1));
+  const rs = losses === 0 ? 75 : gains / losses;
+  const rsi14 = Number((100 - 100 / (1 + rs)).toFixed(1));
+  const lastDigit = digits[digits.length - 1] ?? 0;
+
+  const isBullishMomentum = ema5 >= ema15 && risePct >= fallPct;
+  const directionalBias: 'BULLISH' | 'BEARISH' = isBullishMomentum || risePct >= 52 ? 'BULLISH' : 'BEARISH';
+
+  let contractType = 'DIGITOVER';
+  let side = 'OVER';
+  let barrier = String(bestOverBarrier);
+  let direction: 'BULLISH' | 'BEARISH' | 'DIGIT_EDGE' = directionalBias;
+  let confidence = 78;
+  let reason = `Over ${bestOverBarrier} probability ${over2Pct}% across last ${total} ticks`;
+
+  const coldDiffPct = Number((((total - minCount) / total) * 100).toFixed(1));
+  const hotMatchPct = Number(((maxCount / total) * 100).toFixed(1));
+
+  if (Math.abs(risePct - fallPct) >= 14 && (rsi14 >= 58 || rsi14 <= 42)) {
+    const bullish = risePct >= fallPct;
+    contractType = bullish ? 'CALL' : 'PUT';
+    side = bullish ? 'CALL' : 'PUT';
+    barrier = '';
+    direction = bullish ? 'BULLISH' : 'BEARISH';
+    confidence = Math.min(92, Math.round(68 + Math.abs(risePct - fallPct) * 0.65));
+    reason = `${bullish ? 'Bullish' : 'Bearish'} EMA momentum (${Math.max(risePct, fallPct)}% · RSI ${rsi14})`;
+  } else if (under7Pct >= over2Pct && under7Pct >= 66) {
+    contractType = 'DIGITUNDER';
+    side = 'UNDER';
+    barrier = String(bestUnderBarrier);
+    direction = directionalBias;
+    confidence = Math.min(93, Math.round(64 + (under7Pct - 55) * 0.9));
+    reason = `Under ${bestUnderBarrier} bias at ${under7Pct}% with RSI(14) ${rsi14}`;
+  } else if (over2Pct >= 66) {
+    contractType = 'DIGITOVER';
+    side = 'OVER';
+    barrier = String(bestOverBarrier);
+    direction = directionalBias;
+    confidence = Math.min(93, Math.round(64 + (over2Pct - 55) * 0.9));
+    reason = `Over ${bestOverBarrier} strength at ${over2Pct}% (last digit ${lastDigit})`;
+  } else if (Math.abs(evenPct - oddPct) >= 12) {
+    const pickEven = evenPct >= oddPct;
+    contractType = pickEven ? 'DIGITEVEN' : 'DIGITODD';
+    side = pickEven ? 'EVEN' : 'ODD';
+    barrier = '';
+    direction = directionalBias;
+    confidence = Math.min(90, Math.round(68 + Math.abs(evenPct - oddPct) * 0.65));
+    reason = `${pickEven ? 'Even' : 'Odd'} parity cluster (${Math.max(evenPct, oddPct)}%)`;
+  } else if (hotMatchPct >= 16) {
+    contractType = 'DIGITMATCH';
+    side = 'MATCH';
+    barrier = String(hotDigit);
+    direction = 'DIGIT_EDGE';
+    confidence = Math.min(91, Math.round(54 + (hotMatchPct - 10) * 3));
+    reason = `Digit ${hotDigit} spike (${maxCount}/${total} ticks · ${hotMatchPct}%)`;
+  } else if (coldDiffPct >= 92) {
+    contractType = 'DIGITDIFF';
+    side = 'DIFF';
+    barrier = String(minDigit);
+    direction = 'DIGIT_EDGE';
+    confidence = Math.min(94, Math.round(coldDiffPct));
+    reason = `Digit ${minDigit} cold (${minCount}/${total} ticks · ${coldDiffPct}% non-match)`;
+  } else {
+    const bullish = risePct >= fallPct;
+    contractType = bullish ? 'CALL' : 'PUT';
+    side = bullish ? 'CALL' : 'PUT';
+    barrier = '';
+    direction = bullish ? 'BULLISH' : 'BEARISH';
+    confidence = Math.min(89, Math.round(66 + Math.abs(risePct - fallPct) * 0.55));
+    reason = `${bullish ? 'Bullish' : 'Bearish'} tick momentum (${Math.max(risePct, fallPct)}% directional)`;
+  }
+
+  const predictedDigit =
+    contractType === 'DIGITMATCH'
+      ? hotDigit
+      : contractType === 'DIGITDIFF'
+        ? minDigit
+        : contractType === 'DIGITOVER'
+          ? bestOverBarrier
+          : contractType === 'DIGITUNDER'
+            ? bestUnderBarrier
+            : lastDigit;
+
+  return {
+    symbol: sym,
+    displayName: meta?.display_name || sym,
+    contractType,
+    side,
+    barrier,
+    duration: 1,
+    durationUnit: 't',
+    growthRate: 0.02,
+    confidence,
+    direction,
+    reason,
+    lastDigit,
+    coldDigit: minDigit,
+    hotDigit,
+    bestOverBarrier,
+    bestUnderBarrier,
+    predictedDigit,
+    evenPct,
+    oddPct,
+    risePct,
+    fallPct,
+    over2Pct,
+    under7Pct,
+    rsi14,
+    price: latestPrice,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function computeFastAnalyserSignalFromBuffer(preferredSymbol: string): AnalyserSignalResult {
+  const buf = derivWs.getSparkline(preferredSymbol, 80);
+  return scoreSymbolFromBuffers(preferredSymbol, buf);
+}
+
 export async function computeLiveAnalyserSignal(preferredSymbol?: string): Promise<AnalyserSignalResult> {
   const candidates = preferredSymbol
     ? [preferredSymbol]
@@ -250,197 +448,8 @@ export async function computeLiveAnalyserSignal(preferredSymbol?: string): Promi
             derivWs.fetchTickHistory(sym, 80).catch(() => []),
             new Promise<number[]>((resolve) => setTimeout(() => resolve([]), 900)),
           ]);
-    const tick = derivWs.getLatestTick(sym);
-    const meta = CURATED_DERIV_INSTRUMENTS.find((i) => i.symbol === sym);
     const buf = prices.length >= 10 ? prices : existingBuf.length > 0 ? existingBuf : derivWs.getSparkline(sym, 40);
-    const latestPrice = tick?.quote ?? buf[buf.length - 1] ?? meta?.base_price ?? 1000;
-    const pip = tick?.pipSize ?? meta?.pip_size ?? 0.01;
-    const dec = pip < 0.0001 ? 5 : pip < 0.001 ? 4 : pip < 0.01 ? 3 : 2;
-
-    const digits = (buf.length ? buf : [latestPrice]).map((p) => {
-      const s = p.toFixed(dec);
-      return Number(s[s.length - 1] || 0);
-    });
-    const total = Math.max(1, digits.length);
-    const digitCounts = Array(10).fill(0);
-    for (const d of digits) digitCounts[d]++;
-    let minDigit = 0;
-    let minCount = Number.POSITIVE_INFINITY;
-    let hotDigit = 0;
-    let maxCount = -1;
-    for (let d = 0; d <= 9; d++) {
-      if (digitCounts[d] < minCount) {
-        minCount = digitCounts[d];
-        minDigit = d;
-      }
-      if (digitCounts[d] > maxCount) {
-        maxCount = digitCounts[d];
-        hotDigit = d;
-      }
-    }
-
-    let bestOverBarrier = 2;
-    let bestOverEdge = -Infinity;
-    for (const b of [1, 2, 3, 4]) {
-      const pct = (digits.filter((d) => d > b).length / total) * 100;
-      const edge = pct - (9 - b) * 10;
-      if (edge > bestOverEdge) {
-        bestOverEdge = edge;
-        bestOverBarrier = b;
-      }
-    }
-
-    let bestUnderBarrier = 7;
-    let bestUnderEdge = -Infinity;
-    for (const b of [5, 6, 7, 8]) {
-      const pct = (digits.filter((d) => d < b).length / total) * 100;
-      const edge = pct - b * 10;
-      if (edge > bestUnderEdge) {
-        bestUnderEdge = edge;
-        bestUnderBarrier = b;
-      }
-    }
-
-    const evenCount = digits.filter((d) => d % 2 === 0).length;
-    const over2Count = digits.filter((d) => d > 2).length;
-    const under7Count = digits.filter((d) => d < 7).length;
-    const evenPct = Number(((evenCount / total) * 100).toFixed(1));
-    const oddPct = Number((100 - evenPct).toFixed(1));
-    const over2Pct = Number(((over2Count / total) * 100).toFixed(1));
-    const under7Pct = Number(((under7Count / total) * 100).toFixed(1));
-
-    let rises = 0;
-    let falls = 0;
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i < buf.length; i++) {
-      const diff = buf[i] - buf[i - 1];
-      if (diff >= 0) rises++;
-      else falls++;
-      if (i >= buf.length - 14) {
-        if (diff > 0) gains += diff;
-        else losses += Math.abs(diff);
-      }
-    }
-    const ema5Slice = buf.slice(-5);
-    const ema15Slice = buf.slice(-15);
-    const ema5 = ema5Slice.reduce((a, b) => a + b, 0) / Math.max(1, ema5Slice.length);
-    const ema15 = ema15Slice.reduce((a, b) => a + b, 0) / Math.max(1, ema15Slice.length);
-    const rawRisePct = (rises / Math.max(1, rises + falls)) * 100;
-    const emaBoost = ema5 > ema15 ? 4 : ema5 < ema15 ? -4 : 0;
-    const risePct = Number(Math.min(95, Math.max(5, rawRisePct + emaBoost)).toFixed(1));
-    const fallPct = Number((100 - risePct).toFixed(1));
-    const rs = losses === 0 ? 75 : gains / losses;
-    const rsi14 = Number((100 - 100 / (1 + rs)).toFixed(1));
-    const lastDigit = digits[digits.length - 1] ?? 0;
-
-    const isBullishMomentum = ema5 >= ema15 && risePct >= fallPct;
-    const directionalBias: 'BULLISH' | 'BEARISH' = isBullishMomentum || risePct >= 52 ? 'BULLISH' : 'BEARISH';
-
-    // Pick highest statistical confluence edge
-    let contractType = 'DIGITOVER';
-    let side = 'OVER';
-    let barrier = String(bestOverBarrier);
-    let direction: 'BULLISH' | 'BEARISH' | 'DIGIT_EDGE' = directionalBias;
-    let confidence = 78;
-    let reason = `Over ${bestOverBarrier} probability ${over2Pct}% across last ${total} ticks`;
-
-    const coldDiffPct = Number((((total - minCount) / total) * 100).toFixed(1));
-    const hotMatchPct = Number(((maxCount / total) * 100).toFixed(1));
-
-    if (Math.abs(risePct - fallPct) >= 14 && (rsi14 >= 58 || rsi14 <= 42)) {
-      const bullish = risePct >= fallPct;
-      contractType = bullish ? 'CALL' : 'PUT';
-      side = bullish ? 'CALL' : 'PUT';
-      barrier = '';
-      direction = bullish ? 'BULLISH' : 'BEARISH';
-      confidence = Math.min(92, Math.round(68 + Math.abs(risePct - fallPct) * 0.65));
-      reason = `${bullish ? 'Bullish' : 'Bearish'} EMA momentum (${Math.max(risePct, fallPct)}% · RSI ${rsi14})`;
-    } else if (under7Pct >= over2Pct && under7Pct >= 66) {
-      contractType = 'DIGITUNDER';
-      side = 'UNDER';
-      barrier = String(bestUnderBarrier);
-      direction = directionalBias;
-      confidence = Math.min(93, Math.round(64 + (under7Pct - 55) * 0.9));
-      reason = `Under ${bestUnderBarrier} bias at ${under7Pct}% with RSI(14) ${rsi14}`;
-    } else if (over2Pct >= 66) {
-      contractType = 'DIGITOVER';
-      side = 'OVER';
-      barrier = String(bestOverBarrier);
-      direction = directionalBias;
-      confidence = Math.min(93, Math.round(64 + (over2Pct - 55) * 0.9));
-      reason = `Over ${bestOverBarrier} strength at ${over2Pct}% (last digit ${lastDigit})`;
-    } else if (Math.abs(evenPct - oddPct) >= 12) {
-      const pickEven = evenPct >= oddPct;
-      contractType = pickEven ? 'DIGITEVEN' : 'DIGITODD';
-      side = pickEven ? 'EVEN' : 'ODD';
-      barrier = '';
-      direction = directionalBias;
-      confidence = Math.min(90, Math.round(68 + Math.abs(evenPct - oddPct) * 0.65));
-      reason = `${pickEven ? 'Even' : 'Odd'} parity cluster (${Math.max(evenPct, oddPct)}%)`;
-    } else if (hotMatchPct >= 16) {
-      contractType = 'DIGITMATCH';
-      side = 'MATCH';
-      barrier = String(hotDigit);
-      direction = 'DIGIT_EDGE';
-      confidence = Math.min(91, Math.round(54 + (hotMatchPct - 10) * 3));
-      reason = `Digit ${hotDigit} spike (${maxCount}/${total} ticks · ${hotMatchPct}%)`;
-    } else if (coldDiffPct >= 92) {
-      contractType = 'DIGITDIFF';
-      side = 'DIFF';
-      barrier = String(minDigit);
-      direction = 'DIGIT_EDGE';
-      confidence = Math.min(94, Math.round(coldDiffPct));
-      reason = `Digit ${minDigit} cold (${minCount}/${total} ticks · ${coldDiffPct}% non-match)`;
-    } else {
-      const bullish = risePct >= fallPct;
-      contractType = bullish ? 'CALL' : 'PUT';
-      side = bullish ? 'CALL' : 'PUT';
-      barrier = '';
-      direction = bullish ? 'BULLISH' : 'BEARISH';
-      confidence = Math.min(89, Math.round(66 + Math.abs(risePct - fallPct) * 0.55));
-      reason = `${bullish ? 'Bullish' : 'Bearish'} tick momentum (${Math.max(risePct, fallPct)}% directional)`;
-    }
-
-    const predictedDigit =
-      contractType === 'DIGITMATCH'
-        ? hotDigit
-        : contractType === 'DIGITDIFF'
-          ? minDigit
-          : contractType === 'DIGITOVER'
-            ? bestOverBarrier
-            : contractType === 'DIGITUNDER'
-              ? bestUnderBarrier
-              : lastDigit;
-
-    const candidate: AnalyserSignalResult = {
-      symbol: sym,
-      displayName: meta?.display_name || sym,
-      contractType,
-      side,
-      barrier,
-      duration: 1,
-      durationUnit: 't',
-      growthRate: 0.02,
-      confidence,
-      direction,
-      reason,
-      lastDigit,
-      coldDigit: minDigit,
-      hotDigit,
-      bestOverBarrier,
-      bestUnderBarrier,
-      predictedDigit,
-      evenPct,
-      oddPct,
-      risePct,
-      fallPct,
-      over2Pct,
-      under7Pct,
-      rsi14,
-      price: latestPrice,
-      updatedAt: new Date().toISOString(),
-    };
+    const candidate = scoreSymbolFromBuffers(sym, buf);
 
     if (!best || candidate.confidence > best.confidence) {
       best = candidate;

@@ -125,7 +125,9 @@ interface PerformanceSummary {
   bySymbol?: Array<{ symbol: string; trades: number; wins: number; netPnl: number }>;
 }
 
-const QUANTUM_BRIDGE_KEY = 'td_quantum_dbot_bridge';
+function getQuantumBridgeKey(email?: string | null): string {
+  return `td_quantum_dbot_bridge:${String(email || '').trim().toLowerCase()}`;
+}
 
 const SEPARATED_CONTRACTS: Array<{
   id: ExactContractType;
@@ -267,6 +269,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     activeConnectedAccount,
     isDbLocked,
     wsConnected,
+    botTelemetryByMode,
+    setBotTelemetryForMode,
     orders,
     refreshOrders,
     refreshAll,
@@ -550,32 +554,39 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     };
   }, []);
 
-  const broadcastSignalToDbot = useCallback((pred: QuantumPrediction) => {
-    const payload = {
-      type: 'QUANTUM_SIGNAL',
-      predictionId: pred.prediction_id,
-      symbol: pred.instrument,
-      contractType: pred.contract_type,
-      barrier: pred.barrier,
-      stake: Number(pred.stake || 1),
-      duration: Number(pred.duration || 1),
-      durationUnit: pred.duration_unit || 't',
-      probability: Number(pred.probability || 0),
-      predictedCondition: pred.predicted_condition,
-      expiresAt: pred.expires_at,
-      sentAt: Date.now(),
-    };
-    try {
-      localStorage.setItem(QUANTUM_BRIDGE_KEY, JSON.stringify(payload));
-      if (typeof BroadcastChannel !== 'undefined') {
-        const ch = new BroadcastChannel('td_quantum_dbot_bridge');
-        ch.postMessage(payload);
-        ch.close();
+  const broadcastSignalToDbot = useCallback(
+    (pred: QuantumPrediction) => {
+      const userEmail = String(user?.email || '').trim().toLowerCase();
+      if (!userEmail) return;
+      const payload = {
+        type: 'QUANTUM_SIGNAL',
+        userEmail,
+        predictionId: pred.prediction_id,
+        symbol: pred.instrument,
+        contractType: pred.contract_type,
+        barrier: pred.barrier,
+        stake: Number(pred.stake || 1),
+        duration: Number(pred.duration || 1),
+        durationUnit: pred.duration_unit || 't',
+        probability: Number(pred.probability || 0),
+        predictedCondition: pred.predicted_condition,
+        expiresAt: pred.expires_at,
+        sentAt: Date.now(),
+      };
+      try {
+        localStorage.removeItem('td_quantum_dbot_bridge');
+        localStorage.setItem(getQuantumBridgeKey(userEmail), JSON.stringify(payload));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('td_quantum_dbot_bridge');
+          ch.postMessage(payload);
+          ch.close();
+        }
+      } catch {
+        // ignore storage/channel errors
       }
-    } catch {
-      // ignore storage/channel errors
-    }
-  }, []);
+    },
+    [user?.email]
+  );
 
   const loadPredictions = useCallback(async () => {
     try {
@@ -598,12 +609,16 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         ).catch(() => ({ telemetry: null })),
         apiFetch<{ strategies: BotStrategy[] }>('/api/bots/strategies').catch(() => ({ strategies: [] })),
       ]);
-      if (statusRes) setBotTelemetry(statusRes.telemetry || null);
+      if (statusRes) {
+        const tel = statusRes.telemetry || null;
+        setBotTelemetry(tel);
+        setBotTelemetryForMode(accountMode, tel);
+      }
       if (stratRes?.strategies?.length) setBotStrategies(stratRes.strategies);
     } catch {
       // ignore
     }
-  }, [accountMode]);
+  }, [accountMode, setBotTelemetryForMode]);
 
   const loadJournal = useCallback(async () => {
     setJournalLoading(true);
@@ -647,18 +662,35 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     loadBotData();
   }, [loadPredictions, loadSummary, loadBotData]);
 
-  // Poll live bot telemetry while running
+  // Sync live WS bot telemetry immediately without HTTP poll storms
+  const wsBotTelemetry = botTelemetryByMode[accountMode];
   useEffect(() => {
-    const intervalMs = botTelemetry?.running ? 1600 : 6000;
+    if (wsBotTelemetry) {
+      setBotTelemetry(wsBotTelemetry);
+    }
+  }, [wsBotTelemetry]);
+
+  const prevBotRunningRef = useRef<boolean>(false);
+  useEffect(() => {
+    const runningNow = Boolean(botTelemetry?.running);
+    if (prevBotRunningRef.current && !runningNow) {
+      refreshOrders();
+      loadSummary();
+    }
+    prevBotRunningRef.current = runningNow;
+  }, [botTelemetry?.running, refreshOrders, loadSummary]);
+
+  // Lightweight fallback status sync; live bot trades & status arrive over /ws
+  useEffect(() => {
+    const intervalMs = botTelemetry?.running ? 4500 : 8000;
     const id = setInterval(() => {
       loadBotData();
-      if (botTelemetry?.running) {
-        refreshOrders();
+      if (botTelemetry?.running && navTab === 'summary') {
         loadSummary();
       }
     }, intervalMs);
     return () => clearInterval(id);
-  }, [botTelemetry?.running, loadBotData, refreshOrders, loadSummary]);
+  }, [botTelemetry?.running, navTab, loadBotData, loadSummary]);
 
   useEffect(() => {
     if (navTab === 'journal') loadJournal();
@@ -1111,6 +1143,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         }),
       });
       setBotTelemetry(res.telemetry || null);
+      setBotTelemetryForMode(accountMode, res.telemetry || null);
       showToast(
         `Deriv Bot started: ${resolvedCt}${needsDigit ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
         'success'
@@ -1130,6 +1163,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         body: JSON.stringify({ accountMode }),
       });
       setBotTelemetry(res.telemetry || null);
+      setBotTelemetryForMode(accountMode, res.telemetry || null);
       await Promise.all([refreshOrders(), refreshAll(), loadSummary()]);
       showToast('Deriv Bot stopped', 'info');
     } catch (err) {

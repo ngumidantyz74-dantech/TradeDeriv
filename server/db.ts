@@ -559,6 +559,7 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE TABLE IF NOT EXISTS quantum_predictions (
         prediction_id TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_email TEXT NOT NULL DEFAULT '',
         instrument TEXT NOT NULL,
         contract_type TEXT NOT NULL,
         predicted_condition TEXT NOT NULL,
@@ -638,6 +639,16 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS ownership_verification_status TEXT NOT NULL DEFAULT 'pending_verification';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS user_email TEXT NOT NULL DEFAULT '';
+      UPDATE quantum_predictions qp
+      SET user_email = LOWER(u.email)
+      FROM users u
+      WHERE qp.user_id = u.id AND (qp.user_email IS NULL OR qp.user_email = '');
+      CREATE INDEX IF NOT EXISTS idx_quantum_predictions_email_active
+        ON quantum_predictions (LOWER(user_email), validity_status, generated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_virtual_orders_bot_open
+        ON virtual_orders (user_id, account_mode, source, status)
+        WHERE status = 'OPEN';
     `);
 
     // Backfill separated main_usd / options keys on existing users without overwriting existing wallet buckets

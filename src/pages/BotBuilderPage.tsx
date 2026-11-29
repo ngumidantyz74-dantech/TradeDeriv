@@ -65,7 +65,7 @@ import {
   DerivBotInitializingLoader,
   BlocklyOverlayLoader,
 } from '../components/DerivLoadingModal';
-import type { BotTelemetry, BotJournalEntry, CandleData } from '../types';
+import type { BotTelemetry, BotJournalEntry, CandleData, QuantumPrediction } from '../types';
 
 interface SavedBotItem {
   id: string;
@@ -212,6 +212,8 @@ export const BotBuilderPage: React.FC = () => {
     refreshOrders,
     refreshAll,
     showToast,
+    botTelemetryByMode,
+    setBotTelemetryForMode,
   } = useApp();
 
   // Deriv Bot initialization & Blockly splash sequence (Screenshots 152354 & 152357)
@@ -367,14 +369,113 @@ export const BotBuilderPage: React.FC = () => {
   const [qsSelected, setQsSelected] = useState<QuickStrategyDef>(QUICK_STRATEGIES[0]);
 
   const [telemetry, setTelemetry] = useState<BotTelemetry | null>(null);
+  const [sameEmailPrediction, setSameEmailPrediction] = useState<{
+    predictionId: string;
+    symbol: string;
+    contractType: string;
+    barrier: string;
+    expiresAt: string;
+  } | null>(null);
   const [resetAfterOrderId, setResetAfterOrderId] = useState<number | null>(null);
   const [dismissedOutcomeKey, setDismissedOutcomeKey] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Sync active Quantum Analyser predictions strictly for the SAME logged-in email account
+  useEffect(() => {
+    const email = String(user?.email || '').trim().toLowerCase();
+    if (!email) {
+      setSameEmailPrediction(null);
+      return;
+    }
+
+    const bridgeKey = `td_quantum_dbot_bridge:${email}`;
+    const applyBridgePayload = (raw: any) => {
+      if (!raw || raw.type !== 'QUANTUM_SIGNAL') return;
+      const payloadEmail = String(raw.userEmail || '').trim().toLowerCase();
+      if (!payloadEmail || payloadEmail !== email) return;
+      const expMs = new Date(raw.expiresAt || '').getTime();
+      if (!Number.isFinite(expMs) || expMs <= Date.now()) return;
+      setSameEmailPrediction({
+        predictionId: String(raw.predictionId || ''),
+        symbol: String(raw.symbol || ''),
+        contractType: String(raw.contractType || ''),
+        barrier: String(raw.barrier ?? ''),
+        expiresAt: String(raw.expiresAt),
+      });
+    };
+
+    const readLocalBridge = () => {
+      try {
+        const stored = localStorage.getItem(bridgeKey);
+        if (stored) applyBridgePayload(JSON.parse(stored));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    const fetchServerEmailPredictions = () => {
+      apiFetch<{ predictions: QuantumPrediction[] }>('/api/quantum/predictions')
+        .then((res) => {
+          const valid = (res.predictions || []).find(
+            (p) => p.validity_status === 'VALID' && new Date(p.expires_at).getTime() > Date.now()
+          );
+          if (valid) {
+            setSameEmailPrediction({
+              predictionId: valid.prediction_id,
+              symbol: valid.instrument,
+              contractType: valid.contract_type,
+              barrier: String(valid.barrier ?? ''),
+              expiresAt: valid.expires_at,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    readLocalBridge();
+    fetchServerEmailPredictions();
+
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        ch = new BroadcastChannel('td_quantum_dbot_bridge');
+        ch.onmessage = (ev) => applyBridgePayload(ev.data);
+      } catch {
+        ch = null;
+      }
+    }
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === bridgeKey && ev.newValue) {
+        try {
+          applyBridgePayload(JSON.parse(ev.newValue));
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const onFocus = () => {
+      readLocalBridge();
+      fetchServerEmailPredictions();
+    };
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
+      try {
+        ch?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [user?.email]);
+
   // Reset telemetry and order-ID session cursor whenever active user or accountMode changes
   useEffect(() => {
-    setTelemetry(null);
+    setTelemetry(botTelemetryByMode[accountMode] || null);
     setResetAfterOrderId(null);
     setDismissedOutcomeKey('');
   }, [user?.id, accountMode]);
@@ -463,34 +564,38 @@ export const BotBuilderPage: React.FC = () => {
         return;
       }
       setTelemetry(tel);
+      setBotTelemetryForMode(accountMode, tel || null);
     } catch {
       // ignore
     }
-  }, [accountMode]);
+  }, [accountMode, setBotTelemetryForMode]);
+
+  const wsModeTelemetry = botTelemetryByMode[accountMode];
+  useEffect(() => {
+    if (wsModeTelemetry) {
+      setTelemetry(wsModeTelemetry);
+    }
+  }, [wsModeTelemetry]);
 
   const isBotRunning = Boolean(telemetry?.running);
 
+  // Lightweight fallback sync only; live trade & status updates stream immediately via /ws
   useEffect(() => {
     pollStatus();
-    const timer = setInterval(pollStatus, isBotRunning ? 450 : 1800);
+    const timer = setInterval(pollStatus, isBotRunning ? 3500 : 7500);
     return () => clearInterval(timer);
   }, [pollStatus, isBotRunning]);
 
-  // Keep header balance & session transactions synced immediately after every bot trade / settlement
+  // Sync full account/order snapshot when a run finishes (in-flight orders/balances update via /ws)
+  const prevBotRunningRef = useRef<boolean>(false);
   useEffect(() => {
-    if (!telemetry) return;
-    if ((telemetry.tradesPlaced || 0) === 0 && !telemetry.running) return;
-    refreshOrders();
-    refreshAll();
-  }, [
-    telemetry?.tradesPlaced,
-    telemetry?.wins,
-    telemetry?.losses,
-    telemetry?.runState,
-    telemetry?.running,
-    refreshOrders,
-    refreshAll,
-  ]);
+    const runningNow = Boolean(telemetry?.running);
+    if (prevBotRunningRef.current && !runningNow) {
+      refreshOrders();
+      refreshAll();
+    }
+    prevBotRunningRef.current = runningNow;
+  }, [telemetry?.running, refreshOrders, refreshAll]);
 
   // Embedded Lightweight Chart when botView === 'chart'
   useEffect(() => {
@@ -632,10 +737,26 @@ export const BotBuilderPage: React.FC = () => {
       const parsedTp = Number(resolvedTpRaw);
       const parsedSl = Number(resolvedSlRaw);
 
+      const targetSymbol = overrides?.symbol ?? symbol;
+      const validSameEmailPred =
+        sameEmailPrediction &&
+        new Date(sameEmailPrediction.expiresAt).getTime() > Date.now() &&
+        (!sameEmailPrediction.symbol || sameEmailPrediction.symbol === targetSymbol)
+          ? sameEmailPrediction
+          : null;
+      const resolvedPredictionId =
+        overrides?.quantumPredictionId !== undefined
+          ? overrides.quantumPredictionId
+          : xmlState.quantumPredictionId ?? validSameEmailPred?.predictionId ?? null;
+      const resolvedAnalyserSync =
+        overrides?.analyserSync !== undefined
+          ? Boolean(overrides.analyserSync)
+          : Boolean(resolvedPredictionId || user?.email);
+
       const payload = {
         strategyName: overrides?.strategyName ?? xmlState.strategyName,
         strategyType: overrides?.strategyType ?? xmlState.strategyType,
-        symbol: overrides?.symbol ?? symbol,
+        symbol: targetSymbol,
         contractType: overrides?.contractType ?? contractType,
         contractSideMode: overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single'),
         tradeSide: overrides?.tradeSide ?? tradeSide,
@@ -666,8 +787,8 @@ export const BotBuilderPage: React.FC = () => {
         maxLosses: resolvedMaxLosses,
         maxTrades: Number(overrides?.maxTrades ?? xmlState.maxTrades) || 50,
         growthRate: overrides?.growthRate ?? xmlState.growthRate,
-        analyserSync: Boolean(overrides?.analyserSync ?? xmlState.quantumPredictionId),
-        quantumPredictionId: overrides?.quantumPredictionId ?? xmlState.quantumPredictionId ?? null,
+        analyserSync: resolvedAnalyserSync,
+        quantumPredictionId: resolvedPredictionId,
         accountMode,
         executionSpeed: 'fast',
         executionMode: isLiveDerivUnlocked ? 'deriv' : 'virtual',
@@ -679,8 +800,9 @@ export const BotBuilderPage: React.FC = () => {
       });
       setDismissedOutcomeKey('');
       setTelemetry(res.telemetry);
+      setBotTelemetryForMode(accountMode, res.telemetry);
       setTelemetryOpen(true);
-      await Promise.all([refreshOrders(), refreshAll()]);
+      refreshOrders().catch(() => {});
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to start bot', 'error');
     } finally {
@@ -695,6 +817,7 @@ export const BotBuilderPage: React.FC = () => {
         body: JSON.stringify({ accountMode }),
       });
       setTelemetry(res.telemetry);
+      setBotTelemetryForMode(accountMode, res.telemetry || null);
       await Promise.all([refreshOrders(), refreshAll()]);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to stop bot', 'error');
@@ -957,7 +1080,6 @@ export const BotBuilderPage: React.FC = () => {
     setBotView('builder');
     if (runNow) {
       handleRunBot(undefined, {
-        quantumPredictionId: null,
         strategyName: qsSelected.name,
         strategyType: qsSelected.key,
         symbol: qsStep2Symbol,
@@ -1105,6 +1227,7 @@ export const BotBuilderPage: React.FC = () => {
     setResetAfterOrderId(modeIds.length > 0 ? Math.max(...modeIds) : 0);
     setDismissedOutcomeKey('');
     setTelemetry(null);
+    setBotTelemetryForMode(accountMode, null);
   };
 
   const runState = telemetry?.runState || (telemetry?.running ? 'buying' : 'idle');
