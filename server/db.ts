@@ -145,12 +145,17 @@ let usingEmbeddedPglite = false;
 let initializedPool: Pool | null = null;
 if (pgConfigured) {
   try {
+    const defaultPoolMax = nonLocalDb ? 5 : 10;
+    const configuredMax = Number(process.env.PG_POOL_MAX || defaultPoolMax);
+    const poolMax = Math.min(10, Math.max(2, Number.isFinite(configuredMax) ? Math.floor(configuredMax) : defaultPoolMax));
     initializedPool = new Pool({
       connectionString: nonLocalDb ? sanitizeConnectionStringForPg(config.databaseUrl) : config.databaseUrl,
       ssl: nonLocalDb ? { rejectUnauthorized: false } : undefined,
-      connectionTimeoutMillis: 10000,
-      idleTimeoutMillis: 15000,
-      max: 10,
+      connectionTimeoutMillis: 15000,
+      idleTimeoutMillis: nonLocalDb ? 10000 : 15000,
+      allowExitOnIdle: true,
+      max: poolMax,
+      ...(nonLocalDb ? { statement_timeout: 15000 } : {}),
     });
   } catch (err) {
     console.warn('[DB] PostgreSQL Pool init failed — falling back to embedded PGlite:', err instanceof Error ? err.message : err);
@@ -782,8 +787,14 @@ async function runSchemaAndSeed(): Promise<void> {
       WHERE qp.user_id = u.id AND (qp.user_email IS NULL OR qp.user_email = '');
       CREATE INDEX IF NOT EXISTS idx_quantum_predictions_email_active
         ON quantum_predictions (LOWER(user_email), validity_status, generated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_quantum_predictions_valid_only
+        ON quantum_predictions (user_id, generated_at DESC)
+        WHERE validity_status = 'VALID';
       CREATE INDEX IF NOT EXISTS idx_virtual_orders_bot_open
         ON virtual_orders (user_id, account_mode, source, status)
+        WHERE status = 'OPEN';
+      CREATE INDEX IF NOT EXISTS idx_virtual_orders_status_mtm
+        ON virtual_orders (status, contract_type)
         WHERE status = 'OPEN';
 
       -- Migration 003: Multi-user Quantum Analyser sessions, DBOT settings, execution runs, stake progression
@@ -801,6 +812,9 @@ async function runSchemaAndSeed(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_analysis_sessions_user_status
         ON analysis_sessions (user_id, status, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_analysis_sessions_active_only
+        ON analysis_sessions (user_id)
+        WHERE status = 'ACTIVE';
 
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS predicted_digit TEXT NOT NULL DEFAULT '';
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS target_digit TEXT NOT NULL DEFAULT '';
@@ -1644,3 +1658,51 @@ export async function logSystemError(
   }
 }
 
+const PRUNE_INTERVAL_MS = 12 * 60 * 60 * 1000;
+let lastPruneAt = 0;
+let pruneInProgress = false;
+
+/**
+ * Compact operational retention cleanup so free-tier PostgreSQL/Neon stays well under storage caps
+ * without running blind background timers when idle.
+ */
+export async function pruneStaleOperationalData(force = false): Promise<{ prunedRows: number }> {
+  if (!pool || pruneInProgress) return { prunedRows: 0 };
+  const now = Date.now();
+  if (!force && lastPruneAt > 0 && now - lastPruneAt < PRUNE_INTERVAL_MS) {
+    return { prunedRows: 0 };
+  }
+  pruneInProgress = true;
+  let prunedRows = 0;
+  try {
+    const statements = [
+      `DELETE FROM quantum_prediction_events WHERE created_at < NOW() - INTERVAL '14 days'`,
+      `DELETE FROM quantum_predictions
+       WHERE validity_status IN ('EXPIRED', 'REPLACED', 'STOPPED')
+         AND COALESCE(expires_at, generated_at) < NOW() - INTERVAL '14 days'`,
+      `DELETE FROM analysis_sessions
+       WHERE status IN ('EXPIRED', 'REPLACED', 'STOPPED')
+         AND updated_at < NOW() - INTERVAL '14 days'`,
+      `DELETE FROM system_error_logs WHERE created_at < NOW() - INTERVAL '14 days'`,
+      `DELETE FROM admin_login_attempts WHERE created_at < NOW() - INTERVAL '7 days'`,
+      `DELETE FROM email_verification_codes WHERE expires_at < NOW() - INTERVAL '1 day'`,
+      `DELETE FROM admin_sessions
+       WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')
+          OR expires_at < NOW() - INTERVAL '7 days'`,
+      `DELETE FROM device_activity_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
+      `DELETE FROM email_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
+      `DELETE FROM security_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
+      `DELETE FROM notifications WHERE created_at < NOW() - INTERVAL '30 days'`,
+      `DELETE FROM stake_progression_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
+      `DELETE FROM strategy_backtest_runs WHERE created_at < NOW() - INTERVAL '30 days'`,
+    ];
+    for (const sql of statements) {
+      const res = await execute(sql).catch(() => ({ rowCount: 0 }));
+      prunedRows += Number(res.rowCount || 0);
+    }
+    lastPruneAt = Date.now();
+  } finally {
+    pruneInProgress = false;
+  }
+  return { prunedRows };
+}

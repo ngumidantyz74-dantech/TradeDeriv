@@ -1,4 +1,4 @@
-import { pool, query, queryOne } from './db.ts';
+import { pool, query, queryOne, pruneStaleOperationalData } from './db.ts';
 import { sendTransactionalEmail } from './email-service.ts';
 
 interface DailyOrderRow {
@@ -29,6 +29,7 @@ interface ActiveTraderRow {
 
 let schedulerStarted = false;
 let digestRunInProgress = false;
+let lastDigestCompletedDate: string | null = null;
 
 function getDigestTimezone(): string {
   return process.env.DAILY_PNL_TIMEZONE || 'Africa/Nairobi';
@@ -295,7 +296,7 @@ export async function runDailyPnlDigestIfDue(forceSend = false): Promise<{ sent:
   const timeZone = getDigestTimezone();
   const { dateStr, hour } = getLocalClockParts(new Date(), timeZone);
 
-  if (!forceSend && hour !== 20) {
+  if (!forceSend && (hour !== 20 || lastDigestCompletedDate === dateStr)) {
     return { sent: 0, skipped: 0 };
   }
 
@@ -382,6 +383,10 @@ export async function runDailyPnlDigestIfDue(forceSend = false): Promise<{ sent:
         skipped += 1;
       }
     }
+    if (!forceSend) {
+      lastDigestCompletedDate = dateStr;
+    }
+    await pruneStaleOperationalData().catch(() => {});
   } catch (err) {
     console.error('[DailyPnlEmail] Digest cycle failed:', err instanceof Error ? err.message : err);
   } finally {
@@ -395,11 +400,9 @@ export function startDailyPnlEmailScheduler(): void {
   if (schedulerStarted) return;
   schedulerStarted = true;
 
-  setTimeout(() => {
+  // Check once at 300s intervals; outside hour 20 or once completed today, performs zero DB queries so Neon sleeps cleanly.
+  const timer = setInterval(() => {
     runDailyPnlDigestIfDue().catch(() => {});
-  }, 15_000);
-
-  setInterval(() => {
-    runDailyPnlDigestIfDue().catch(() => {});
-  }, 60_000);
+  }, 300_000);
+  if (typeof timer.unref === 'function') timer.unref();
 }

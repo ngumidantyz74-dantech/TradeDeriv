@@ -756,8 +756,8 @@ router.post('/account/change-password', requireDb, requireAuth, async (req: Auth
       return;
     }
     const cleanNew = String(newPassword);
-    if (cleanNew.length < 6) {
-      res.status(400).json({ error: 'New password must be at least 6 characters' });
+    if (cleanNew.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters' });
       return;
     }
     const userRow = await queryOne<{ id: number; password_hash: string }>(

@@ -499,6 +499,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Listen for popup postMessage from /api/deriv/oauth/callback
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.token) {
         loginWithToken(event.data.token).then(() => {
           setActiveTab('home');

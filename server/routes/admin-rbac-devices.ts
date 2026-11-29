@@ -27,6 +27,12 @@ import {
 } from '../rbac-device.ts';
 
 const router = Router();
+const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function parsePositiveIntId(raw: unknown): number | null {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
 
 const reqIp = (req: AuthRequest): string =>
   String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
@@ -290,7 +296,11 @@ router.post('/admin/roles', requireDb, requireAdmin, requireSuperAdmin, async (r
 
 router.put('/admin/roles/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const roleId = Number(req.params.id);
+  const roleId = parsePositiveIntId(req.params.id);
+  if (!roleId) {
+    res.status(400).json({ error: 'Valid role ID required' });
+    return;
+  }
   const { name, description, permissions, is_active } = req.body || {};
 
   const existing = await queryOne<any>('SELECT id, name, slug, is_system FROM admin_roles WHERE id = $1', [roleId]);
@@ -370,7 +380,11 @@ router.put('/admin/roles/:id', requireDb, requireAdmin, requireSuperAdmin, async
 
 router.delete('/admin/roles/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const roleId = Number(req.params.id);
+  const roleId = parsePositiveIntId(req.params.id);
+  if (!roleId) {
+    res.status(400).json({ error: 'Valid role ID required' });
+    return;
+  }
   const existing = await queryOne<any>('SELECT id, name, is_system FROM admin_roles WHERE id = $1', [roleId]);
   if (!existing) {
     res.status(404).json({ error: 'Role not found' });
@@ -468,12 +482,11 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
   const ctx = getAdminRequestContext(req)!;
   const { email, password, full_name = 'Delegated Admin', username, admin_role_id, deviceIds = [], notes = '' } = req.body || {};
 
-  if (!email || !password || String(password).length < 8) {
-    res.status(400).json({ error: 'Email and strong password (min 8 chars) are required.' });
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !ADMIN_EMAIL_RE.test(cleanEmail) || !password || String(password).length < 8) {
+    res.status(400).json({ error: 'Valid email and strong password (min 8 chars) are required.' });
     return;
   }
-
-  const cleanEmail = String(email).trim().toLowerCase();
   const exists = await queryOne('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
   if (exists) {
     res.status(409).json({ error: 'An account with this email already exists.' });
@@ -545,8 +558,16 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
 
 router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const targetId = Number(req.params.id);
+  const targetId = parsePositiveIntId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Valid administrator ID required' });
+    return;
+  }
   const { full_name, email, username, admin_role_id, status, password, notes } = req.body || {};
+  if (email !== undefined && !ADMIN_EMAIL_RE.test(String(email).trim().toLowerCase())) {
+    res.status(400).json({ error: 'Valid administrator email address is required.' });
+    return;
+  }
 
   const target = await queryOne<any>('SELECT id, email, role, status, admin_role_id FROM users WHERE id = $1 AND role IN (\'owner\', \'admin\')', [targetId]);
   if (!target) {
@@ -651,7 +672,11 @@ router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, as
 
 router.post('/admin/admins/:id/revoke-sessions', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const targetId = Number(req.params.id);
+  const targetId = parsePositiveIntId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Valid administrator ID required' });
+    return;
+  }
   await revokeAllSessionsForAdmin(targetId, ctx.userId, 'super_admin_forced_logout');
   invalidateAuthUserCache(targetId);
   await logAdminAction(
@@ -666,7 +691,11 @@ router.post('/admin/admins/:id/revoke-sessions', requireDb, requireAdmin, requir
 });
 
 router.get('/admin/admins/:id/activity', requireDb, requireAdmin, requireSuperAdmin, async (req, res) => {
-  const targetId = Number(req.params.id);
+  const targetId = parsePositiveIntId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Valid administrator ID required' });
+    return;
+  }
   const [admin, devices, clients, sessions, auditLogs, deviceLogs] = await Promise.all([
     queryOne(
       `SELECT u.id, u.email, u.full_name, u.role, u.status, u.last_login_at, u.created_at,
@@ -715,7 +744,11 @@ router.get('/admin/admins/:id/activity', requireDb, requireAdmin, requireSuperAd
 router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   if (!checkReauth(req, res)) return;
   const ctx = getAdminRequestContext(req)!;
-  const targetId = Number(req.params.id);
+  const targetId = parsePositiveIntId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Valid administrator ID required' });
+    return;
+  }
 
   if (targetId === ctx.userId) {
     res.status(400).json({ error: 'Cannot delete your own Super Admin account.' });
@@ -908,7 +941,11 @@ router.post('/admin/devices', requireDb, requireAdmin, requireSuperAdmin, async 
 
 router.post('/admin/devices/:id/enrollment-token', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
   const existing = await queryOne<any>('SELECT id, device_uid, credential_hash, is_active FROM registered_devices WHERE id = $1', [deviceId]);
   if (!existing) {
     res.status(404).json({ error: 'Device not found' });
@@ -955,10 +992,10 @@ router.post('/admin/devices/:id/enrollment-token', requireDb, requireAdmin, requ
 
 router.post('/admin/devices/:id/assign', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
-  const adminUserId = Number(req.body?.adminUserId);
-  if (!adminUserId) {
-    res.status(400).json({ error: 'adminUserId is required.' });
+  const deviceId = parsePositiveIntId(req.params.id);
+  const adminUserId = parsePositiveIntId(req.body?.adminUserId);
+  if (!deviceId || !adminUserId) {
+    res.status(400).json({ error: 'Valid device ID and adminUserId are required.' });
     return;
   }
 
@@ -1009,7 +1046,11 @@ router.post('/admin/devices/:id/assign', requireDb, requireAdmin, requireSuperAd
 
 router.post('/admin/devices/:id/reassign', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
   const newAdminId = req.body?.newAdminId ? Number(req.body.newAdminId) : null;
   const transferClients = req.body?.transferClients !== false;
 
@@ -1137,7 +1178,11 @@ router.post('/admin/devices/:id/reassign', requireDb, requireAdmin, requireSuper
 
 router.post('/admin/devices/:id/revoke', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
   const reason = String(req.body?.reason || 'Revoked by Super Admin').slice(0, 180);
 
   const dev = await queryOne<any>('SELECT id, device_uid, owner_admin_id FROM registered_devices WHERE id = $1', [deviceId]);
@@ -1184,7 +1229,11 @@ router.post('/admin/devices/:id/revoke', requireDb, requireAdmin, requireSuperAd
 
 router.patch('/admin/devices/:id/status', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
   const isActive = Boolean(req.body?.is_active);
   const dev = await queryOne<any>('SELECT id, device_uid, credential_hash FROM registered_devices WHERE id = $1', [deviceId]);
   if (!dev) {
@@ -1227,7 +1276,11 @@ router.patch('/admin/devices/:id/status', requireDb, requireAdmin, requireSuperA
 
 router.get('/admin/devices/:id/history', requireDb, requireAdmin, requirePermission('devices.view'), async (req, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const deviceId = Number(req.params.id);
+  const deviceId = parsePositiveIntId(req.params.id);
+  if (!deviceId) {
+    res.status(400).json({ error: 'Valid device ID required' });
+    return;
+  }
   if (!ctx.isSuperAdmin && !ctx.assignedDeviceIds.includes(deviceId)) {
     res.status(403).json({ error: 'Access denied to device history outside your assigned devices.' });
     return;
@@ -1288,7 +1341,11 @@ router.get('/admin/ownership/clients', requireDb, requireAdmin, requireSuperAdmi
 
 router.post('/admin/ownership/clients/:userId/assign', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const userId = Number(req.params.userId);
+  const userId = parsePositiveIntId(req.params.userId);
+  if (!userId) {
+    res.status(400).json({ error: 'Valid client user ID required' });
+    return;
+  }
   const { adminUserId, deviceId } = req.body || {};
 
   const targetUser = await queryOne<any>(

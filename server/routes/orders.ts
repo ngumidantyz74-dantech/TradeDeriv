@@ -25,6 +25,18 @@ import {
 
 const router = Router();
 
+function parsePositiveIntId(raw: unknown): number | null {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function parseOptionalFiniteNum(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw new Error('Numeric parameter must be a valid finite number');
+  return n;
+}
+
 // Public user-facing columns strictly omit internal `original_predicted_digit`
 const ORDER_COLS = `id, user_id, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, payout, gross_payout, pnl, net_profit, sl_usd, tp_usd, sl_price, tp_price, barrier, target_digit, duration, duration_unit, execution_mode, connected_account_id, account_mode, wallet_bucket, source, strategy_key, timeframe, notes, quantum_prediction_id, original_contract_type, actual_settlement_digit, settlement_status, deriv_contract_id, run_id, idempotency_key, is_demo_simulated, result_visible_until, execution_error, status, opened_at, closed_at`;
 
@@ -90,19 +102,19 @@ async function handleExecuteOrder(req: AuthRequest, res: any) {
       symbol: String(body.symbol),
       side: String(body.side),
       contractType: body.contractType,
-      lots: body.lots !== undefined ? Number(body.lots) : undefined,
-      stake: body.stake !== undefined ? Number(body.stake) : undefined,
-      multiplier: body.multiplier !== undefined ? Number(body.multiplier) : 100,
-      growthRate: body.growthRate !== undefined ? Number(body.growthRate) : undefined,
+      lots: parseOptionalFiniteNum(body.lots),
+      stake: parseOptionalFiniteNum(body.stake),
+      multiplier: parseOptionalFiniteNum(body.multiplier) ?? 100,
+      growthRate: parseOptionalFiniteNum(body.growthRate),
       isAnalyserSynced: Boolean(body.isAnalyserSynced || body.quantumPredictionId),
       quantumPredictionId: body.quantumPredictionId ? String(body.quantumPredictionId).trim() : null,
       targetDigit: body.targetDigit !== undefined ? String(body.targetDigit) : undefined,
       originalPredictedDigit: body.originalPredictedDigit !== undefined ? String(body.originalPredictedDigit) : null,
       originalContractType: body.originalContractType !== undefined ? String(body.originalContractType) : null,
-      slUsd: body.slUsd !== undefined ? Number(body.slUsd) : null,
-      tpUsd: body.tpUsd !== undefined ? Number(body.tpUsd) : null,
-      slPrice: body.slPrice !== undefined ? Number(body.slPrice) : null,
-      tpPrice: body.tpPrice !== undefined ? Number(body.tpPrice) : null,
+      slUsd: parseOptionalFiniteNum(body.slUsd) ?? null,
+      tpUsd: parseOptionalFiniteNum(body.tpUsd) ?? null,
+      slPrice: parseOptionalFiniteNum(body.slPrice) ?? null,
+      tpPrice: parseOptionalFiniteNum(body.tpPrice) ?? null,
       barrier: body.barrier !== undefined ? String(body.barrier) : null,
       duration: body.duration !== undefined ? Number(body.duration) : 5,
       durationUnit: body.durationUnit || 't',
@@ -131,12 +143,15 @@ router.post('/orders/bulk', requireDb, requireAuth, async (req: AuthRequest, res
   try {
     const body = req.body || {};
     const symbol = String(body.symbol || '1HZ100V');
-    const count = Math.min(25, Math.max(1, Number(body.count || 1)));
+    const rawCount = parseOptionalFiniteNum(body.count) ?? 1;
+    const count = Math.min(25, Math.max(1, Math.floor(rawCount)));
+    const parsedBulkStake = parseOptionalFiniteNum(body.stake);
+    const parsedBulkLots = parseOptionalFiniteNum(body.lots);
     const unitStake =
-      body.stake !== undefined
-        ? Math.max(0.5, Number(body.stake))
-        : body.lots !== undefined
-          ? Math.max(0.5, Number(body.lots) * 100)
+      parsedBulkStake !== undefined
+        ? Math.max(0.5, parsedBulkStake)
+        : parsedBulkLots !== undefined
+          ? Math.max(0.5, parsedBulkLots * 100)
           : 2;
     const totalBatchStake = Number((unitStake * count).toFixed(2));
     const acctMode = body.accountMode === 'real' ? 'real' : 'demo';
@@ -233,13 +248,13 @@ router.post('/orders/bulk', requireDb, requireAuth, async (req: AuthRequest, res
         symbol,
         side: String(body.side || 'BUY'),
         contractType: body.contractType,
-        lots: body.lots !== undefined ? Number(body.lots) : undefined,
+        lots: parsedBulkLots,
         stake: unitStake,
-        multiplier: body.multiplier !== undefined ? Number(body.multiplier) : 100,
-        slUsd: body.slUsd !== undefined ? Number(body.slUsd) : null,
-        tpUsd: body.tpUsd !== undefined ? Number(body.tpUsd) : null,
-        slPrice: body.slPrice !== undefined ? Number(body.slPrice) : null,
-        tpPrice: body.tpPrice !== undefined ? Number(body.tpPrice) : null,
+        multiplier: parseOptionalFiniteNum(body.multiplier) ?? 100,
+        slUsd: parseOptionalFiniteNum(body.slUsd) ?? null,
+        tpUsd: parseOptionalFiniteNum(body.tpUsd) ?? null,
+        slPrice: parseOptionalFiniteNum(body.slPrice) ?? null,
+        tpPrice: parseOptionalFiniteNum(body.tpPrice) ?? null,
         barrier: body.barrier !== undefined ? String(body.barrier) : null,
         duration: body.duration !== undefined ? Number(body.duration) : 5,
         durationUnit: body.durationUnit || 't',
@@ -299,7 +314,12 @@ router.post('/orders/bulk-close', requireDb, requireAuth, async (req: AuthReques
 
 router.post('/orders/:id/close', requireDb, requireAuth, async (req: AuthRequest, res) => {
   try {
-    const order = await closeOrderById(Number(req.params.id), req.user!.id);
+    const orderId = parsePositiveIntId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid order ID is required' });
+      return;
+    }
+    const order = await closeOrderById(orderId, req.user!.id);
     res.json({ order });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to close position' });
@@ -308,12 +328,17 @@ router.post('/orders/:id/close', requireDb, requireAuth, async (req: AuthRequest
 
 router.patch('/orders/:id/limits', requireDb, requireAuth, async (req: AuthRequest, res) => {
   try {
+    const orderId = parsePositiveIntId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid order ID is required' });
+      return;
+    }
     const b = req.body || {};
-    const order = await updateOrderLimits(Number(req.params.id), req.user!.id, {
-      slPrice: b.slPrice !== undefined ? (b.slPrice === null || b.slPrice === '' ? null : Number(b.slPrice)) : undefined,
-      tpPrice: b.tpPrice !== undefined ? (b.tpPrice === null || b.tpPrice === '' ? null : Number(b.tpPrice)) : undefined,
-      slUsd: b.slUsd !== undefined ? (b.slUsd === null || b.slUsd === '' ? null : Number(b.slUsd)) : undefined,
-      tpUsd: b.tpUsd !== undefined ? (b.tpUsd === null || b.tpUsd === '' ? null : Number(b.tpUsd)) : undefined,
+    const order = await updateOrderLimits(orderId, req.user!.id, {
+      slPrice: b.slPrice !== undefined ? (b.slPrice === null || b.slPrice === '' ? null : parseOptionalFiniteNum(b.slPrice)) : undefined,
+      tpPrice: b.tpPrice !== undefined ? (b.tpPrice === null || b.tpPrice === '' ? null : parseOptionalFiniteNum(b.tpPrice)) : undefined,
+      slUsd: b.slUsd !== undefined ? (b.slUsd === null || b.slUsd === '' ? null : parseOptionalFiniteNum(b.slUsd)) : undefined,
+      tpUsd: b.tpUsd !== undefined ? (b.tpUsd === null || b.tpUsd === '' ? null : parseOptionalFiniteNum(b.tpUsd)) : undefined,
     });
     res.json({ order });
   } catch (err) {
@@ -323,9 +348,9 @@ router.patch('/orders/:id/limits', requireDb, requireAuth, async (req: AuthReque
 
 router.post('/trade/close', requireDb, requireAuth, async (req: AuthRequest, res) => {
   try {
-    const orderId = Number(req.body?.orderId ?? req.body?.id);
+    const orderId = parsePositiveIntId(req.body?.orderId ?? req.body?.id);
     if (!orderId) {
-      res.status(400).json({ error: 'orderId is required' });
+      res.status(400).json({ error: 'Valid orderId is required' });
       return;
     }
     const order = await closeOrderById(orderId, req.user!.id);

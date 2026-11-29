@@ -27,6 +27,7 @@ import {
   getSetting,
   getCachedSetting,
   logSystemError,
+  pruneStaleOperationalData,
 } from './server/db.ts';
 import { derivWs } from './server/deriv-client.ts';
 import { startMtmPositionMonitor } from './server/trade-execution.ts';
@@ -43,10 +44,11 @@ import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/
 import quantumRoutes from './server/routes/quantum.ts';
 
 async function bootstrapServer() {
-  // Ensure database schema is ready and recover any interrupted bot runs safely
+  // Ensure database schema is ready, recover interrupted bot runs, and run one-time lazy retention pruning
   if (pool) {
     ensureDatabaseSchema()
       .then(() => restoreBotRunsOnStartup())
+      .then(() => pruneStaleOperationalData().catch(() => {}))
       .catch((err) => {
         console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', err.message);
       });
@@ -206,20 +208,74 @@ async function bootstrapServer() {
 
   function injectQuantumHtmlMeta(rawHtml: string, isQuantum: boolean): string {
     if (!isQuantum) return rawHtml;
+    const quantumUrl = `https://${config.quantumDomain || 'dqianalyser.site'}/`;
+    const quantumDesc =
+      'Quantum Analyser real-time Deriv synthetic digit scanner, market analytics, and automated Deriv Bot execution terminal.';
+    const quantumJsonLd = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'WebApplication',
+          name: 'Quantum Analyser',
+          url: quantumUrl,
+          applicationCategory: 'FinanceApplication',
+          operatingSystem: 'All',
+          description: quantumDesc,
+          offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+        },
+        {
+          '@type': 'FAQPage',
+          mainEntity: [
+            {
+              '@type': 'Question',
+              name: 'What does Quantum Analyser provide?',
+              acceptedAnswer: {
+                '@type': 'Answer',
+                text: 'Quantum Analyser scans live synthetic index tick streams to generate 90-second (1m 30s) digit predictions synced directly to automated 3-trade DBOT execution.',
+              },
+            },
+          ],
+        },
+      ],
+    }).replace(/</g, '\\u003c');
     const bootstrapScript = `<script>window.__QUANTUM_ISOLATED__=true;</script>`;
     let out = rawHtml
       .replace(/<title>[\s\S]*?<\/title>/i, '<title>Quantum Analyser — Deriv Options &amp; Bot Analyser</title>')
+      .replace(/<link\s+rel="canonical"[^>]*>/i, `<link rel="canonical" href="${quantumUrl}" />`)
+      .replace(/<meta\s+name="description"[^>]*>/i, `<meta name="description" content="${quantumDesc}" />`)
       .replace(
-        /<meta\s+name="description"[^>]*>/i,
-        '<meta name="description" content="Quantum Analyser real-time Deriv synthetic digit scanner, market analytics, and Deriv Bot execution terminal." />'
+        /<meta\s+name="keywords"[^>]*>/i,
+        '<meta name="keywords" content="Quantum Analyser, dqianalyser.site, Deriv digit scanner, synthetic indices prediction, DBOT automation" />'
       )
+      .replace(/<meta\s+name="author"[^>]*>/i, '<meta name="author" content="Quantum Analyser" />')
+      .replace(/<meta\s+property="og:site_name"[^>]*>/i, '<meta property="og:site_name" content="Quantum Analyser" />')
+      .replace(/<meta\s+property="og:url"[^>]*>/i, `<meta property="og:url" content="${quantumUrl}" />`)
       .replace(
         /<meta\s+property="og:title"[^>]*>/i,
         '<meta property="og:title" content="Quantum Analyser — Deriv Options Analyser" />'
       )
+      .replace(/<meta\s+property="og:description"[^>]*>/i, `<meta property="og:description" content="${quantumDesc}" />`)
+      .replace(
+        /<meta\s+property="og:image"[^>]*>/i,
+        `<meta property="og:image" content="${quantumUrl}favicon.svg" />`
+      )
+      .replace(
+        /<meta\s+property="og:image:alt"[^>]*>/i,
+        '<meta property="og:image:alt" content="Quantum Analyser Real-Time Digit Terminal" />'
+      )
+      .replace(/<meta\s+name="twitter:url"[^>]*>/i, `<meta name="twitter:url" content="${quantumUrl}" />`)
       .replace(
         /<meta\s+name="twitter:title"[^>]*>/i,
         '<meta name="twitter:title" content="Quantum Analyser — Deriv Options Analyser" />'
+      )
+      .replace(/<meta\s+name="twitter:description"[^>]*>/i, `<meta name="twitter:description" content="${quantumDesc}" />`)
+      .replace(
+        /<meta\s+name="twitter:image"[^>]*>/i,
+        `<meta name="twitter:image" content="${quantumUrl}favicon.svg" />`
+      )
+      .replace(
+        /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+        `<script type="application/ld+json">${quantumJsonLd}</script>`
       );
     if (out.includes('</head>')) {
       out = out.replace('</head>', `  ${bootstrapScript}\n  </head>`);
@@ -255,6 +311,7 @@ async function bootstrapServer() {
       crossOriginOpenerPolicy: false,
       crossOriginResourcePolicy: false,
       frameguard: false,
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     })
   );
 
@@ -370,6 +427,14 @@ async function bootstrapServer() {
   });
 
   app.use('/api/auth/login', createSlidingRateLimiter(15 * 60 * 1000, 30, 'auth_login'));
+  app.use('/api/auth/register', createSlidingRateLimiter(15 * 60 * 1000, 15, 'auth_register'));
+  app.use('/api/auth/forgot-password', createSlidingRateLimiter(15 * 60 * 1000, 10, 'auth_forgot'));
+  app.use('/api/auth/reset-password', createSlidingRateLimiter(15 * 60 * 1000, 15, 'auth_reset'));
+  app.use('/api/auth/send-verification-code', createSlidingRateLimiter(15 * 60 * 1000, 10, 'auth_verify_send'));
+  app.use('/api/auth/verify-email-code', createSlidingRateLimiter(15 * 60 * 1000, 20, 'auth_verify_check'));
+  app.use('/api/admin/login', createSlidingRateLimiter(15 * 60 * 1000, 20, 'admin_login'));
+  app.use('/api/admin/bootstrap', createSlidingRateLimiter(15 * 60 * 1000, 10, 'admin_bootstrap'));
+  app.use('/api/admin/devices/enroll', createSlidingRateLimiter(15 * 60 * 1000, 15, 'admin_device_enroll'));
   app.use('/api/quantum/scan', createSlidingRateLimiter(60 * 1000, 120, 'quantum_scan'));
 
   // Health & Public Settings

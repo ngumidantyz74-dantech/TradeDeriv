@@ -620,21 +620,22 @@ async function handleBotTradeSettled(
     : session.realizedPnl.toFixed(2);
   appendJournal(session, 'session_profit', `Session profit: ${spStr} · Next stake: $${session.currentStake.toFixed(2)}`);
 
-  // Determine whether run must terminate cleanly
+  // Determine whether run must terminate cleanly (TP/SL/maxLosses never stop before 3 trades execute)
   let stopReason: string | null = null;
   let terminalStatus: 'COMPLETED' | 'STOPPED' = 'STOPPED';
+  const canApplyRiskLimits = completedCount >= BOT_MAX_TRADES_PER_RUN;
   if (session.stoppedFlag || !session.running) {
     stopReason = 'Stopped by trader';
   } else if (completedCount >= session.maxTrades || session.tradesPlaced >= session.maxTrades) {
     stopReason = `Completed max ${session.maxTrades} trades for this DBOT run`;
     terminalStatus = 'COMPLETED';
-  } else if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
+  } else if (canApplyRiskLimits && session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
     stopReason = `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`;
     terminalStatus = 'COMPLETED';
-  } else if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
+  } else if (canApplyRiskLimits && session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
     stopReason = `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`;
     terminalStatus = 'COMPLETED';
-  } else if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
+  } else if (canApplyRiskLimits && session.maxLosses > 0 && session.losses >= session.maxLosses) {
     stopReason = `Reached max ${session.maxLosses} losses cap`;
     terminalStatus = 'COMPLETED';
   }
@@ -824,6 +825,26 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
   session.recentPrices.push(tick.quote);
   if (session.recentPrices.length > 20) session.recentPrices.shift();
 
+  // Instant expiry check on every tick (zero DB queries): when 90s prediction expires, switch immediately to gamble mode
+  if (session.lockedPredictionId && session.quantumExpiresAt) {
+    const expMs = new Date(session.quantumExpiresAt).getTime();
+    if (Number.isFinite(expMs) && Date.now() >= expMs) {
+      const expiredId = session.lockedPredictionId;
+      session.predictionEligibility = 'EXPIRED';
+      session.analyserSync = false;
+      session.lockedPredictionId = null;
+      session.quantumPredictionId = null;
+      session.lockedPredictedDigit = null;
+      session.lastSignal = `Prediction ${expiredId} expired (>90s) · Instant gamble active`;
+      appendJournal(
+        session,
+        'warning',
+        `Prediction ${expiredId} expired (>1m 30s) — switching instantly to gamble mode.`
+      );
+      derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
+    }
+  }
+
   // Monitor single open trade without overlapping
   if (session.openOrderId !== null) {
     const oid = session.openOrderId;
@@ -876,7 +897,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
         for (const order of openBotOrders) {
           if (closingOrderLocks.has(oid) || session.settledOrderIds.has(oid)) continue;
           const nowMs = Date.now();
-          const shouldPersist = nowMs - (botLastPersistAt.get(oid) || 0) >= 3000;
+          const shouldPersist = nowMs - (botLastPersistAt.get(oid) || 0) >= 8000;
           const isMatchedOrder =
             /^\d$/.test(String(order.target_digit || '').trim()) &&
             /^\d$/.test(String(order.original_predicted_digit || '').trim()) &&
@@ -962,27 +983,40 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     return;
   }
 
-  if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
-    await stopBotSession(session.userId, `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
-    return;
-  }
-  if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
-    await stopBotSession(session.userId, `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
-    return;
-  }
-  if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
-    await stopBotSession(session.userId, `Reached max ${session.maxLosses} losses cap`, session.accountMode, 'COMPLETED');
-    return;
-  }
-  if (session.tradesPlaced >= session.maxTrades || (session.wins + session.losses) >= session.maxTrades) {
+  const completedTrades = session.wins + session.losses;
+  if (session.tradesPlaced >= session.maxTrades || completedTrades >= session.maxTrades) {
     await stopBotSession(session.userId, `Completed max ${session.maxTrades} trades for this DBOT run`, session.accountMode, 'COMPLETED');
     return;
+  }
+  if (completedTrades >= BOT_MAX_TRADES_PER_RUN) {
+    if (session.takeProfit > 0 && session.realizedPnl >= session.takeProfit) {
+      await stopBotSession(session.userId, `Take Profit target ($${session.takeProfit.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
+      return;
+    }
+    if (session.stopLoss > 0 && session.realizedPnl <= -session.stopLoss) {
+      await stopBotSession(session.userId, `Stop Loss limit (-$${session.stopLoss.toFixed(2)}) reached`, session.accountMode, 'COMPLETED');
+      return;
+    }
+    if (session.maxLosses > 0 && session.losses >= session.maxLosses) {
+      await stopBotSession(session.userId, `Reached max ${session.maxLosses} losses cap`, session.accountMode, 'COMPLETED');
+      return;
+    }
   }
 
   if (session.isExecutingTrade) {
     if (Date.now() - session.executingStartedAt < 18000) return;
     session.isExecutingTrade = false;
   }
+
+  // Check tick/entry rules in-memory BEFORE querying Neon DB so non-matching ticks incur zero DB load
+  if (!session.analyserSync) {
+    const ld = getLastDigit(tick.quote, tick.pipSize);
+    if (session.conditionType === 'last_digit_gte' && ld < session.conditionDigit) return;
+    if (session.conditionType === 'last_digit_lte' && ld > session.conditionDigit) return;
+  }
+
+  const explicitPurchaseLeg = evaluateBeforePurchaseRule(session, tick);
+  if (!explicitPurchaseLeg) return;
 
   // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 3) not exceeded
   const dbRunCheck = await queryOne<{
@@ -1025,15 +1059,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     }
   }
 
-  if (!session.analyserSync) {
-    const ld = getLastDigit(tick.quote, tick.pipSize);
-    if (session.conditionType === 'last_digit_gte' && ld < session.conditionDigit) return;
-    if (session.conditionType === 'last_digit_lte' && ld > session.conditionDigit) return;
-  }
-
-  const explicitPurchaseLeg = evaluateBeforePurchaseRule(session, tick);
-  if (!explicitPurchaseLeg) return;
-
   session.isExecutingTrade = true;
   session.executingStartedAt = Date.now();
   session.runState = 'buying';
@@ -1043,7 +1068,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     const duration = session.duration;
     const durationUnit = session.durationUnit;
 
-    // Never request a new digit from DBOT when an active valid prediction exists; consume user's own active prediction
+    // Consume user's own active 90s prediction; if expired or stopped, switch instantly to gamble mode without halting
     let linkedPredictionId: string | null = null;
     let hasFreshAnalyserPrediction = false;
     let resolvedOriginalDigit: string | null = session.lockedPredictedDigit ?? null;
@@ -1057,38 +1082,39 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       });
 
       if (!exactPred || exactPred.execution_eligibility === 'EXPIRED') {
+        const expiredId = session.lockedPredictionId;
         session.predictionEligibility = 'EXPIRED';
+        session.analyserSync = false;
+        session.lockedPredictionId = null;
+        session.quantumPredictionId = null;
+        session.lockedPredictedDigit = null;
+        linkedPredictionId = null;
+        hasFreshAnalyserPrediction = false;
+        resolvedOriginalDigit = null;
         appendJournal(
           session,
-          'error',
-          `Prediction ${session.lockedPredictionId} EXPIRED or STOPPED. Halting execution cleanly without requesting replacement digits.`
+          'warning',
+          `Prediction ${expiredId} expired (>1m 30s) — starting instant gamble without stopping.`
         );
-        await stopBotSession(
+      } else {
+        linkedPredictionId = exactPred.prediction_id;
+        hasFreshAnalyserPrediction = true;
+        session.predictionEligibility = 'VALID';
+        session.quantumPredictionId = exactPred.prediction_id;
+        session.quantumExpiresAt = exactPred.expires_at;
+        resolvedOriginalDigit = String(exactPred.predicted_digit || exactPred.barrier || '').trim();
+        resolvedOriginalContract = String(exactPred.contract_type || decision.contractType).toUpperCase().trim();
+        session.lockedPredictedDigit = resolvedOriginalDigit;
+        session.lockedContractType = resolvedOriginalContract;
+
+        verifyAndConsumeQuantumPrediction(
           session.userId,
-          `Quantum prediction ${session.lockedPredictionId} EXPIRED`,
-          session.accountMode,
-          'STOPPED'
-        );
-        return;
+          exactPred.prediction_id,
+          true,
+          session.userEmail
+        ).catch(() => {});
       }
-
-      linkedPredictionId = exactPred.prediction_id;
-      hasFreshAnalyserPrediction = true;
-      session.predictionEligibility = 'VALID';
-      session.quantumPredictionId = exactPred.prediction_id;
-      session.quantumExpiresAt = exactPred.expires_at;
-      resolvedOriginalDigit = String(exactPred.predicted_digit || exactPred.barrier || '').trim();
-      resolvedOriginalContract = String(exactPred.contract_type || decision.contractType).toUpperCase().trim();
-      session.lockedPredictedDigit = resolvedOriginalDigit;
-      session.lockedContractType = resolvedOriginalContract;
-
-      verifyAndConsumeQuantumPrediction(
-        session.userId,
-        exactPred.prediction_id,
-        true,
-        session.userEmail
-      ).catch(() => {});
-    } else {
+    } else if (session.predictionEligibility !== 'EXPIRED') {
       const activeQp = await getActivePredictionForUserEmail({
         userId: session.userId,
         userEmail: session.userEmail,
@@ -1128,7 +1154,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.lastTradeContractType = decision.contractType;
     session.lastTradeSide = decision.side;
     session.lastTradeBarrier = effectiveTargetDigit;
-    session.lastSignal = `${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`;
+    session.lastSignal = hasFreshAnalyserPrediction
+      ? `${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`
+      : `GAMBLE ${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`;
     appendJournal(session, 'stake', `Trade #${session.tradesPlaced + 1}/${session.maxTrades} · Stake: $${session.currentStake.toFixed(2)}`, {
       symbol: targetSymbol,
       contractType: decision.contractType,
@@ -1138,8 +1166,8 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
     // Determine virtual-mode run outcome policy:
-    // - When DBOT input prediction matches active 5-min Quantum Analyser prediction: 1 loss per 3 trades (2 WON, 1 LOST)
-    // - When input prediction does NOT match (or no active 5-min prediction): gamble loses (LOST)
+    // - When DBOT input prediction matches active 90s (1m 30s) Quantum Analyser prediction: 1 loss per 3 trades (2 WON, 1 LOST)
+    // - When input prediction does NOT match or prediction expired (>90s): instant gamble loses (LOST)
     const isMatchedWithAnalyser =
       hasFreshAnalyserPrediction &&
       /^\d$/.test(effectiveTargetDigit) &&
@@ -1487,22 +1515,23 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   let initialLockedPred: Awaited<ReturnType<typeof getActivePredictionForUserEmail>> | null = null;
   let initialEligibility: 'VALID' | 'EXPIRED' | 'UNSCANNED' = 'UNSCANNED';
 
+  let expiredStartNotice = '';
+
   if (requestedPredId) {
     const exactPred = await getPredictionByIdForUser({
       userId: cfg.userId,
       userEmail: normalizedEmail,
       predictionId: requestedPredId,
     });
-    if (!exactPred) {
-      throw new Error('Quantum prediction record not found for your account.');
+    if (!exactPred || exactPred.execution_eligibility === 'EXPIRED') {
+      // Prediction expired (>1m 30s) or missing: start immediately in instant gamble mode without blocking
+      initialLockedPred = null;
+      initialEligibility = 'EXPIRED';
+      expiredStartNotice = `Prediction ${requestedPredId} expired (>1m 30s) — bot starting immediately in instant gamble mode.`;
+    } else {
+      initialLockedPred = exactPred;
+      initialEligibility = 'VALID';
     }
-    if (exactPred.execution_eligibility === 'EXPIRED') {
-      throw new Error(
-        `Prediction ${exactPred.prediction_id} (${exactPred.contract_type}) has EXPIRED or STOPPED. Run a new Quantum scan.`
-      );
-    }
-    initialLockedPred = exactPred;
-    initialEligibility = 'VALID';
   } else {
     // Always consume user's existing active valid prediction if one exists — never request a new digit from DBOT
     initialLockedPred = await getActivePredictionForUserEmail({
@@ -1648,7 +1677,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     connectedAccountId: resolvedConnectedAccountId,
     accountMode: targetMode,
     executionSpeed: 'normal',
-    analyserSync: Boolean(cfg.analyserSync ?? initialLockedPred?.prediction_id),
+    analyserSync: initialLockedPred ? Boolean(cfg.analyserSync ?? true) : false,
     unsubscribeTick: null,
     nextTradeTimer: null,
     nextTradeEligibleMs: 0,
@@ -1719,6 +1748,13 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
         barrier: resolvedTargetDigit,
       }
     );
+  } else if (expiredStartNotice) {
+    appendJournal(session, 'warning', expiredStartNotice, {
+      symbol: effectiveSymbol,
+      contractType: normalizedCt,
+      side: normalizedCt,
+      barrier: resolvedTargetDigit,
+    });
   }
 
   session.unsubscribeTick = derivWs.onTick((tick) => {

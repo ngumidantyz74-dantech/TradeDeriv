@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-export const QUANTUM_VALIDITY_SECONDS = 300;
+export const QUANTUM_VALIDITY_SECONDS = 90;
 
 const ALLOWED_DIGITAL_OR_BOT_CONTRACTS = new Set([
   'DIGITOVER',
@@ -649,7 +649,7 @@ export async function getActivePredictionForUserEmail(params: {
        AND validity_status = 'VALID'
        AND stopped_at IS NULL
        AND expires_at > NOW()
-       AND COALESCE(source_tick_timestamp, generated_at) >= NOW() - INTERVAL '5 minutes'
+       AND COALESCE(source_tick_timestamp, generated_at) >= NOW() - INTERVAL '90 seconds'
      ORDER BY
        CASE WHEN $2 <> '' AND instrument = $2 THEN 0 ELSE 1 END,
        generated_at DESC
@@ -682,7 +682,7 @@ export async function expireStaleQuantumPredictions(userId?: number): Promise<vo
          AND validity_status = 'VALID'
          AND (
            expires_at <= NOW()
-           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '5 minutes'
+           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '90 seconds'
          )
        RETURNING prediction_id`,
       [userId]
@@ -693,7 +693,7 @@ export async function expireStaleQuantumPredictions(userId?: number): Promise<vo
          WHERE user_id = $1 AND active_prediction_id = $2 AND status = 'ACTIVE'`,
         [userId, r.prediction_id]
       ).catch(() => {});
-      await recordQuantumPredictionEvent(userId, r.prediction_id, 'EXPIRED', { reason: '5_minute_window_elapsed' });
+      await recordQuantumPredictionEvent(userId, r.prediction_id, 'EXPIRED', { reason: '90_second_window_elapsed' });
     }
     const cached = predictionCacheByUserId.get(userId);
     if (cached && expiredRows.length > 0) {
@@ -710,7 +710,7 @@ export async function expireStaleQuantumPredictions(userId?: number): Promise<vo
        WHERE validity_status = 'VALID'
          AND (
            expires_at <= NOW()
-           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '5 minutes'
+           OR COALESCE(source_tick_timestamp, generated_at) < NOW() - INTERVAL '90 seconds'
          )`
     ).catch(() => {});
   }
@@ -778,7 +778,7 @@ export async function verifyAndConsumeQuantumPrediction(
       reason:
         newStatus === 'STOPPED'
           ? 'Quantum analysis session was stopped. Run a new Quantum scan before executing.'
-          : 'Quantum prediction has expired after its 5-minute (300s) validity window and is now EXPIRED. Run a new Quantum scan.',
+          : 'Quantum prediction has expired after its 1m 30s (90s) validity window and is now EXPIRED. Starting instant gamble or run a new Quantum scan.',
       prediction: { ...row, validity_status: newStatus, execution_eligibility: 'EXPIRED' },
       remainingSeconds: 0,
       execution_eligibility: 'EXPIRED',
@@ -1316,7 +1316,7 @@ function selectMinimalLossSetup(
   };
 }
 
-// 1. Run Quantum Analyser statistical scan & persist 300s (5-min) HMAC-signed prediction per user
+// 1. Run Quantum Analyser statistical scan & persist 90s (1m 30s) HMAC-signed prediction per user
 router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);
@@ -1395,9 +1395,9 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     latest?.epoch && Number.isFinite(latest.epoch) && latest.epoch > 0
       ? latest.epoch * 1000
       : now.getTime();
-  // Use real source tick timestamp when recent (within 240s), otherwise anchor to scan completion so a fresh 5m scan isn't pre-expired
+  // Use real source tick timestamp when recent (within 15s), otherwise anchor to scan completion so a fresh 90s scan gets full validity
   const sourceTickDate =
-    now.getTime() - tickEpochMs >= 0 && now.getTime() - tickEpochMs < 240_000
+    now.getTime() - tickEpochMs >= 0 && now.getTime() - tickEpochMs < 15_000
       ? new Date(tickEpochMs)
       : now;
   const generatedAt = now;
@@ -1571,7 +1571,7 @@ router.get('/quantum/session', requireDb, requireAuth, async (req: AuthRequest, 
   });
 });
 
-// 2. List user's Quantum predictions with strict user_id isolation and 5-minute (300s) validity enforcement
+// 2. List user's Quantum predictions with strict user_id isolation and 1m 30s (90s) validity enforcement
 router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);

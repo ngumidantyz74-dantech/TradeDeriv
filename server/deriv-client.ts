@@ -538,10 +538,6 @@ export class DerivWebSocketClient {
     if (this.quoteKeepaliveTimer) clearInterval(this.quoteKeepaliveTimer);
     this.quoteKeepaliveTimer = setInterval(async () => {
       try {
-        if (Date.now() - this.lastOpenOrderSyncAt >= 300_000) {
-          this.lastOpenOrderSyncAt = Date.now();
-          await this.syncOpenOrderSymbols();
-        }
         if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
         const nowEpoch = Math.floor(Date.now() / 1000);

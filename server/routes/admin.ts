@@ -52,7 +52,37 @@ import {
 } from '../rbac-device.ts';
 
 const router = Router();
+router.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
 router.use(adminRbacDevicesRouter);
+
+const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ALLOWED_USER_ROLES = new Set(['user', 'trader', 'admin', 'owner']);
+const ALLOWED_USER_STATUSES = new Set(['active', 'suspended', 'closed', 'deactivated']);
+
+function parsePositiveIntId(raw: unknown): number | null {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function isSafeHttpUrl(raw: unknown): boolean {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function csvSafeCell(v: unknown): string {
+  const s = String(v ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
 
 const ADMIN_ORDER_COLS = `vo.id, vo.user_id, vo.symbol, vo.side, vo.contract_type, vo.lots, vo.stake, vo.multiplier, vo.entry_price, vo.current_price, vo.exit_price, vo.payout, vo.gross_payout, vo.pnl, vo.net_profit, vo.sl_usd, vo.tp_usd, vo.sl_price, vo.tp_price, vo.barrier, vo.target_digit, vo.duration, vo.duration_unit, vo.execution_mode, vo.connected_account_id, vo.account_mode, vo.source, vo.strategy_key, vo.timeframe, vo.notes, vo.quantum_prediction_id, vo.original_predicted_digit, vo.original_contract_type, vo.actual_settlement_digit, vo.settlement_status, vo.deriv_contract_id, vo.run_id, vo.is_demo_simulated, vo.execution_error, vo.status, vo.opened_at, vo.closed_at`;
 const BOT_STRATEGY_COLS = `id, name, slug, category, symbol, contract_type, description, win_rate_est, rating, is_premium, is_active, config_json, updated_at, created_at`;
@@ -679,22 +709,29 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
 router.put('/admin/settings/admin-credentials', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   if (!checkReauthHeader(req, res)) return;
   const { email, password, full_name } = req.body || {};
-  if (email) {
-    await execute('UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2', [
-      String(email).trim().toLowerCase(),
-      req.user!.id,
-    ]);
+  if (email !== undefined && String(email).trim() !== '') {
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (!ADMIN_EMAIL_RE.test(cleanEmail)) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    await execute('UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2', [cleanEmail, req.user!.id]);
   }
-  if (full_name) {
+  if (full_name !== undefined && String(full_name).trim() !== '') {
     await execute('UPDATE users SET full_name = $1, updated_at = NOW() WHERE id = $2', [
-      String(full_name),
+      String(full_name).trim().slice(0, 120),
       req.user!.id,
     ]);
   }
-  if (password) {
+  if (password !== undefined && String(password) !== '') {
+    if (String(password).length < 8) {
+      res.status(400).json({ error: 'Admin password must be at least 8 characters.' });
+      return;
+    }
     const hash = await hashPasswordArgon2id(String(password));
     await execute('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [hash, req.user!.id]);
   }
+  invalidateAuthUserCache(req.user!.id);
   await logAdminAction(req.user!.id, 'update_admin_credentials', 'users', String(req.user!.id));
   res.json({ ok: true });
 });
@@ -907,6 +944,24 @@ router.put('/admin/commissions/config', requireDb, requireAdmin, requireSuperAdm
       return;
     }
   }
+  if (affiliateLink !== undefined && String(affiliateLink).trim() !== '' && !isSafeHttpUrl(affiliateLink)) {
+    res.status(400).json({ error: 'Affiliate link must be a valid http(s) URL.' });
+    return;
+  }
+  if (markupPercentage !== undefined) {
+    const mp = Number(markupPercentage);
+    if (!Number.isFinite(mp) || mp < 0 || mp > 50) {
+      res.status(400).json({ error: 'Markup percentage must be between 0 and 50.' });
+      return;
+    }
+  }
+  if (affiliateTierRate !== undefined) {
+    const atr = Number(affiliateTierRate);
+    if (!Number.isFinite(atr) || atr < 0 || atr > 100) {
+      res.status(400).json({ error: 'Affiliate tier rate must be between 0 and 100.' });
+      return;
+    }
+  }
   const current = await getSetting<any>('commissions', {});
   const updated = {
     ...current,
@@ -1018,7 +1073,7 @@ router.get('/admin/users/export', requireDb, requireAdmin, requirePermission('us
     return;
   }
 
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const esc = csvSafeCell;
   const lines = [
     ['ID', 'Email', 'Full Name', 'Client ID', 'Status', 'Currency', 'Demo Main USD', 'Real Main USD', 'Ownership Status', 'Originating Device ID', 'Last Login'].join(','),
     ...rows.map((r: any) => {
@@ -1178,7 +1233,11 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
 });
 
 router.get('/admin/users/:id/activity', requireDb, requireAdmin, requirePermission('users.view'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'view_user_activity'))) return;
   const [user, accounts, orders, transactions] = await Promise.all([
     queryOne(
@@ -1227,9 +1286,10 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
   if (!(await assertAdminCanAccessClient(req, res, targetUserId, 'adjust_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
 
+  const rawAmt = Number(amount);
   const amountCents = toCents(amount);
-  if (Number.isNaN(Number(amount)) || amountCents < 0 || (operation !== 'set' && amountCents <= 0)) {
-    res.status(400).json({ error: 'Valid userId and positive adjustment amount are required' });
+  if (!Number.isFinite(rawAmt) || amountCents < 0 || rawAmt > 100_000_000 || (operation !== 'set' && amountCents <= 0)) {
+    res.status(400).json({ error: 'Valid userId and positive finite adjustment amount are required' });
     return;
   }
 
@@ -1384,7 +1444,11 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
 
 router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'edit_user'))) return;
 
   const {
@@ -1666,14 +1730,31 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
 });
 
 router.patch('/admin/users/:id/role', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
-  const role = String(req.body?.role || 'user');
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
+  if (id === req.user!.id) {
+    res.status(400).json({ error: 'Cannot change your own administrator role.' });
+    return;
+  }
+  if (!checkReauthHeader(req, res)) return;
+  const role = String(req.body?.role || 'user').trim().toLowerCase();
+  if (!ALLOWED_USER_ROLES.has(role)) {
+    res.status(400).json({ error: 'Invalid user role specified.' });
+    return;
+  }
   const prev = await queryOne<{ role: string }>('SELECT role FROM users WHERE id = $1', [id]);
+  if (!prev) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
   await execute('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, id]);
   invalidateAuthUserCache(id);
   invalidateAdminSecurityCaches({ adminUserId: id });
   await logAdminAction(req.user!.id, 'update_user_role', 'users', String(id), { role }, {
-    previousValue: prev?.role || '',
+    previousValue: prev.role,
     newValue: role,
     ipAddress: reqIp(req),
     actionResult: 'success',
@@ -1682,17 +1763,29 @@ router.patch('/admin/users/:id/role', requireDb, requireAdmin, requireSuperAdmin
 });
 
 router.patch('/admin/users/:id/status', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'update_user_status'))) return;
-  const status = String(req.body?.status || 'active');
+  const status = String(req.body?.status || 'active').trim().toLowerCase();
+  if (!ALLOWED_USER_STATUSES.has(status)) {
+    res.status(400).json({ error: 'Invalid user status specified.' });
+    return;
+  }
   if (status === 'suspended' || status === 'closed') {
     if (!checkReauthHeader(req, res)) return;
   }
   const prev = await queryOne<{ status: string }>('SELECT status FROM users WHERE id = $1', [id]);
+  if (!prev) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
   await execute('UPDATE users SET status = $1, updated_at = NOW() WHERE id = $2', [status, id]);
   invalidateAuthUserCache(id);
   await logAdminAction(req.user!.id, 'update_user_status', 'users', String(id), { status }, {
-    previousValue: prev?.status || '',
+    previousValue: prev.status,
     newValue: status,
     ipAddress: reqIp(req),
     actionResult: 'success',
@@ -1701,7 +1794,11 @@ router.patch('/admin/users/:id/status', requireDb, requireAdmin, requirePermissi
 });
 
 router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'freeze_user_trading'))) return;
   if (!checkReauthHeader(req, res)) return;
   const { trading_suspended, locked_until } = req.body || {};
@@ -1737,12 +1834,17 @@ router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, require
 });
 
 router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'update_virtual_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
+  const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
-  if (Number.isNaN(Number(req.body?.balance)) || nextCents < 0) {
-    res.status(400).json({ error: 'Valid non-negative balance is required' });
+  if (!Number.isFinite(rawBal) || nextCents < 0 || rawBal > 100_000_000) {
+    res.status(400).json({ error: 'Valid non-negative finite balance is required' });
     return;
   }
   const balance = fromCents(nextCents);
@@ -1826,12 +1928,17 @@ router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, requir
 });
 
 router.patch('/admin/users/:id/real-balance', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'update_real_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
+  const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
-  if (Number.isNaN(Number(req.body?.balance)) || nextCents < 0) {
-    res.status(400).json({ error: 'Valid non-negative Real balance is required' });
+  if (!Number.isFinite(rawBal) || nextCents < 0 || rawBal > 100_000_000) {
+    res.status(400).json({ error: 'Valid non-negative finite Real balance is required' });
     return;
   }
   const balance = fromCents(nextCents);
@@ -2275,7 +2382,11 @@ router.post('/admin/users/bulk-sync-deriv', requireDb, requireAdmin, requirePerm
 });
 
 router.post('/admin/users/:id/sync-deriv', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'sync_user_deriv_accounts'))) return;
   const rawMode = String(req.body?.mode || 'all').toLowerCase();
   const modeFilter: 'all' | 'real' | 'demo' =
@@ -2297,7 +2408,11 @@ router.post('/admin/users/:id/sync-deriv', requireDb, requireAdmin, requirePermi
 });
 
 router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (!(await assertAdminCanAccessClient(req, res, id, 'toggle_trading_mode_lock'))) return;
   const mode: 'real' | 'demo' = req.body?.mode === 'real' ? 'real' : 'demo';
   const locked = Boolean(req.body?.locked);
@@ -2358,17 +2473,26 @@ router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, requ
 });
 
 router.delete('/admin/users/:id', requireDb, requireAdmin, requirePermission('users.delete'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
   if (id === req.user!.id) {
     res.status(400).json({ error: 'Cannot delete currently signed-in owner account' });
     return;
   }
   if (!(await assertAdminCanAccessClient(req, res, id, 'delete_user'))) return;
+  if (!checkReauthHeader(req, res)) return;
   const prev = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [id]);
+  if (!prev) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
   await execute('DELETE FROM users WHERE id = $1', [id]);
   invalidateAuthUserCache(id);
-  await logAdminAction(req.user!.id, 'delete_user', 'users', String(id), { email: prev?.email }, {
-    previousValue: prev?.email || '',
+  await logAdminAction(req.user!.id, 'delete_user', 'users', String(id), { email: prev.email }, {
+    previousValue: prev.email,
     newValue: 'deleted',
     ipAddress: reqIp(req),
     actionResult: 'success',
@@ -2434,7 +2558,11 @@ router.post('/admin/connected-accounts/connect', requireDb, requireAdmin, requir
 });
 
 router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const accOwner = await queryOne<{ user_id: number }>('SELECT user_id FROM connected_accounts WHERE id = $1', [id]);
   if (!accOwner) {
     res.status(404).json({ error: 'Connected account not found' });
@@ -2442,11 +2570,12 @@ router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, r
   }
   if (!(await assertAdminCanAccessClient(req, res, accOwner.user_id, 'adjust_account_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
+  const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
   const currency = req.body?.currency ? String(req.body.currency).trim().toUpperCase() : null;
 
-  if (Number.isNaN(Number(req.body?.balance)) || nextCents < 0) {
-    res.status(400).json({ error: 'Valid non-negative balance is required' });
+  if (!Number.isFinite(rawBal) || nextCents < 0 || rawBal > 100_000_000) {
+    res.status(400).json({ error: 'Valid non-negative finite balance is required' });
     return;
   }
   const balance = fromCents(nextCents);
@@ -2667,7 +2796,11 @@ router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, r
 
 router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const { account_type, currency, balance } = req.body || {};
 
   const existing = await queryOne<any>(
@@ -2690,7 +2823,7 @@ router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePe
       ? String(currency).trim().toUpperCase().slice(0, 8)
       : existing.currency;
   const nextBal =
-    balance !== undefined && !Number.isNaN(Number(balance)) && toCents(balance) >= 0
+    balance !== undefined && Number.isFinite(Number(balance)) && toCents(balance) >= 0 && Number(balance) <= 100_000_000
       ? fromCents(toCents(balance))
       : null;
 
@@ -2895,7 +3028,11 @@ router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePe
 });
 
 router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const nextStatus = String(req.body?.status || '').toLowerCase();
   if (!['active', 'frozen', 'disconnected', 'revoked'].includes(nextStatus)) {
     res.status(400).json({ error: 'Invalid account status' });
@@ -2929,7 +3066,11 @@ router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, re
 });
 
 router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
 
   const currentAcc = await queryOne<any>(
     'SELECT id, user_id, deriv_login_id, deriv_account_id, is_virtual, account_type, platform FROM connected_accounts WHERE id = $1',
@@ -3105,7 +3246,11 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, requi
 });
 
 router.patch('/admin/connected-accounts/:id/real-trading', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const currentAcc = await queryOne<any>(
     'SELECT id, user_id, deriv_login_id, is_virtual, balance_locked_by_admin FROM connected_accounts WHERE id = $1',
     [id]
@@ -3163,7 +3308,11 @@ router.patch('/admin/connected-accounts/:id/real-trading', requireDb, requireAdm
 });
 
 router.post('/admin/connected-accounts/:id/disconnect', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const acc = await queryOne<{ user_id: number }>('SELECT user_id FROM connected_accounts WHERE id = $1', [id]);
   if (!acc) {
     res.status(404).json({ error: 'Connected account not found' });
@@ -3176,7 +3325,11 @@ router.post('/admin/connected-accounts/:id/disconnect', requireDb, requireAdmin,
 });
 
 router.post('/admin/connected-accounts/:id/revoke', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const acc = await queryOne<{ user_id: number }>('SELECT user_id FROM connected_accounts WHERE id = $1', [id]);
   if (!acc) {
     res.status(404).json({ error: 'Connected account not found' });
@@ -3190,7 +3343,11 @@ router.post('/admin/connected-accounts/:id/revoke', requireDb, requireAdmin, req
 });
 
 router.delete('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const acc = await queryOne<{ user_id: number }>('SELECT user_id FROM connected_accounts WHERE id = $1', [id]);
   if (!acc) {
     res.status(404).json({ error: 'Connected account not found' });
@@ -3235,7 +3392,11 @@ router.post('/admin/strategies', requireDb, requireAdmin, requirePermission('str
 });
 
 router.patch('/admin/strategies/:id', requireDb, requireAdmin, requirePermission('strategies.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid strategy ID required' });
+    return;
+  }
   const b = req.body || {};
   const strategy = await queryOne<any>(
     `UPDATE bot_strategies SET
@@ -3266,13 +3427,21 @@ router.patch('/admin/strategies/:id', requireDb, requireAdmin, requirePermission
       id,
     ]
   );
+  if (!strategy) {
+    res.status(404).json({ error: 'Strategy not found' });
+    return;
+  }
   invalidateBotStrategiesCache();
   await logAdminAction(req.user!.id, 'update_strategy', 'bot_strategies', String(id));
   res.json({ strategy });
 });
 
 router.delete('/admin/strategies/:id', requireDb, requireAdmin, requirePermission('strategies.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid strategy ID required' });
+    return;
+  }
   await execute('DELETE FROM bot_strategies WHERE id = $1', [id]);
   invalidateBotStrategiesCache();
   await logAdminAction(req.user!.id, 'delete_strategy', 'bot_strategies', String(id));
@@ -3405,7 +3574,7 @@ router.get('/admin/trades/export', requireDb, requireAdmin, requirePermission('r
     actorRole: ctx.adminRoleSlug,
   });
 
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const esc = csvSafeCell;
   const lines = [
     ['Order ID', 'Trader Email', 'Symbol', 'Side', 'Mode', 'Stake', 'Entry Price', 'Exit Price', 'P/L', 'Status', 'Opened At'].join(','),
     ...orders.map((o: any) =>
@@ -3430,7 +3599,11 @@ router.get('/admin/trades/export', requireDb, requireAdmin, requirePermission('r
 });
 
 router.patch('/admin/orders/:id', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid order ID required' });
+    return;
+  }
   const { notes, status, exit_price, pnl, stake } = req.body || {};
   const existing = await queryOne<any>('SELECT id, user_id, status, notes FROM virtual_orders WHERE id = $1', [id]);
   if (!existing) {
@@ -3484,7 +3657,11 @@ router.patch('/admin/orders/:id', requireDb, requireAdmin, requirePermission('cl
 });
 
 router.post('/admin/orders/:id/close', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
-  const orderId = Number(req.params.id);
+  const orderId = parsePositiveIntId(req.params.id);
+  if (!orderId) {
+    res.status(400).json({ error: 'Valid order ID required' });
+    return;
+  }
   const existing = await queryOne<{ id: number; user_id: number }>('SELECT id, user_id FROM virtual_orders WHERE id = $1', [orderId]);
   if (!existing) {
     res.status(404).json({ error: 'Order not found' });

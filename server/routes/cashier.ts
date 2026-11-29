@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool, query, queryOne, execute, requireDb, addNotification } from '../db.ts';
 import { randomId, decryptToken } from '../crypto.ts';
@@ -5,6 +6,7 @@ import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middl
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
 
 const router = Router();
+const MAX_CASHIER_AMOUNT = 10_000_000;
 
 type ModeKey = 'real' | 'demo';
 type WalletBucket = 'main_usd' | 'options' | 'mt5_standard' | 'mt5_gold' | 'exchange_usdt';
@@ -258,8 +260,8 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
   } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
-  if (Number.isNaN(amt) || amt <= 0) {
-    res.status(400).json({ error: 'Deposit amount must be positive' });
+  if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Deposit amount must be positive and within allowed limits' });
     return;
   }
 
@@ -386,7 +388,7 @@ router.post('/cashier/withdraw/request-code', requireDb, requireAuth, async (req
     }
   }
 
-  const demoCode = String(Math.floor(100000 + Math.random() * 900000));
+  const demoCode = String(crypto.randomInt(100000, 1000000));
   await addNotification(
     req.user!.id,
     'Withdrawal Verification Code',
@@ -404,8 +406,8 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
   const { amount, currency = 'USD', method = 'Bank / E-Wallet', verification_code, accountMode = 'demo' } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
-  if (Number.isNaN(amt) || amt <= 0) {
-    res.status(400).json({ error: 'Withdrawal amount must be positive' });
+  if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Withdrawal amount must be positive and within allowed limits' });
     return;
   }
 
@@ -554,8 +556,8 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
   }
 
   const amt = Number(amount);
-  if (Number.isNaN(amt) || amt <= 0) {
-    res.status(400).json({ error: 'Transfer amount must be positive' });
+  if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Transfer amount must be positive and within allowed limits' });
     return;
   }
 
@@ -876,8 +878,8 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
   const { paymentagent_loginid, amount, currency = 'USD', verification_code, accountMode = 'demo' } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
-  if (!paymentagent_loginid || Number.isNaN(amt) || amt <= 0) {
-    res.status(400).json({ error: 'Agent ID and valid amount are required' });
+  if (!paymentagent_loginid || !Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Agent ID and valid bounded amount are required' });
     return;
   }
 
@@ -1013,8 +1015,8 @@ router.post('/cashier/p2p/orders', requireDb, requireAuth, async (req: AuthReque
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
   const p2pType = String(type).toLowerCase() === 'sell' ? 'sell' : 'buy';
-  if (!advert_id || Number.isNaN(amt) || amt <= 0) {
-    res.status(400).json({ error: 'Advert ID and positive amount required' });
+  if (!advert_id || !Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Advert ID and valid positive amount required' });
     return;
   }
 

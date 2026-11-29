@@ -379,17 +379,17 @@ async function main() {
       assert(predA.source_tick_timestamp);
       const srcMs = new Date(predA.source_tick_timestamp).getTime();
       const expMs = new Date(predA.expires_at).getTime();
-      assert.equal(Math.round((expMs - srcMs) / 1000), 300, 'Expiry must equal source_tick_timestamp + 300s');
+      assert.equal(Math.round((expMs - srcMs) / 1000), 90, 'Expiry must equal source_tick_timestamp + 90s');
     });
 
-    await runTest(5, 'Prediction', 'Prediction remains valid for 5 minutes from source tick', async () => {
+    await runTest(5, 'Prediction', 'Prediction remains valid for 90s (1m 30s) from source tick', async () => {
       const check = await apiReq(baseUrl, 'GET', `/api/quantum/predictions/${predA.prediction_id}`, { token: tokenA });
       assert.equal(check.status, 200);
       assert.equal(check.json.prediction.execution_eligibility, 'VALID');
-      assert(check.json.prediction.remainingSeconds > 200);
+      assert(check.json.prediction.remainingSeconds > 60 && check.json.prediction.remainingSeconds <= 90);
     });
 
-    await runTest(6, 'Prediction', 'Expired prediction (>5 min) is rejected and preserved in DB', async () => {
+    await runTest(6, 'Prediction', 'Expired prediction (>90s) is rejected for manual sync and preserved in DB', async () => {
       const rOld = await apiReq(baseUrl, 'POST', '/api/quantum/scan', {
         token: tokenA,
         body: { symbol: '1HZ100V', stake: 1, contractType: 'DIGITMATCH', targetDigit: '7', analysisMode: 'digit' },
@@ -397,8 +397,8 @@ async function main() {
       const oldPredId = rOld.json.prediction.prediction_id;
       await execute(
         `UPDATE quantum_predictions
-         SET source_tick_timestamp = NOW() - INTERVAL '6 minutes',
-             expires_at = NOW() - INTERVAL '1 minute'
+         SET source_tick_timestamp = NOW() - INTERVAL '2 minutes',
+             expires_at = NOW() - INTERVAL '30 seconds'
          WHERE prediction_id = $1`,
         [oldPredId]
       );
@@ -1150,7 +1150,7 @@ async function main() {
         [userB.id]
       );
 
-      // Fresh 5-min prediction for User B
+      // Fresh 90s (1m 30s) prediction for User B
       const scanRes = await apiReq(baseUrl, 'POST', '/api/quantum/scan', {
         token: tokenB,
         body: { symbol: '1HZ100V', contractType: 'DIGITMATCH', stake: 2, duration: 1, durationUnit: 't', analysisMode: 'digit' },
@@ -1224,7 +1224,7 @@ async function main() {
       assert.equal(Number(Number(updatedAcc.balance).toFixed(2)), Number((500 + totalNet).toFixed(2)));
     });
 
-    await runTest(48, 'Execution', 'Directional CALL contract matched with 5-min prediction adjusts exit price upward with predicted last digit', async () => {
+    await runTest(48, 'Execution', 'Directional CALL contract matched with 90s prediction adjusts exit price upward with predicted last digit', async () => {
       // Clear any previous scan for User A or scan fresh and inspect its predicted_digit
       const scanRes = await apiReq(baseUrl, 'POST', '/api/quantum/scan', {
         token: tokenA,

@@ -113,8 +113,6 @@ export function extractRawToken(req: Request, allowAdminCookie = false): { token
     const t = header.slice(7).trim();
     if (t) return { token: t, viaCookie: false };
   }
-  const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-  if (queryToken) return { token: queryToken, viaCookie: false };
   if (allowAdminCookie) {
     const cookies = parseCookies(req.headers.cookie);
     if (cookies[ADMIN_SESSION_COOKIE]) return { token: cookies[ADMIN_SESSION_COOKIE], viaCookie: true };

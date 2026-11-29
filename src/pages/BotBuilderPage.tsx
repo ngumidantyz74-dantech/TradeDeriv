@@ -490,7 +490,9 @@ export const BotBuilderPage: React.FC = () => {
       fetchServerEmailPredictions();
     };
 
-    const pollTimer = setInterval(fetchServerEmailPredictions, 12000);
+    const pollTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') fetchServerEmailPredictions();
+    }, 30000);
     window.addEventListener('storage', onStorage);
     window.addEventListener('td:quantum_prediction', onWsQuantumPrediction);
     window.addEventListener('focus', onFocusOrVisible);
@@ -663,7 +665,9 @@ export const BotBuilderPage: React.FC = () => {
   // Lightweight fallback sync only; live trade & status updates stream immediately via /ws
   useEffect(() => {
     pollStatus();
-    const timer = setInterval(pollStatus, isBotRunning ? 3500 : 7500);
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') pollStatus();
+    }, isBotRunning ? 4000 : 25000);
     return () => clearInterval(timer);
   }, [pollStatus, isBotRunning]);
 
@@ -693,7 +697,9 @@ export const BotBuilderPage: React.FC = () => {
         .catch(() => {});
     };
     load();
-    const id = setInterval(load, 2500);
+    const id = setInterval(() => {
+      if (document.visibilityState !== 'hidden') load();
+    }, 3000);
     return () => {
       active = false;
       clearInterval(id);
@@ -818,7 +824,7 @@ export const BotBuilderPage: React.FC = () => {
       const parsedTp = Number(resolvedTpRaw);
       const parsedSl = Number(resolvedSlRaw);
 
-      const resolvedPredictionId =
+      let resolvedPredictionId =
         overrides?.quantumPredictionId !== undefined
           ? overrides.quantumPredictionId
           : xmlState.quantumPredictionId ??
@@ -828,7 +834,7 @@ export const BotBuilderPage: React.FC = () => {
               ? sameEmailPrediction.predictionId
               : null);
 
-      // Block executing an explicitly locked prediction if its 5-minute window has expired
+      // When a 90s (1m 30s) prediction has expired, clear the prediction lock and start gambling instantly
       if (resolvedPredictionId) {
         const matchingPred =
           sameEmailPrediction && sameEmailPrediction.predictionId === resolvedPredictionId
@@ -840,9 +846,8 @@ export const BotBuilderPage: React.FC = () => {
           matchingPred?.eligibility === 'EXPIRED' ||
           (Number.isFinite(expMs) && expMs <= Date.now());
         if (explicitExpired) {
-          showToast('Prediction EXPIRED after 5 minutes. Run a new Quantum scan without digit substitution.', 'error');
-          setSubmitting(false);
-          return;
+          resolvedPredictionId = null;
+          showToast('Prediction expired (>1m 30s) — starting instant gamble.', 'info');
         }
       }
 

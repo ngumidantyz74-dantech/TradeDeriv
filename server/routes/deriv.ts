@@ -42,6 +42,19 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+function safeInlineJson(val: unknown): string {
+  return JSON.stringify(val)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function parsePositiveIntId(raw: unknown): number | null {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 export function isVirtualDerivAccount(
   loginId: string,
   accountType = '',
@@ -579,9 +592,9 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
     if (error) {
       const safeErr = escapeHtml(error_description || error);
       res.status(400).send(
-        `<html><body style="font-family:sans-serif;padding:24px;"><h3>Deriv Authorization Cancelled</h3><p>${safeErr}</p><script>if(window.opener){window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${JSON.stringify(
+        `<html><body style="font-family:sans-serif;padding:24px;"><h3>Deriv Authorization Cancelled</h3><p>${safeErr}</p><script>if(window.opener){try{window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${safeInlineJson(
           String(error_description || error)
-        )}},'*');setTimeout(()=>window.close(),1200);}</script></body></html>`
+        )}},window.location.origin);}catch(e){}setTimeout(()=>window.close(),1200);}</script></body></html>`
       );
       return;
     }
@@ -678,14 +691,14 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
         appId: getActiveDerivAppId(),
       });
 
-      const nextUrl = `/?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
+      const nextUrl = `/#?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
       res.send(`
         <html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;">
           <p>Connected ${entries.length} Deriv account(s). Redirecting back to trading workspace...</p>
           <script>
-            var nextUrl = ${JSON.stringify(nextUrl)};
+            var nextUrl = ${safeInlineJson(nextUrl)};
             if (window.opener) {
-              try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${JSON.stringify(jwtToken)} }, window.location.origin); } catch (e) {}
+              try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${safeInlineJson(jwtToken)} }, window.location.origin); } catch (e) {}
               try { window.close(); } catch (e) {}
               setTimeout(function () { window.location.replace(nextUrl); }, 350);
             } else {
@@ -958,14 +971,14 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       appId,
     });
 
-    const nextUrl = `/?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
+    const nextUrl = `/#?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
     res.send(`
       <html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;">
         <p>Deriv connected! Redirecting back to trading workspace...</p>
         <script>
-          var nextUrl = ${JSON.stringify(nextUrl)};
+          var nextUrl = ${safeInlineJson(nextUrl)};
           if (window.opener) {
-            try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${JSON.stringify(jwtToken)} }, window.location.origin); } catch (e) {}
+            try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${safeInlineJson(jwtToken)} }, window.location.origin); } catch (e) {}
             try { window.close(); } catch (e) {}
             setTimeout(function () { window.location.replace(nextUrl); }, 350);
           } else {
@@ -979,9 +992,9 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
     res.status(500).send(
       `<html><body style="font-family:sans-serif;padding:24px;"><h3>Connection Error</h3><p>${escapeHtml(
         msg
-      )}</p><script>if(window.opener){window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${JSON.stringify(
+      )}</p><script>if(window.opener){try{window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${safeInlineJson(
         msg
-      )}},'*');}</script></body></html>`
+      )}},window.location.origin);}catch(e){}}</script></body></html>`
     );
   }
 }
@@ -1142,7 +1155,7 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
         toName: user.full_name,
         template: 'connection_status',
         subject: `Deriv Account ${derivLoginId} Connected`,
-        htmlContent: `<p>Your Deriv account <strong>${derivLoginId}</strong> (${currency}) has been linked to TradeDeriv.</p>`,
+        htmlContent: `<p>Your Deriv account <strong>${escapeHtml(derivLoginId)}</strong> (${escapeHtml(currency)}) has been linked to TradeDeriv.</p>`,
       });
     }
 
@@ -1230,7 +1243,11 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
 });
 
 router.post('/deriv/accounts/:id/sync', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const accId = Number(req.params.id);
+  const accId = parsePositiveIntId(req.params.id);
+  if (!accId) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const acc = await queryOne<{ id: number; is_virtual: boolean; balance_locked_by_admin: boolean }>(
     'SELECT id, is_virtual, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE id = $1 AND user_id = $2',
     [accId, req.user!.id]
@@ -1280,7 +1297,11 @@ router.post('/deriv/accounts/:id/sync', requireDb, requireAuth, async (req: Auth
 });
 
 router.post('/deriv/accounts/:id/disconnect', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const accId = Number(req.params.id);
+  const accId = parsePositiveIntId(req.params.id);
+  if (!accId) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   await execute("UPDATE connected_accounts SET status = 'disconnected', updated_at = NOW() WHERE id = $1 AND user_id = $2", [
     accId,
     req.user!.id,
@@ -1290,7 +1311,11 @@ router.post('/deriv/accounts/:id/disconnect', requireDb, requireAuth, async (req
 });
 
 router.post('/deriv/accounts/:id/revoke', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const accId = Number(req.params.id);
+  const accId = parsePositiveIntId(req.params.id);
+  if (!accId) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   await execute("UPDATE connected_accounts SET status = 'revoked', updated_at = NOW() WHERE id = $1 AND user_id = $2", [
     accId,
     req.user!.id,
@@ -1304,7 +1329,11 @@ router.post('/deriv/accounts/:id/revoke', requireDb, requireAuth, async (req: Au
 });
 
 router.get('/deriv/statement/:accountId', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const accId = Number(req.params.accountId);
+  const accId = parsePositiveIntId(req.params.accountId);
+  if (!accId) {
+    res.status(400).json({ error: 'Valid account ID required' });
+    return;
+  }
   const acc = await queryOne<{ id: number }>(
     'SELECT id FROM connected_accounts WHERE id = $1 AND user_id = $2',
     [accId, req.user!.id]

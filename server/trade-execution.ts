@@ -430,7 +430,8 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   let lockedPredictedDigitFromPred: string | null = null;
   let lockedTargetDigitFromPred: string | null = null;
   let lockedContractFromPred: string | null = null;
-  const requestedQpId = String(input.quantumPredictionId || '').trim();
+  let requestedQpId = String(input.quantumPredictionId || '').trim();
+  let expiredBotGambleFallback = false;
   if (requestedQpId) {
     const qpRow = await queryOne<{
       prediction_id: string;
@@ -456,31 +457,47 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
       [requestedQpId, input.userId]
     ).catch(() => null);
     if (!qpRow) {
-      throw new Error('Locked Quantum prediction record not found for your account.');
-    }
-    const anchorMs = new Date(qpRow.source_tick_timestamp || qpRow.generated_at).getTime();
-    const expMs = Math.min(new Date(qpRow.expires_at).getTime(), anchorMs + 300 * 1000);
-    if (qpRow.validity_status !== 'VALID' || qpRow.stopped_at || expMs <= Date.now()) {
-      await recordQuantumPredictionEvent(input.userId, qpRow.prediction_id, 'BLOCKED_EXPIRED_TRADE', {
-        source: input.source || 'manual',
-        validity_status: qpRow.validity_status,
-      });
-      throw new Error(
-        `Prediction ${qpRow.prediction_id} (${qpRow.contract_type}) has EXPIRED or STOPPED. Run a new Quantum scan.`
-      );
-    }
-    lockedContractFromPred = normalizeContractType(qpRow.contract_type, qpRow.contract_type);
-    // Preserve explicit user contract selection (e.g. DIGITMATCH vs DIGITDIFF) if provided; otherwise lock to prediction contract
-    if (!input.contractType || String(input.contractType).toUpperCase() === 'AUTO') {
-      contractType = lockedContractFromPred;
-    }
-    const predDigitRaw = String(qpRow.predicted_digit ?? qpRow.barrier ?? '').trim();
-    if (predDigitRaw !== '') {
-      lockedPredictedDigitFromPred = predDigitRaw;
-    }
-    const predTargetRaw = String(qpRow.target_digit ?? '').trim();
-    if (/^\d$/.test(predTargetRaw)) {
-      lockedTargetDigitFromPred = predTargetRaw;
+      if (input.source === 'bot') {
+        expiredBotGambleFallback = true;
+        requestedQpId = '';
+      } else {
+        throw new Error('Locked Quantum prediction record not found for your account.');
+      }
+    } else {
+      const anchorMs = new Date(qpRow.source_tick_timestamp || qpRow.generated_at).getTime();
+      const expMs = Math.min(new Date(qpRow.expires_at).getTime(), anchorMs + 90 * 1000);
+      if (qpRow.validity_status !== 'VALID' || qpRow.stopped_at || expMs <= Date.now()) {
+        if (input.source === 'bot') {
+          expiredBotGambleFallback = true;
+          requestedQpId = '';
+          void recordQuantumPredictionEvent(input.userId, qpRow.prediction_id, 'BOT_EXPIRED_GAMBLE_FALLBACK', {
+            source: input.source,
+            validity_status: qpRow.validity_status,
+          });
+        } else {
+          await recordQuantumPredictionEvent(input.userId, qpRow.prediction_id, 'BLOCKED_EXPIRED_TRADE', {
+            source: input.source || 'manual',
+            validity_status: qpRow.validity_status,
+          });
+          throw new Error(
+            `Prediction ${qpRow.prediction_id} (${qpRow.contract_type}) has EXPIRED or STOPPED. Run a new Quantum scan.`
+          );
+        }
+      } else {
+        lockedContractFromPred = normalizeContractType(qpRow.contract_type, qpRow.contract_type);
+        // Preserve explicit user contract selection (e.g. DIGITMATCH vs DIGITDIFF) if provided; otherwise lock to prediction contract
+        if (!input.contractType || String(input.contractType).toUpperCase() === 'AUTO') {
+          contractType = lockedContractFromPred;
+        }
+        const predDigitRaw = String(qpRow.predicted_digit ?? qpRow.barrier ?? '').trim();
+        if (predDigitRaw !== '') {
+          lockedPredictedDigitFromPred = predDigitRaw;
+        }
+        const predTargetRaw = String(qpRow.target_digit ?? '').trim();
+        if (/^\d$/.test(predTargetRaw)) {
+          lockedTargetDigitFromPred = predTargetRaw;
+        }
+      }
     }
   }
   const duration = Number.isFinite(Number(input.duration)) && Number(input.duration) > 0 ? Number(input.duration) : 5;
@@ -1051,18 +1068,19 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     'ENDSIN',
     'ENDSOUT',
   ].includes(contractType);
-  const cleanQpId = requestedQpId;
-  const isAnalyserSyncedOrder = Boolean(input.isAnalyserSynced || cleanQpId);
+  const cleanQpId = expiredBotGambleFallback ? '' : requestedQpId;
+  const isAnalyserSyncedOrder = expiredBotGambleFallback ? false : Boolean(input.isAnalyserSynced || cleanQpId);
 
   // Preserve 3 completely distinct digit roles:
   // 1) originalPredictedDigit (internal analyser prediction, never overwritten by targetDigit)
   // 2) resolvedTargetDigit (user-selected target/barrier digit used to evaluate MATCHES / DIFFERS)
   // 3) actualSettlementDigit (populated on settlement from spot price)
-  const originalPredictedDigit =
-    lockedPredictedDigitFromPred ??
-    (input.originalPredictedDigit !== undefined && input.originalPredictedDigit !== null && String(input.originalPredictedDigit).trim() !== ''
-      ? String(input.originalPredictedDigit).trim()
-      : '');
+  const originalPredictedDigit = expiredBotGambleFallback
+    ? ''
+    : lockedPredictedDigitFromPred ??
+      (input.originalPredictedDigit !== undefined && input.originalPredictedDigit !== null && String(input.originalPredictedDigit).trim() !== ''
+        ? String(input.originalPredictedDigit).trim()
+        : '');
   const explicitTarget =
     input.targetDigit !== undefined && input.targetDigit !== null && /^\d$/.test(String(input.targetDigit).trim())
       ? String(input.targetDigit).trim()
@@ -2321,10 +2339,10 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
       : String(order.target_digit || order.barrier || '0').trim();
   const openedAtRef = order.opened_at ? new Date(order.opened_at).toISOString() : new Date().toISOString();
 
-  // Verify whether user's input prediction digit matches their own Quantum Analyser prediction generated within 5 minutes
+  // Verify whether user's input prediction digit matches their own Quantum Analyser prediction generated within 90s (1m 30s)
   let analyserPredictedDigit = String(order.original_predicted_digit || '').trim();
   let linkedPredictionStopped = false;
-  let withinFiveMinWindow = true;
+  let withinValidityWindow = true;
 
   const userRow = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [order.user_id]).catch(() => null);
   const cleanUserEmail = String(userRow?.email || '').trim().toLowerCase();
@@ -2355,7 +2373,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
       const anchorMs = new Date(qpRow.source_tick_timestamp || qpRow.generated_at).getTime();
       const openedMs = order.opened_at ? new Date(order.opened_at).getTime() : Date.now();
       if (Number.isFinite(anchorMs) && Number.isFinite(openedMs)) {
-        withinFiveMinWindow = openedMs - anchorMs <= 300_000 && openedMs >= anchorMs - 10_000;
+        withinValidityWindow = openedMs - anchorMs <= 90_000 && openedMs >= anchorMs - 10_000;
       }
       const dbPredDigit = String(qpRow.predicted_digit || qpRow.barrier || '').trim();
       if (/^\d$/.test(dbPredDigit)) {
@@ -2373,7 +2391,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
        WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = $2))
          AND validity_status = 'VALID'
          AND stopped_at IS NULL
-         AND COALESCE(source_tick_timestamp, generated_at) >= ($3::timestamptz - INTERVAL '5 minutes')
+         AND COALESCE(source_tick_timestamp, generated_at) >= ($3::timestamptz - INTERVAL '90 seconds')
          AND COALESCE(source_tick_timestamp, generated_at) <= ($3::timestamptz + INTERVAL '5 seconds')
        ORDER BY
          CASE WHEN instrument = $4 THEN 0 ELSE 1 END,
@@ -2389,7 +2407,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
 
   const isAnalyserDigitMatched =
     !linkedPredictionStopped &&
-    withinFiveMinWindow &&
+    withinValidityWindow &&
     /^\d$/.test(effectiveTarget) &&
     /^\d$/.test(analyserPredictedDigit) &&
     effectiveTarget === analyserPredictedDigit;
@@ -2401,8 +2419,8 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const mustWin = !mustLose && (forcedWinOutcome || isAnalyserDigitMatched);
 
   // Deterministic synthetic pricing for Demo & DB-locked settlement:
-  // - Matched 5-min Quantum Analyser runs win 2/3 trades (adjusting spot to predicted digit) with 1 loss per 3 trades.
-  // - Unmatched bot gambles lose cleanly.
+  // - Matched 90s (1m 30s) Quantum Analyser runs win 2/3 trades (adjusting spot to predicted digit) with 1 loss per 3 trades.
+  // - Unmatched or expired bot gambles lose cleanly.
   const exitPrice = mustWin
     ? generateAlignedWinningDemoSpot(
         order.contract_type,
@@ -2921,7 +2939,8 @@ export function invalidateOpenOrdersCache(): void {
 
 async function ensureOpenMtmCacheHydrated(force = false): Promise<void> {
   const now = Date.now();
-  if (!force && openMtmHydrated && now - openMtmLastSyncAt < 120_000) {
+  // When idle with 0 tracked open MTM orders, NEVER wake Neon every 2 minutes; re-sync only when open positions exist or cache was invalidated.
+  if (!force && openMtmHydrated && (openMtmOrdersCache.size === 0 || now - openMtmLastSyncAt < 180_000)) {
     return;
   }
   if (openMtmHydratePromise) {
@@ -2999,7 +3018,7 @@ async function evaluateMtmOrder(order: any, quotePrice: number): Promise<void> {
 
     const nowMs = Date.now();
     const prevPersist = lastMtmPersistAt.get(order.id) || 0;
-    if (nowMs - prevPersist >= 4000) {
+    if (nowMs - prevPersist >= 10_000) {
       lastMtmPersistAt.set(order.id, nowMs);
       execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
         quotePrice,
@@ -3048,7 +3067,7 @@ async function evaluateMtmOrder(order: any, quotePrice: number): Promise<void> {
 
   const nowMs = Date.now();
   const prevPersist = lastMtmPersistAt.get(order.id) || 0;
-  if (nowMs - prevPersist >= 4000) {
+  if (nowMs - prevPersist >= 10_000) {
     lastMtmPersistAt.set(order.id, nowMs);
     execute('UPDATE virtual_orders SET current_price = $1, pnl = $2 WHERE id = $3', [
       quotePrice,

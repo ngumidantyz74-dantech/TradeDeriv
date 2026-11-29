@@ -39,14 +39,25 @@ router.get('/market/instruments', async (_req, res) => {
     try {
       await ensureDatabaseSchema();
 
-      // Attempt non-blocking live active_symbols refresh at most every 30 minutes
-      if (Date.now() - lastSymbolsSync > 30 * 60 * 1000) {
+      // Attempt non-blocking live active_symbols refresh at most every 6 hours using a single batched UPSERT
+      if (Date.now() - lastSymbolsSync > 6 * 60 * 60 * 1000) {
         lastSymbolsSync = Date.now();
         derivWs
           .request<{ active_symbols?: Array<any> }>({ active_symbols: 'brief' }, 4500)
           .then(async (resp) => {
-            if (!resp?.active_symbols?.length) return;
-            for (const s of resp.active_symbols) {
+            const list = resp?.active_symbols;
+            if (!list?.length) return;
+            const dedup = new Map<string, {
+              symbol: string;
+              display_name: string;
+              category: string;
+              market: string;
+              submarket: string;
+              pip_size: number;
+            }>();
+            for (const s of list) {
+              const sym = String(s?.symbol || '').trim();
+              if (!sym) continue;
               const m = String(s.market || '');
               const cat =
                 m === 'synthetic_index'
@@ -58,18 +69,35 @@ router.get('/market/instruments', async (_req, res) => {
                       : m === 'commodities'
                         ? 'Metals/Cmd'
                         : 'Indices';
-              await execute(
-                `INSERT INTO market_instruments (symbol, display_name, category, market, submarket, pip_size, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, NOW())
-                 ON CONFLICT (symbol) DO UPDATE SET
-                   display_name = EXCLUDED.display_name,
-                   market = EXCLUDED.market,
-                   submarket = EXCLUDED.submarket,
-                   pip_size = EXCLUDED.pip_size,
-                   updated_at = NOW()`,
-                [s.symbol, s.display_name, cat, m, s.submarket || '', Number(s.pip || 0.01)]
-              );
+              dedup.set(sym, {
+                symbol: sym,
+                display_name: String(s.display_name || sym),
+                category: cat,
+                market: m,
+                submarket: String(s.submarket || ''),
+                pip_size: Number(s.pip || 0.01),
+              });
             }
+            const entries = Array.from(dedup.values());
+            if (entries.length === 0) return;
+            const values: unknown[] = [];
+            const placeholders: string[] = [];
+            let idx = 1;
+            for (const item of entries) {
+              placeholders.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, NOW())`);
+              values.push(item.symbol, item.display_name, item.category, item.market, item.submarket, item.pip_size);
+            }
+            await execute(
+              `INSERT INTO market_instruments (symbol, display_name, category, market, submarket, pip_size, updated_at)
+               VALUES ${placeholders.join(', ')}
+               ON CONFLICT (symbol) DO UPDATE SET
+                 display_name = EXCLUDED.display_name,
+                 market = EXCLUDED.market,
+                 submarket = EXCLUDED.submarket,
+                 pip_size = EXCLUDED.pip_size,
+                 updated_at = NOW()`,
+              values
+            );
             invalidateInstrumentsCache();
           })
           .catch(() => {
