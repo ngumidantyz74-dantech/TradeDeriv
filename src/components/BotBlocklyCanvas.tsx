@@ -729,43 +729,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                       className="pointer-events-none absolute left-[24px] -bottom-[7px] w-[34px] h-[9px] bg-[#07516b] rounded-b-[12px] z-10"
                     />
                   </div>
-                  <div className={`border-l-[10px] border-[#07516b] ${state.assignments.length === 0 ? 'min-h-[22px]' : 'space-y-[3px] pb-1 pt-[2px]'}`}>
-                    {state.assignments.map((row) => (
-                      <div
-                        key={row.id}
-                        onClick={(e) => {
-                          if (previewOnly) return;
-                          e.stopPropagation();
-                          setSelectedBlockId(`assign-row-${row.id}`);
-                        }}
-                        className={`bg-[#e2e3e5] dark:bg-[#1E2532] rounded-r-[4px] px-3 py-[5px] flex items-center gap-1.5 text-[12px] text-[#374151] dark:text-slate-200 w-fit cursor-pointer ${selOutline(`assign-row-${row.id}`)}`}
-                      >
-                        <span>set</span>
-                        {renderPillBtn(
-                          `assign-${row.id}`,
-                          row.variable,
-                          row.variable,
-                          availableVariables.map((v) => ({ value: v, label: v })),
-                          (nextVar) =>
-                            onChange((prev) => ({
-                              ...prev,
-                              assignments: prev.assignments.map((item) =>
-                                item.id === row.id ? { ...item, variable: nextVar } : item
-                              ),
-                            }))
-                        )}
-                        <span>to</span>
-                        {renderValuePill(row.value, (nextVal) =>
-                          onChange((prev) => ({
-                            ...prev,
-                            assignments: prev.assignments.map((item) =>
-                              item.id === row.id ? { ...item, value: nextVal } : item
-                            ),
-                          }))
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                  <div className="border-l-[10px] border-[#07516b] min-h-[22px]" />
                 </div>
 
                 {/* Trade options: C-divider */}

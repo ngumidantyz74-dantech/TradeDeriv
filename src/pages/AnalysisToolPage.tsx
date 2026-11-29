@@ -1243,7 +1243,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           durationUnit: botDurationUnit,
           takeProfit: cleanTp,
           stopLoss: cleanSl,
-          maxTrades: 4,
+          maxTrades: 3,
           executionIntervalMs: 3000,
           executionMode: accountMode === 'real' && activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
@@ -1261,14 +1261,14 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         max_stake: Math.max(cleanStake, Number(botMaxStake) || cleanStake * 5),
         take_profit: cleanTp,
         stop_loss: cleanSl,
-        max_trades: 4,
+        max_trades: 3,
         duration: resolvedDuration,
         duration_unit: botDurationUnit,
       }).catch(() => {});
       setBotTelemetry(res.telemetry || null);
       setBotTelemetryForMode(accountMode, res.telemetry || null);
       showToast(
-        `Deriv Bot started (max 4 trades, 3s interval): ${resolvedCt}${resolvedBarrier ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
+        `Deriv Bot started (max 3 trades, 3s interval): ${resolvedCt}${resolvedBarrier ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
         'success'
       );
     } catch (err) {
@@ -2634,7 +2634,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                       className="w-full h-12 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
                     >
                       <Play className="w-4 h-4 fill-white" />
-                      <span>{botBusy ? 'Starting Bot...' : 'Start Bot (Max 4 Trades)'}</span>
+                      <span>{botBusy ? 'Starting Bot...' : 'Start Bot (Max 3 Trades)'}</span>
                     </button>
                   )}
 
@@ -2643,7 +2643,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                       <div className="flex items-center justify-between">
                         <span className="text-[#64748B]">Run Progress</span>
                         <span className="font-mono-num font-bold text-[#0F172A]">
-                          {botTelemetry.wins + botTelemetry.losses} / {Math.min(4, botTelemetry.maxTrades || 4)} ({botTelemetry.wins}W / {botTelemetry.losses}L)
+                          {botTelemetry.wins + botTelemetry.losses} / {Math.min(3, botTelemetry.maxTrades || 3)} ({botTelemetry.wins}W / {botTelemetry.losses}L)
                         </span>
                       </div>
                       <div className="flex items-center justify-between">

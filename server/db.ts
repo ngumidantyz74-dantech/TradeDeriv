@@ -835,7 +835,7 @@ async function runSchemaAndSeed(): Promise<void> {
         take_profit DOUBLE PRECISION NOT NULL DEFAULT 10.0,
         stop_loss DOUBLE PRECISION NOT NULL DEFAULT 5.0,
         max_stake DOUBLE PRECISION NOT NULL DEFAULT 5.0,
-        max_trades INTEGER NOT NULL DEFAULT 4 CHECK (max_trades >= 1 AND max_trades <= 4),
+        max_trades INTEGER NOT NULL DEFAULT 3 CHECK (max_trades >= 1 AND max_trades <= 3),
         auto_trade BOOLEAN NOT NULL DEFAULT FALSE,
         demo_net_profit_pct DOUBLE PRECISION NOT NULL DEFAULT 90.0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -853,7 +853,7 @@ async function runSchemaAndSeed(): Promise<void> {
         status TEXT NOT NULL DEFAULT 'RUNNING',
         completed_trade_count INTEGER NOT NULL DEFAULT 0,
         failed_trade_count INTEGER NOT NULL DEFAULT 0,
-        max_trades INTEGER NOT NULL DEFAULT 4 CHECK (max_trades >= 1 AND max_trades <= 4),
+        max_trades INTEGER NOT NULL DEFAULT 3 CHECK (max_trades >= 1 AND max_trades <= 3),
         pending_order_id INTEGER,
         initial_stake DOUBLE PRECISION NOT NULL DEFAULT 1.0,
         current_stake DOUBLE PRECISION NOT NULL DEFAULT 1.0,
@@ -884,12 +884,12 @@ async function runSchemaAndSeed(): Promise<void> {
           EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', r.tbl, r.conname);
         END LOOP;
       END $$;
-      UPDATE user_dbot_settings SET max_trades = 4 WHERE max_trades IN (3, 5) OR max_trades > 4;
-      UPDATE bot_execution_runs SET max_trades = 4 WHERE max_trades > 4;
-      ALTER TABLE user_dbot_settings ALTER COLUMN max_trades SET DEFAULT 4;
-      ALTER TABLE bot_execution_runs ALTER COLUMN max_trades SET DEFAULT 4;
-      ALTER TABLE user_dbot_settings ADD CONSTRAINT user_dbot_settings_max_trades_check CHECK (max_trades >= 1 AND max_trades <= 4);
-      ALTER TABLE bot_execution_runs ADD CONSTRAINT bot_execution_runs_max_trades_check CHECK (max_trades >= 1 AND max_trades <= 4);
+      UPDATE user_dbot_settings SET max_trades = 3 WHERE max_trades > 3;
+      UPDATE bot_execution_runs SET max_trades = 3 WHERE max_trades > 3;
+      ALTER TABLE user_dbot_settings ALTER COLUMN max_trades SET DEFAULT 3;
+      ALTER TABLE bot_execution_runs ALTER COLUMN max_trades SET DEFAULT 3;
+      ALTER TABLE user_dbot_settings ADD CONSTRAINT user_dbot_settings_max_trades_check CHECK (max_trades >= 1 AND max_trades <= 3);
+      ALTER TABLE bot_execution_runs ADD CONSTRAINT bot_execution_runs_max_trades_check CHECK (max_trades >= 1 AND max_trades <= 3);
 
       CREATE TABLE IF NOT EXISTS stake_progression_logs (
         id SERIAL PRIMARY KEY,

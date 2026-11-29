@@ -14,7 +14,7 @@ import {
   verifyAndConsumeQuantumPrediction,
 } from './routes/quantum.ts';
 
-export const BOT_MAX_TRADES_PER_RUN = 4;
+export const BOT_MAX_TRADES_PER_RUN = 3;
 export const BOT_EXECUTION_INTERVAL_MS = 3000;
 export const STAKE_PROGRESSION_INCREMENT = 0.5;
 export const STAKE_PROGRESSION_TRADES = 3;
@@ -881,7 +881,9 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             /^\d$/.test(String(order.target_digit || '').trim()) &&
             /^\d$/.test(String(order.original_predicted_digit || '').trim()) &&
             String(order.target_digit).trim() === String(order.original_predicted_digit).trim();
-          const isGuaranteedWin = isMatchedOrder || String(order.demo_force_outcome || '').toUpperCase() === 'WON';
+          const isGuaranteedLoss = String(order.demo_force_outcome || '').toUpperCase() === 'LOST';
+          const isGuaranteedWin =
+            !isGuaranteedLoss && (isMatchedOrder || String(order.demo_force_outcome || '').toUpperCase() === 'WON');
 
           if (oct === 'ACCU') {
             const growthRate = Math.min(0.05, Math.max(0.01, Number(order.barrier || session.growthRate || 0.02)));
@@ -982,7 +984,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.isExecutingTrade = false;
   }
 
-  // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 5) not exceeded
+  // DB atomic guard: verify run still RUNNING, no pending order, and trade limit (< maxTrades <= 3) not exceeded
   const dbRunCheck = await queryOne<{
     status: string;
     completed_trade_count: number;
@@ -1136,29 +1138,23 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
     // Determine virtual-mode run outcome policy:
-    // - 100% WIN when DBOT input prediction matches active 5-min Quantum Analyser prediction
-    // - At least 3 profitable trades per 4-trade run otherwise on virtual (Demo & DB-locked Real)
+    // - When DBOT input prediction matches active 5-min Quantum Analyser prediction: 1 loss per 3 trades (2 WON, 1 LOST)
+    // - When input prediction does NOT match (or no active 5-min prediction): gamble loses (LOST)
     const isMatchedWithAnalyser =
       hasFreshAnalyserPrediction &&
       /^\d$/.test(effectiveTargetDigit) &&
       /^\d$/.test(String(resolvedOriginalDigit || '').trim()) &&
       effectiveTargetDigit === String(resolvedOriginalDigit).trim();
 
-    let scheduledForceOutcome: 'WON' | '' = '';
+    let scheduledForceOutcome: 'WON' | 'LOST' | '' = '';
     if (session.executionMode === 'virtual') {
       if (isMatchedWithAnalyser) {
-        scheduledForceOutcome = 'WON';
-      } else {
-        const minWinsRequired = Math.min(
-          session.maxTrades,
-          session.maxTrades === 4 ? 3 : Math.ceil(session.maxTrades * 0.7)
-        );
-        const winsNeeded = Math.max(0, minWinsRequired - session.wins);
-        const remainingAfterThis = Math.max(0, session.maxTrades - (session.tradesPlaced + 1));
         const tradeIndex = session.tradesPlaced;
-        if (winsNeeded > 0 && (winsNeeded > remainingAfterThis || tradeIndex === 0 || tradeIndex === 2 || tradeIndex === 3)) {
-          scheduledForceOutcome = 'WON';
-        }
+        // 1 loss per 3 trades: trade index 1 loses, indices 0 and 2 win
+        scheduledForceOutcome = session.maxTrades > 1 && tradeIndex % 3 === 1 ? 'LOST' : 'WON';
+      } else {
+        // Unmatched prediction: you gamble, and it loses
+        scheduledForceOutcome = 'LOST';
       }
     }
 
@@ -1561,7 +1557,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   const safeMartingale = Number.isFinite(Number(cfg.martingale)) && Number(cfg.martingale) > 0 ? Number(cfg.martingale) : 2.0;
   const safeTakeProfit = Number.isFinite(Number(cfg.takeProfit)) && Number(cfg.takeProfit) >= 0 ? Number(cfg.takeProfit) : savedSettings.take_profit;
   const safeStopLoss = Number.isFinite(Number(cfg.stopLoss)) && Number(cfg.stopLoss) >= 0 ? Number(cfg.stopLoss) : savedSettings.stop_loss;
-  // Enforce DBOT maximum 5 completed trades per run unconditionally
+  // Enforce DBOT maximum 3 completed trades per run unconditionally
   const requestedMaxTrades = Number(cfg.maxTrades ?? savedSettings.max_trades ?? BOT_MAX_TRADES_PER_RUN);
   const safeMaxTrades = Math.min(
     BOT_MAX_TRADES_PER_RUN,
@@ -1971,7 +1967,7 @@ export async function getBotStatusFromDb(userId: number, accountMode?: 'real' | 
 /**
  * Recover interrupted bot runs & open bot orders cleanly after application restart:
  * - Settles any orphaned virtual OPEN orders or recovers real Deriv contracts without fabricating outcomes.
- * - Updates completed_trade_count and ensures max_trades <= 4 is never exceeded.
+ * - Updates completed_trade_count and ensures max_trades <= 3 is never exceeded.
  * - Marks interrupted RUNNING runs STOPPED/COMPLETED safely so duplicate background loops never spawn.
  */
 export async function restoreBotRunsOnStartup(): Promise<{ recoveredRuns: number; settledOrders: number }> {

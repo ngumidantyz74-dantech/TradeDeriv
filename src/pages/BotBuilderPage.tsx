@@ -52,7 +52,6 @@ import {
   createDefaultXmlWorkspaceState,
   QUICK_STRATEGIES,
   getAssignmentVal,
-  setAssignmentVal,
   resolveSubtypeDef,
   inferTradeCategoryFromContract,
   inferMarketFromSymbol,
@@ -307,16 +306,12 @@ export const BotBuilderPage: React.FC = () => {
   const baseStake = getAssignmentVal(xmlState.assignments, 'initialStake', xmlState.stake || '1');
   const winStep = getAssignmentVal(xmlState.assignments, 'winStep', '0.5');
   const maxWinSteps = getAssignmentVal(xmlState.assignments, 'maxWinSteps', '3');
-  const takeProfit = getAssignmentVal(
-    xmlState.assignments,
-    'profitThreshold',
-    xmlState.hasRestartRules ? '10' : '0'
-  );
-  const stopLoss = getAssignmentVal(
-    xmlState.assignments,
-    'lossThreshold',
-    xmlState.hasRestartRules ? '6' : '0'
-  );
+  const takeProfit =
+    xmlState.takeProfit ||
+    getAssignmentVal(xmlState.assignments, 'profitThreshold', xmlState.hasRestartRules ? '10' : '0');
+  const stopLoss =
+    xmlState.stopLoss ||
+    getAssignmentVal(xmlState.assignments, 'lossThreshold', xmlState.hasRestartRules ? '6' : '0');
   const tradeSide =
     xmlState.beforeHasIf === true
       ? getAssignmentVal(xmlState.assignments, 'tradeSide', xmlState.thenPurchase || 'CALL')
@@ -566,21 +561,16 @@ export const BotBuilderPage: React.FC = () => {
         next.contractTypeSelection = tradePreset.contractType;
         next.thenPurchase = tradePreset.contractType;
         next.elsePurchase = sub.legs.find((l) => l.value !== tradePreset.contractType)?.value || tradePreset.contractType;
-        if (next.assignments.some((a) => a.variable === 'tradeSide')) {
-          next.assignments = setAssignmentVal(next.assignments, 'tradeSide', tradePreset.contractType);
-        }
       }
       if (tradePreset.barrier !== undefined) next.prediction = String(tradePreset.barrier);
       if (tradePreset.growthRate) next.growthRate = tradePreset.growthRate;
       if (tradePreset.stake && tradePreset.stake > 0) {
         next.stake = String(tradePreset.stake);
-        if (next.assignments.some((a) => a.variable === 'initialStake')) {
-          next.assignments = setAssignmentVal(next.assignments, 'initialStake', String(tradePreset.stake));
-        }
       }
       if (tradePreset.duration !== undefined) next.duration = String(tradePreset.duration);
       if (tradePreset.durationUnit) next.durationUnit = tradePreset.durationUnit;
       if (tradePreset.strategyType) next.strategyType = tradePreset.strategyType;
+      next.assignments = [];
       next.quantumPredictionId = tradePreset.quantumPredictionId ?? null;
       next.quantumExpiresAt = tradePreset.quantumExpiresAt ?? null;
       return next;
@@ -652,20 +642,18 @@ export const BotBuilderPage: React.FC = () => {
           }
           if (Number(s.stake_amount) > 0) {
             next.stake = String(s.stake_amount);
-            if (next.assignments.some((a) => a.variable === 'initialStake')) {
-              next.assignments = setAssignmentVal(next.assignments, 'initialStake', String(s.stake_amount));
-            }
           }
           if (Number(s.max_stake) > 0) {
-            next.assignments = setAssignmentVal(next.assignments, 'maxStake', String(s.max_stake));
+            next.maxStake = String(s.max_stake);
           }
           if (Number(s.take_profit) > 0) {
-            next.assignments = setAssignmentVal(next.assignments, 'profitThreshold', String(s.take_profit));
+            next.takeProfit = String(s.take_profit);
           }
           if (Number(s.stop_loss) > 0) {
-            next.assignments = setAssignmentVal(next.assignments, 'lossThreshold', String(s.stop_loss));
+            next.stopLoss = String(s.stop_loss);
           }
-          next.maxTrades = String(Math.max(1, Math.min(4, Number(s.max_trades) || 4)));
+          next.assignments = [];
+          next.maxTrades = String(Math.max(1, Math.min(3, Number(s.max_trades) || 3)));
           return next;
         });
       })
@@ -889,8 +877,8 @@ export const BotBuilderPage: React.FC = () => {
         : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');
 
       const resolvedMaxTrades = Math.min(
-        4,
-        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 4)
+        3,
+        Math.max(1, Number(overrides?.maxTrades ?? xmlState.maxTrades) || 3)
       );
       const resolvedBaseStake = Number(overrides?.baseStake ?? baseStake) || 1;
       const effectiveMaxStake = resolvedMaxStake ?? Math.max(resolvedBaseStake, 5);
@@ -1139,12 +1127,6 @@ export const BotBuilderPage: React.FC = () => {
         const infCat = inferTradeCategoryFromContract(b.contractType);
         const sub = resolveSubtypeDef(infCat.tradeCategory, infCat.tradeSubtype);
         const infMkt = inferMarketFromSymbol(b.symbol);
-        let assignments = setAssignmentVal(prev.assignments, 'initialStake', b.stake);
-        assignments = setAssignmentVal(assignments, 'profitThreshold', b.takeProfit);
-        assignments = setAssignmentVal(assignments, 'lossThreshold', b.stopLoss);
-        if (b.winStep) assignments = setAssignmentVal(assignments, 'winStep', b.winStep);
-        if (b.maxWinSteps) assignments = setAssignmentVal(assignments, 'maxWinSteps', b.maxWinSteps);
-        assignments = setAssignmentVal(assignments, 'tradeSide', b.contractType);
         return {
           ...prev,
           quantumPredictionId: null,
@@ -1162,6 +1144,8 @@ export const BotBuilderPage: React.FC = () => {
           durationUnit: b.durationUnit,
           prediction: b.barrier,
           stake: b.stake,
+          takeProfit: b.takeProfit,
+          stopLoss: b.stopLoss,
           martingaleFactor: b.martingale,
           growthRate: b.growthRate ?? prev.growthRate,
           hasNotifyBlocks: true,
@@ -1169,7 +1153,7 @@ export const BotBuilderPage: React.FC = () => {
           hasSellConditions: true,
           sellHasMarketAction: b.contractType === 'ACCU',
           hasRestartRules: true,
-          assignments,
+          assignments: [],
         };
       });
     }
@@ -1203,10 +1187,6 @@ export const BotBuilderPage: React.FC = () => {
     const infMkt = inferMarketFromSymbol(qsStep2Symbol);
 
     updateXmlState((prev) => {
-      let assignments = setAssignmentVal(prev.assignments, 'initialStake', qsStep2Stake);
-      assignments = setAssignmentVal(assignments, 'profitThreshold', qsStep2TP);
-      assignments = setAssignmentVal(assignments, 'lossThreshold', qsStep2SL);
-      assignments = setAssignmentVal(assignments, 'tradeSide', qsSelected.contractType);
       return {
         ...prev,
         quantumPredictionId: null,
@@ -1222,6 +1202,8 @@ export const BotBuilderPage: React.FC = () => {
         thenPurchase: qsSelected.contractType,
         elsePurchase: sub.legs.find((l) => l.value !== qsSelected.contractType)?.value || qsSelected.contractType,
         stake: qsStep2Stake,
+        takeProfit: qsStep2TP,
+        stopLoss: qsStep2SL,
         martingaleFactor: qsStep2Factor,
         growthRate: qsStep2Growth,
         hasNotifyBlocks: true,
@@ -1229,7 +1211,7 @@ export const BotBuilderPage: React.FC = () => {
         hasSellConditions: true,
         sellHasMarketAction: qsSelected.contractType === 'ACCU',
         hasRestartRules: true,
-        assignments,
+        assignments: [],
       };
     });
 
@@ -1860,7 +1842,7 @@ export const BotBuilderPage: React.FC = () => {
                             <p className="text-[#555] dark:text-slate-300 font-medium">
                               {latestBotOrder.status === 'OPEN'
                                 ? `Tick 0 / ${latestBotOrder.duration || 1}`
-                                : `Closed · ${telemetry?.wins ?? contractsWon + contractsLost}/${Math.min(4, telemetry?.maxTrades || 4)}`}
+                                : `Closed · ${telemetry ? telemetry.wins + telemetry.losses : contractsWon + contractsLost}/${Math.min(3, telemetry?.maxTrades || 3)}`}
                             </p>
                             <span
                               className={`inline-block w-2.5 h-2.5 rounded-full mt-1 ${

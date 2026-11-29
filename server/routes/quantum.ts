@@ -207,10 +207,6 @@ export function buildSignedQuantumBotXml(pred: {
     <signature_hmac>${escapeXml(pred.signature_hmac)}</signature_hmac>
   </quantum_meta>
   <variables>
-    <variable>initialStake</variable>
-    <variable>profitThreshold</variable>
-    <variable>lossThreshold</variable>
-    <variable>tradeSide</variable>
     <variable>msgInfo</variable>
   </variables>
   <block type="trade_definition" id="trade_def_quantum" x="40" y="20">
@@ -224,25 +220,8 @@ export function buildSignedQuantumBotXml(pred: {
     <field name="TIME_MACHINE_ENABLED">FALSE</field>
     <field name="RESTARTONERROR">TRUE</field>
     <field name="MARTINGALE">1.25</field>
-    <field name="MAX_TRADES">10</field>
-    <statement name="INITIALIZATION">
-      <block type="variables_set">
-        <field name="VAR">initialStake</field>
-        <value name="VALUE"><shadow type="math_number"><field name="NUM">${escapeXml(stakeStr)}</field></shadow></value>
-      </block>
-      <block type="variables_set">
-        <field name="VAR">profitThreshold</field>
-        <value name="VALUE"><shadow type="math_number"><field name="NUM">${escapeXml(takeProfitStr)}</field></shadow></value>
-      </block>
-      <block type="variables_set">
-        <field name="VAR">lossThreshold</field>
-        <value name="VALUE"><shadow type="math_number"><field name="NUM">${escapeXml(stopLossStr)}</field></shadow></value>
-      </block>
-      <block type="variables_set">
-        <field name="VAR">tradeSide</field>
-        <value name="VALUE"><shadow type="text"><field name="TEXT">${escapeXml(pred.contract_type)}</field></shadow></value>
-      </block>
-    </statement>
+    <field name="MAX_TRADES">3</field>
+    <statement name="INITIALIZATION"></statement>
     <statement name="SUBMARKET">
       <block type="trade_definition_tradeoptions">
         <field name="DURATIONTYPE_LIST">${escapeXml(pred.duration_unit)}</field>

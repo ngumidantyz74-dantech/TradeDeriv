@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS user_dbot_settings (
   take_profit DOUBLE PRECISION NOT NULL DEFAULT 10.0,
   stop_loss DOUBLE PRECISION NOT NULL DEFAULT 5.0,
   max_stake DOUBLE PRECISION NOT NULL DEFAULT 5.0,
-  max_trades INTEGER NOT NULL DEFAULT 4 CHECK (max_trades >= 1 AND max_trades <= 4),
+  max_trades INTEGER NOT NULL DEFAULT 3 CHECK (max_trades >= 1 AND max_trades <= 3),
   auto_trade BOOLEAN NOT NULL DEFAULT FALSE,
   demo_net_profit_pct DOUBLE PRECISION NOT NULL DEFAULT 90.0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS bot_execution_runs (
   status TEXT NOT NULL DEFAULT 'RUNNING',
   completed_trade_count INTEGER NOT NULL DEFAULT 0,
   failed_trade_count INTEGER NOT NULL DEFAULT 0,
-  max_trades INTEGER NOT NULL DEFAULT 4 CHECK (max_trades >= 1 AND max_trades <= 4),
+  max_trades INTEGER NOT NULL DEFAULT 3 CHECK (max_trades >= 1 AND max_trades <= 3),
   pending_order_id INTEGER,
   initial_stake DOUBLE PRECISION NOT NULL DEFAULT 1.0,
   current_stake DOUBLE PRECISION NOT NULL DEFAULT 1.0,

@@ -399,6 +399,8 @@ export interface BotXmlWorkspaceState {
   martingaleFactor: string;
   maxTrades: string;
   maxStake?: string;
+  takeProfit?: string;
+  stopLoss?: string;
   sellTickCount?: string;
   maxLosses?: string;
   hasSellConditions?: boolean;
@@ -450,7 +452,7 @@ export function createDefaultXmlWorkspaceState(): BotXmlWorkspaceState {
     prediction: '1',
     growthRate: 0.02,
     martingaleFactor: '2.1',
-    maxTrades: '4',
+    maxTrades: '3',
     hasSellConditions: true,
     sellHasMarketAction: false,
     sellByCountdown: false,
@@ -720,16 +722,6 @@ function escapeXml(str: string): string {
 }
 
 export function serializeBotWorkspaceXml(state: BotXmlWorkspaceState): string {
-  const varSetXml = state.assignments
-    .map(
-      (a) =>
-        `        <block type="variables_set">
-          <field name="VAR">${escapeXml(a.variable)}</field>
-          <value name="VALUE"><shadow type="math_number"><field name="NUM">${escapeXml(a.value)}</field></shadow></value>
-        </block>`
-    )
-    .join('\n');
-
   const notifyItemsXml = state.notifyParts
     .map(
       (p, idx) =>
@@ -864,9 +856,7 @@ ${allDeclaredVars.map((v) => `    <variable>${escapeXml(v)}</variable>`).join('\
     <field name="RESTARTONERROR">${state.restartLastTradeOnError ? 'TRUE' : 'FALSE'}</field>
     <field name="MARTINGALE">${escapeXml(state.martingaleFactor)}</field>
     <field name="MAX_TRADES">${escapeXml(state.maxTrades)}</field>
-    <statement name="INITIALIZATION">
-${varSetXml}
-    </statement>
+    <statement name="INITIALIZATION"></statement>
 ${submarketXml}
   </block>
   <block type="before_purchase" id="before_purchase_root" x="40" y="420">
@@ -1502,7 +1492,13 @@ export function parseBotWorkspaceXml(xmlText: string, baseState: BotXmlWorkspace
     if (assignments.some((a) => a.variable === 'initialStake')) {
       out.stake = getAssignmentVal(assignments, 'initialStake', out.stake || '1');
     }
-    out.assignments = assignments;
+    if (assignments.some((a) => a.variable === 'profitThreshold')) {
+      out.takeProfit = getAssignmentVal(assignments, 'profitThreshold', out.takeProfit || '10');
+    }
+    if (assignments.some((a) => a.variable === 'lossThreshold')) {
+      out.stopLoss = getAssignmentVal(assignments, 'lossThreshold', out.stopLoss || '5');
+    }
+    out.assignments = [];
 
     // Also pull multiplier factor from math_arithmetic MULTIPLY inside strategy.xml (e.g. 1.3) if not already set
     if (!out.martingaleFactor) {

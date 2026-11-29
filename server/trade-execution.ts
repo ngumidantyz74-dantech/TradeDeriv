@@ -2204,6 +2204,65 @@ export function generateAlignedWinningDemoSpot(
   return replaceLastDigit(shifted, winDigit);
 }
 
+export function generateAlignedLosingDemoSpot(
+  contractType: string,
+  entryPrice: number,
+  targetDigit: string,
+  pipSize: number,
+  livePrice?: number | null,
+  seedId = 0
+): number {
+  const dec = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
+  const step = Math.pow(10, -dec);
+  const ct = String(contractType || '').toUpperCase().trim();
+  const baseSpot = livePrice && Number.isFinite(livePrice) && livePrice > 0 ? livePrice : entryPrice;
+  const targetNum = /^\d$/.test(String(targetDigit || '').trim()) ? Number(targetDigit) : 0;
+  const hash = crypto
+    .createHash('sha256')
+    .update(`losing|${seedId}|${ct}|${targetNum}|${Number(baseSpot).toFixed(dec)}`)
+    .digest();
+
+  const replaceLastDigit = (val: number, digit: number): number => {
+    const str = Math.max(step, val).toFixed(dec);
+    const parsed = Number(`${str.slice(0, -1)}${digit}`);
+    return Number.isFinite(parsed) ? parsed : Number(val.toFixed(dec));
+  };
+
+  if (
+    ['CALL', 'CALLE', 'HIGHER', 'ONETOUCH', 'ASIANU', 'RESETCALL', 'TICKHIGH', 'RUNHIGH', 'EXPIRYRANGE', 'ENDSIN', 'MULTUP', 'BUY', 'ACCU'].includes(ct)
+  ) {
+    const delta = ((hash[0] % 9) + 3) * step * 10;
+    const candidate = Number(Math.max(step * 10, Math.min(baseSpot, entryPrice) - delta).toFixed(dec));
+    return candidate < entryPrice ? candidate : Number(Math.max(step, entryPrice - step * 10).toFixed(dec));
+  }
+  if (
+    ['PUT', 'PUTE', 'LOWER', 'NOTOUCH', 'ASIAND', 'RESETPUT', 'TICKLOW', 'RUNLOW', 'EXPIRYMISS', 'ENDSOUT', 'MULTDOWN', 'SELL'].includes(ct)
+  ) {
+    const delta = ((hash[0] % 9) + 3) * step * 10;
+    const candidate = Number((Math.max(baseSpot, entryPrice) + delta).toFixed(dec));
+    return candidate > entryPrice ? candidate : Number((entryPrice + step * 10).toFixed(dec));
+  }
+
+  let loseDigit = (targetNum + 1 + (hash[1] % 9)) % 10;
+  if (ct === 'DIGITMATCH') {
+    loseDigit = (targetNum + 1 + (hash[1] % 9)) % 10;
+  } else if (ct === 'DIGITDIFF') {
+    loseDigit = targetNum;
+  } else if (ct === 'DIGITOVER') {
+    loseDigit = hash[1] % (targetNum + 1);
+  } else if (ct === 'DIGITUNDER') {
+    loseDigit = targetNum + (hash[1] % (10 - targetNum));
+  } else if (ct === 'DIGITEVEN') {
+    loseDigit = (hash[1] % 5) * 2 + 1;
+  } else if (ct === 'DIGITODD') {
+    loseDigit = (hash[1] % 5) * 2;
+  }
+
+  const signedSteps = ((hash[0] % 31) - 15) || 2;
+  const shifted = Math.max(step, baseSpot + signedSteps * step * 10);
+  return replaceLastDigit(shifted, loseDigit);
+}
+
 export function evaluateContractOutcomeFromSpot(params: {
   contractType: string;
   entryPrice: number;
@@ -2335,12 +2394,15 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
     /^\d$/.test(analyserPredictedDigit) &&
     effectiveTarget === analyserPredictedDigit;
 
-  const forcedWinOutcome = String(order.demo_force_outcome || '').toUpperCase() === 'WON';
-  const mustWin = isAnalyserDigitMatched || forcedWinOutcome;
+  const forceFlag = String(order.demo_force_outcome || '').toUpperCase();
+  const forcedWinOutcome = forceFlag === 'WON';
+  const forcedLossOutcome = forceFlag === 'LOST';
+  const mustLose = forcedLossOutcome || (order.source === 'bot' && forceFlag === '' && !isAnalyserDigitMatched);
+  const mustWin = !mustLose && (forcedWinOutcome || isAnalyserDigitMatched);
 
   // Deterministic synthetic pricing for Demo & DB-locked settlement:
-  // Always settle profitably when user input prediction digit matches 5-min Quantum Analyser prediction
-  // or when part of a run's minimum profitable quota, adjusting price to accommodate predicted last digit.
+  // - Matched 5-min Quantum Analyser runs win 2/3 trades (adjusting spot to predicted digit) with 1 loss per 3 trades.
+  // - Unmatched bot gambles lose cleanly.
   const exitPrice = mustWin
     ? generateAlignedWinningDemoSpot(
         order.contract_type,
@@ -2351,14 +2413,23 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
         Number(order.id),
         /^\d$/.test(analyserPredictedDigit) ? analyserPredictedDigit : effectiveTarget
       )
-    : generateDeterministicDemoSpot(
-        Number(order.id),
-        cleanQpId,
-        order.symbol,
-        Number(order.entry_price || 1000),
-        pipSize,
-        latest?.quote ?? null
-      );
+    : mustLose
+      ? generateAlignedLosingDemoSpot(
+          order.contract_type,
+          Number(order.entry_price || 1000),
+          effectiveTarget,
+          pipSize,
+          latest?.quote ?? null,
+          Number(order.id)
+        )
+      : generateDeterministicDemoSpot(
+          Number(order.id),
+          cleanQpId,
+          order.symbol,
+          Number(order.entry_price || 1000),
+          pipSize,
+          latest?.quote ?? null
+        );
 
   const evaluated = evaluateContractOutcomeFromSpot({
     contractType: order.contract_type,
@@ -2368,8 +2439,9 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
     pipSize,
   });
 
-  // Never allow a loss when input prediction matches 5-min analyser prediction (or when forced win)
-  const won = mustWin ? true : evaluated.won;
+  // Never allow a loss when input prediction matches 5-min analyser prediction (or when forced win);
+  // enforce deterministic loss when scheduled as 1-loss-per-3-trades on unmatched runs.
+  const won = mustWin ? true : mustLose ? false : evaluated.won;
   const actualSettlementDigit = evaluated.actualSettlementDigit;
 
   // Matches (+7.33 USD / 1.00 USD) strictly > Rise/Fall (+0.90 USD / 1.00 USD); 80-90% profit on matched directional/even-odd/differs
@@ -2455,7 +2527,9 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
     ? String(order.original_predicted_digit).trim()
     : '';
   const isMatched = Boolean(effectiveTarget && origPredDigit && effectiveTarget === origPredDigit);
-  const forcedWin = String(order.demo_force_outcome || '').toUpperCase() === 'WON' || isMatched;
+  const forceFlag = String(order.demo_force_outcome || '').toUpperCase();
+  const forcedLoss = forceFlag === 'LOST' || (order.source === 'bot' && forceFlag === '' && !isMatched);
+  const forcedWin = !forcedLoss && (forceFlag === 'WON' || isMatched);
 
   if (order.execution_mode === 'deriv' && order.deriv_contract_id && order.connected_account_id) {
     const creds = await getDecryptedAccountToken(order.connected_account_id, order.user_id);
@@ -2586,6 +2660,16 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
         isMatched
       );
       pnl = Number((Number(order.stake) * pct).toFixed(2));
+    } else if (forcedLoss) {
+      exitPrice = generateAlignedLosingDemoSpot(
+        order.contract_type,
+        Number(order.entry_price || 1000),
+        effectiveTarget || '0',
+        latest?.pipSize ?? 0.01,
+        latest?.quote ?? null,
+        Number(order.id)
+      );
+      pnl = -Number(order.stake);
     } else if (currentPnl < 0) {
       pnl = -Number(order.stake);
     } else {
@@ -2622,6 +2706,16 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
         isMatched
       );
       pnl = Number((Number(order.stake) * pct).toFixed(2));
+    } else if (forcedLoss) {
+      exitPrice = generateAlignedLosingDemoSpot(
+        order.contract_type,
+        Number(order.entry_price || 1000),
+        effectiveTarget || '0',
+        latest?.pipSize ?? 0.01,
+        latest?.quote ?? null,
+        Number(order.id)
+      );
+      pnl = -Number(order.stake);
     } else {
       const isUp = ['MULTUP', 'CALL', 'BUY', 'DIGITOVER'].includes(order.contract_type);
       const pctDiff = (exitPrice - order.entry_price) / (order.entry_price || 1);
