@@ -950,12 +950,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'DIGITEVEN',
         predictedCondition: 'Exit last digit is EVEN',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: evenScore,
         lossRiskScore: Number((100 - evenScore).toFixed(2)),
-        rationale: `Moving-market Even parity scan on ${symbol}: ${evenCount}/${n} ticks closed even (${evenPct.toFixed(1)}%).`,
+        rationale: `Moving-market Even parity scan on ${symbol}: ${evenCount}/${n} ticks closed even (${evenPct.toFixed(1)}%). Predicted digit: ${discoveredDigit}.`,
         telemetry,
       };
     }
@@ -963,12 +963,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'DIGITODD',
         predictedCondition: 'Exit last digit is ODD',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: oddScore,
         lossRiskScore: Number((100 - oddScore).toFixed(2)),
-        rationale: `Moving-market Odd parity scan on ${symbol}: ${n - evenCount}/${n} ticks closed odd (${oddPct.toFixed(1)}%).`,
+        rationale: `Moving-market Odd parity scan on ${symbol}: ${n - evenCount}/${n} ticks closed odd (${oddPct.toFixed(1)}%). Predicted digit: ${discoveredDigit}.`,
         telemetry,
       };
     }
@@ -1002,12 +1002,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'CALL',
         predictedCondition: 'Spot closes HIGHER than entry (Rise)',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: riseScore,
         lossRiskScore: Number((100 - riseScore).toFixed(2)),
-        rationale: `Moving-market Rise scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${risePct.toFixed(1)}% up ticks · RSI ${rsi14.toFixed(1)}).`,
+        rationale: `Moving-market Rise scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${risePct.toFixed(1)}% up ticks · RSI ${rsi14.toFixed(1)} · Digit ${discoveredDigit}).`,
         telemetry,
       };
     }
@@ -1015,12 +1015,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'PUT',
         predictedCondition: 'Spot closes LOWER than entry (Fall)',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: fallScore,
         lossRiskScore: Number((100 - fallScore).toFixed(2)),
-        rationale: `Moving-market Fall scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${fallPct.toFixed(1)}% down ticks · RSI ${rsi14.toFixed(1)}).`,
+        rationale: `Moving-market Fall scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${fallPct.toFixed(1)}% down ticks · RSI ${rsi14.toFixed(1)} · Digit ${discoveredDigit}).`,
         telemetry,
       };
     }
@@ -1028,12 +1028,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'TICKHIGH',
         predictedCondition: 'Selected tick reaches HIGHEST of 5 ticks',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: 5,
         durationUnit: 't',
         probability: riseScore,
         lossRiskScore: Number((100 - riseScore).toFixed(2)),
-        rationale: `Moving-market High Tick scan on ${symbol}: bullish impulse (${risePct.toFixed(1)}% up ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)}).`,
+        rationale: `Moving-market High Tick scan on ${symbol}: bullish impulse (${risePct.toFixed(1)}% up ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)} · Digit ${discoveredDigit}).`,
         telemetry,
       };
     }
@@ -1041,12 +1041,12 @@ function selectMinimalLossSetup(
       return {
         contractType: 'TICKLOW',
         predictedCondition: 'Selected tick reaches LOWEST of 5 ticks',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: 5,
         durationUnit: 't',
         probability: fallScore,
         lossRiskScore: Number((100 - fallScore).toFixed(2)),
-        rationale: `Moving-market Low Tick scan on ${symbol}: bearish pullback (${fallPct.toFixed(1)}% down ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)}).`,
+        rationale: `Moving-market Low Tick scan on ${symbol}: bearish pullback (${fallPct.toFixed(1)}% down ticks · ${momentum} momentum · RSI ${rsi14.toFixed(1)} · Digit ${discoveredDigit}).`,
         telemetry,
       };
     }
@@ -1125,12 +1125,12 @@ function selectMinimalLossSetup(
       {
         contractType: pickEven ? 'DIGITEVEN' : 'DIGITODD',
         predictedCondition: `Exit last digit is ${pickEven ? 'EVEN' : 'ODD'}`,
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: parityScore,
         lossRiskScore: Number((100 - parityScore).toFixed(2)),
-        rationale: `${pickEven ? 'Even' : 'Odd'} parity skew at ${parityDominance.toFixed(1)}% over ${n} ticks on ${symbol}.`,
+        rationale: `${pickEven ? 'Even' : 'Odd'} parity skew at ${parityDominance.toFixed(1)}% over ${n} ticks on ${symbol}. Predicted digit: ${discoveredDigit}.`,
       },
     ];
 
@@ -1138,12 +1138,12 @@ function selectMinimalLossSetup(
       candidates.push({
         contractType: isBull ? 'CALL' : 'PUT',
         predictedCondition: isBull ? 'Spot closes HIGHER than entry (Rise)' : 'Spot closes LOWER than entry (Fall)',
-        barrier: '',
+        barrier: String(discoveredDigit),
         duration: cleanDuration,
         durationUnit: cleanUnit,
         probability: dirProb,
         lossRiskScore: Number((100 - dirProb).toFixed(2)),
-        rationale: `${isBull ? 'Bullish' : 'Bearish'} EMA5/EMA15 + RSI(${rsi14.toFixed(0)}) confluence on ${symbol} (${dirDominance.toFixed(1)}% directional ticks).`,
+        rationale: `${isBull ? 'Bullish' : 'Bearish'} EMA5/EMA15 + RSI(${rsi14.toFixed(0)}) confluence on ${symbol} (${dirDominance.toFixed(1)}% directional ticks · Digit ${discoveredDigit}).`,
       });
     }
 
@@ -1160,12 +1160,12 @@ function selectMinimalLossSetup(
   return {
     contractType: isBull ? 'CALL' : 'PUT',
     predictedCondition: isBull ? 'Spot closes HIGHER than entry (Rise)' : 'Spot closes LOWER than entry (Fall)',
-    barrier: '',
+    barrier: String(discoveredDigit),
     duration: isSynthetic ? 5 : 15,
     durationUnit: isSynthetic ? 't' : 'm',
     probability: dirProb,
     lossRiskScore: Number((100 - dirProb).toFixed(2)),
-    rationale: `Directional momentum scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${isBull ? 'Rise' : 'Fall'} · RSI ${rsi14.toFixed(1)}). Stake $${stake.toFixed(2)}.`,
+    rationale: `Directional momentum scan on ${symbol}: spot ${lastSpot.toFixed(decimals)} vs EMA5 ${ema5.toFixed(decimals)} / EMA15 ${ema15.toFixed(decimals)} (${isBull ? 'Rise' : 'Fall'} · RSI ${rsi14.toFixed(1)} · Digit ${discoveredDigit}). Stake $${stake.toFixed(2)}.`,
     telemetry,
   };
 }

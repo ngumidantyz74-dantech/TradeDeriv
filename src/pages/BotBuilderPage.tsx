@@ -156,9 +156,15 @@ function getContractDisplayLabel(ct: string): string {
   return u || 'Options';
 }
 
-function estimateContractPayout(contractType?: string | null, stakeRaw?: number | string | null, barrierRaw?: string | number | null): number {
+function estimateContractPayout(
+  contractType?: string | null,
+  stakeRaw?: number | string | null,
+  barrierRaw?: string | number | null,
+  isAnalyserSynced?: boolean
+): number {
   const stake = Number(stakeRaw || 0);
   if (!Number.isFinite(stake) || stake <= 0) return 0;
+  if (isAnalyserSynced) return Number((stake * 1.9).toFixed(2));
   const ct = String(contractType || '').toUpperCase().trim();
   const b = Number(barrierRaw ?? 5);
   let mult = 1.95;
@@ -739,9 +745,7 @@ export const BotBuilderPage: React.FC = () => {
 
       const targetSymbol = overrides?.symbol ?? symbol;
       const validSameEmailPred =
-        sameEmailPrediction &&
-        new Date(sameEmailPrediction.expiresAt).getTime() > Date.now() &&
-        (!sameEmailPrediction.symbol || sameEmailPrediction.symbol === targetSymbol)
+        sameEmailPrediction && new Date(sameEmailPrediction.expiresAt).getTime() > Date.now()
           ? sameEmailPrediction
           : null;
       const resolvedPredictionId =
@@ -752,6 +756,12 @@ export const BotBuilderPage: React.FC = () => {
         overrides?.analyserSync !== undefined
           ? Boolean(overrides.analyserSync)
           : Boolean(resolvedPredictionId || user?.email);
+      const predBarrier =
+        validSameEmailPred?.barrier && /^\d$/.test(String(validSameEmailPred.barrier).trim())
+          ? String(validSameEmailPred.barrier).trim()
+          : '';
+      const resolvedRunBarrier =
+        overrides?.barrier ?? (resolvedPredictionId && predBarrier ? predBarrier : xmlState.prediction);
 
       const payload = {
         strategyName: overrides?.strategyName ?? xmlState.strategyName,
@@ -763,7 +773,7 @@ export const BotBuilderPage: React.FC = () => {
         winStep: Number(overrides?.winStep ?? winStep) || 0,
         maxWinSteps: Number(overrides?.maxWinSteps ?? maxWinSteps) || 3,
         baseStake: Number(overrides?.baseStake ?? baseStake) || 1,
-        barrier: overrides?.barrier ?? xmlState.prediction,
+        barrier: resolvedRunBarrier,
         duration: Number(overrides?.duration ?? xmlState.duration) || 1,
         durationUnit: overrides?.durationUnit ?? xmlState.durationUnit,
         candleInterval: overrides?.candleInterval ?? xmlState.candleInterval,
@@ -1187,11 +1197,12 @@ export const BotBuilderPage: React.FC = () => {
 
   const handleDownloadTransactions = () => {
     const rows = [
-      'Ref ID,Symbol,Contract,Entry Spot,Exit Spot,Buy Price,Profit/Loss,Timestamp',
+      'Ref ID,Symbol,Contract,Predicted Digit,Entry Spot,Exit Spot,Buy Price,Profit/Loss,Timestamp',
       ...botOrders.map((o) => {
         const refId = o.deriv_contract_id || `4150${String(o.id).padStart(6, '0')}`;
         const exitSpot = o.exit_price ?? o.current_price ?? o.entry_price;
-        return `${refId},${o.symbol},${getContractDisplayLabel(o.contract_type)},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${Number(o.pnl || 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
+        const digitCol = /^\d$/.test(String(o.barrier ?? '').trim()) ? String(o.barrier).trim() : '';
+        return `${refId},${o.symbol},${getContractDisplayLabel(o.contract_type)},${digitCol},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${Number(o.pnl || 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
       }),
     ].join('\n');
     const blob = new Blob([rows], { type: 'text/csv' });
@@ -1648,6 +1659,9 @@ export const BotBuilderPage: React.FC = () => {
                             className="w-4 h-4 shrink-0"
                           />
                           {getContractDisplayLabel(latestBotOrder.contract_type)}
+                          {/^\d$/.test(String(latestBotOrder.barrier ?? '').trim())
+                            ? ` (${String(latestBotOrder.barrier).trim()})`
+                            : ''}
                         </span>
                       </div>
 
@@ -1705,7 +1719,11 @@ export const BotBuilderPage: React.FC = () => {
                                 estimateContractPayout(
                                   latestBotOrder.contract_type,
                                   latestBotOrder.stake,
-                                  latestBotOrder.barrier
+                                  latestBotOrder.barrier,
+                                  Boolean(
+                                    latestBotOrder.quantum_prediction_id ||
+                                      String(latestBotOrder.notes || '').includes('analyser_sync')
+                                  )
                                 )
                               ).toFixed(2)}
                             </p>
@@ -1813,14 +1831,24 @@ export const BotBuilderPage: React.FC = () => {
                             onClick={() => setTxDetailOpen(true)}
                             className="grid grid-cols-3 items-center px-4 py-3 text-[12px] border-b-[5px] border-[#f0f1f2] dark:border-[#0E1015] hover:bg-[#fafafa] dark:hover:bg-white/[0.02] cursor-pointer"
                           >
-                            <TradeTypeCell
-                              symbol={o.symbol}
-                              contractType={o.contract_type}
-                              side={o.side}
-                              barrier={o.barrier}
-                              size="sm"
-                              iconClassName="w-5 h-5 shrink-0"
-                            />
+                            <div className="inline-flex items-center gap-1.5 min-w-0">
+                              <TradeTypeCell
+                                symbol={o.symbol}
+                                contractType={o.contract_type}
+                                side={o.side}
+                                barrier={o.barrier}
+                                size="sm"
+                                iconClassName="w-5 h-5 shrink-0"
+                              />
+                              {/^\d$/.test(String(o.barrier ?? '').trim()) && (
+                                <span
+                                  title={`Predicted digit: ${String(o.barrier).trim()}`}
+                                  className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-[#eef2f5] dark:bg-white/10 text-[10px] font-mono-num font-bold text-[#374151] dark:text-slate-200 border border-slate-200/80 dark:border-white/15 shrink-0"
+                                >
+                                  {String(o.barrier).trim()}
+                                </span>
+                              )}
+                            </div>
 
                             <div className="flex flex-col items-center font-mono-num tabular-nums space-y-0.5 text-[#525866] dark:text-slate-300">
                               <div className="flex items-center gap-2">
@@ -2080,9 +2108,19 @@ export const BotBuilderPage: React.FC = () => {
                       size="md"
                       iconClassName="w-5 h-5 shrink-0"
                     />
-                    <div>
-                      <p className="font-bold text-[#111319] dark:text-white text-[12px]">Ref. ID</p>
-                      <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">{refId}</p>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Ref. ID</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">{refId}</p>
+                      </div>
+                      {/^\d$/.test(String(o.barrier ?? '').trim()) && (
+                        <div className="text-right">
+                          <p className="font-bold text-[#111319] dark:text-white text-[12px]">Predicted Digit</p>
+                          <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
+                            {String(o.barrier).trim()}
+                          </p>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-start justify-between gap-4">
                       <div>

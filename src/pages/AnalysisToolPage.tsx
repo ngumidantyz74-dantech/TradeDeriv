@@ -1071,6 +1071,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     setExecutingTrade(true);
     try {
       const stakeVal = Math.max(0.5, Number(quantumStake) || 1);
+      const resolvedDigitBarrier =
+        barrierValue !== undefined && String(barrierValue).trim() !== ''
+          ? String(barrierValue).trim()
+          : predictedDigitDisplay;
       await apiFetch('/api/orders', {
         method: 'POST',
         body: JSON.stringify({
@@ -1078,12 +1082,13 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           side,
           contractType,
           stake: stakeVal,
-          barrier: barrierValue,
+          barrier: resolvedDigitBarrier,
           duration: botDuration,
           durationUnit: botDurationUnit,
           strategyKey: 'quantum_analyser',
           accountMode,
           isAnalyserSynced: true,
+          quantumPredictionId: activePrediction?.prediction_id || null,
           executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
         }),
@@ -1114,9 +1119,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           : botContractChoice;
 
       const contractSideMode = botContractChoice === 'AUTO' ? 'both' : 'single';
-      const needsDigit = ['DIGITMATCH', 'DIGITDIFF', 'DIGITOVER', 'DIGITUNDER'].includes(resolvedCt);
       const resolvedDuration = resolvedCt === 'TICKHIGH' || resolvedCt === 'TICKLOW' ? 5 : botDuration;
-      const resolvedBarrier = needsDigit ? (activePrediction?.barrier || String(discoveredDigit)) : '';
+      const resolvedBarrier = activePrediction?.barrier && String(activePrediction.barrier).trim() !== ''
+        ? String(activePrediction.barrier).trim()
+        : String(discoveredDigit);
 
       const res = await apiFetch<{ telemetry: BotTelemetry }>('/api/bots/run', {
         method: 'POST',
@@ -1145,7 +1151,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       setBotTelemetry(res.telemetry || null);
       setBotTelemetryForMode(accountMode, res.telemetry || null);
       showToast(
-        `Deriv Bot started: ${resolvedCt}${needsDigit ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
+        `Deriv Bot started: ${resolvedCt}${resolvedBarrier ? ` (${resolvedBarrier})` : ''} on ${selectedSymbol}`,
         'success'
       );
     } catch (err) {
@@ -1296,7 +1302,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       .filter((o) => (o.account_mode || (o.execution_mode === 'deriv' ? 'real' : 'demo')) === accountMode)
       .filter((o) => (txFilter === 'ALL' ? true : o.status === txFilter))
       .filter((o) =>
-        q ? o.symbol.toLowerCase().includes(q) || String(o.contract_type || '').toLowerCase().includes(q) : true
+        q
+          ? o.symbol.toLowerCase().includes(q) ||
+            String(o.contract_type || '').toLowerCase().includes(q) ||
+            String(o.barrier ?? '').toLowerCase().includes(q) ||
+            String(o.quantum_prediction_id ?? '').toLowerCase().includes(q)
+          : true
       )
       .slice(0, 50);
   }, [orders, accountMode, txFilter, txSearch]);
@@ -2683,6 +2694,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                     ? ` (${o.barrier})`
                                     : ''}
                                 </span>
+                                {/^\d$/.test(String(o.barrier ?? '').trim()) && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[10px] font-mono-num font-bold text-[#1D4ED8]">
+                                    Digit {String(o.barrier).trim()}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="py-2.5 pr-3 font-mono-num text-[#0F172A]">${Number(o.stake).toFixed(2)}</td>

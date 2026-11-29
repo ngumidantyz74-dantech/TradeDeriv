@@ -138,6 +138,7 @@ export interface OrderRecord {
   account_mode?: 'real' | 'demo';
   wallet_bucket?: 'options' | 'mt5_standard' | 'mt5_gold';
   notes?: string;
+  quantum_prediction_id?: string | null;
 }
 
 export interface WorkspacePreferences {

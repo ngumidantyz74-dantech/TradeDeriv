@@ -785,6 +785,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     // Strictly resolve Quantum Analyser prediction from the SAME logged-in email account
     let linkedPredictionId: string | null = null;
     let hasFreshAnalyserPrediction = false;
+    let resolvedQpDigit: string | null = null;
     try {
       const activeQp = await getActivePredictionForUserEmail({
         userId: session.userId,
@@ -807,11 +808,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
 
       const allowSameEmailSteer =
         hasFreshAnalyserPrediction &&
-        (session.analyserSync || qpMatchesSymbol) &&
-        (Boolean(session.quantumPredictionId) ||
-          session.strategyType === 'quantum_minimal_loss' ||
-          session.strategyType !== 'xml_block_flow' ||
-          qpMatchesSymbol);
+        (session.analyserSync || qpMatchesSymbol);
 
       if (allowSameEmailSteer && activeQp) {
         const sig = computeFastAnalyserSignalFromBuffer(session.symbol);
@@ -823,16 +820,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           /^\d$/.test(String(activeQp.barrier).trim())
             ? String(activeQp.barrier).trim()
             : null;
+        resolvedQpDigit = qpDigit;
         const allowSideSwitch =
           (session.contractSideMode === 'both' || session.strategyType === 'quantum_minimal_loss') &&
           !session.beforeHasIf;
-
-        const sameFamily = (a: string, b: string) =>
-          (['DIGITMATCH', 'DIGITDIFF'].includes(a) && ['DIGITMATCH', 'DIGITDIFF'].includes(b)) ||
-          (['DIGITOVER', 'DIGITUNDER'].includes(a) && ['DIGITOVER', 'DIGITUNDER'].includes(b)) ||
-          (['DIGITEVEN', 'DIGITODD'].includes(a) && ['DIGITEVEN', 'DIGITODD'].includes(b)) ||
-          (['CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER'].includes(a) &&
-            ['CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER'].includes(b));
 
         if (currCt === 'DIGITMATCH' || currCt === 'DIGITDIFF') {
           const picked = allowSideSwitch
@@ -843,7 +834,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
                 : currCt
             : currCt;
           const analyserDigit =
-            qpMatchesSymbol && qpDigit && sameFamily(picked, qpCt)
+            qpDigit !== null
               ? qpDigit
               : picked === 'DIGITMATCH'
                 ? String(sig.hotDigit)
@@ -862,12 +853,12 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
                 ? 'DIGITUNDER'
                 : 'DIGITOVER'
             : currCt;
+          const clampedQpOver = qpDigit !== null ? (qpDigit === '9' ? '8' : qpDigit) : null;
+          const clampedQpUnder = qpDigit !== null ? (qpDigit === '0' ? '1' : qpDigit) : null;
           const analyserBarrier =
-            qpMatchesSymbol && qpDigit && picked === qpCt
-              ? qpDigit
-              : picked === 'DIGITUNDER'
-                ? String(sig.bestUnderBarrier)
-                : String(sig.bestOverBarrier);
+            picked === 'DIGITOVER'
+              ? clampedQpOver ?? String(sig.bestOverBarrier)
+              : clampedQpUnder ?? String(sig.bestUnderBarrier);
           decision = {
             ...decision,
             contractType: picked,
@@ -886,6 +877,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             ...decision,
             contractType: picked,
             side: picked === 'DIGITEVEN' ? 'EVEN' : 'ODD',
+            barrier: qpDigit ?? decision.barrier,
           };
         } else if (currCt === 'CALL' || currCt === 'PUT') {
           const picked = allowSideSwitch
@@ -895,7 +887,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
                 ? 'PUT'
                 : 'CALL'
             : currCt;
-          decision = { ...decision, contractType: picked, side: picked };
+          decision = { ...decision, contractType: picked, side: picked, barrier: qpDigit ?? decision.barrier };
         } else if (currCt === 'HIGHER' || currCt === 'LOWER') {
           const picked = allowSideSwitch
             ? qpMatchesSymbol && (qpCt === 'PUT' || qpCt === 'LOWER')
@@ -917,7 +909,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             ...decision,
             contractType: picked,
             side: picked === 'MULTUP' ? 'BUY' : 'SELL',
+            barrier: qpDigit ?? decision.barrier,
           };
+        } else if (qpDigit !== null && !['ACCU', 'ONETOUCH', 'NOTOUCH', 'EXPIRYRANGE', 'EXPIRYMISS', 'ENDSIN', 'ENDSOUT'].includes(currCt)) {
+          decision = { ...decision, barrier: qpDigit };
         }
 
         verifyAndConsumeQuantumPrediction(
@@ -931,15 +926,19 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       // Keep running seamlessly with bot config on transient analyser read error
     }
 
+    const effectiveBarrier =
+      decision.barrier ||
+      (decision.contractType !== 'ACCU' && resolvedQpDigit ? resolvedQpDigit : '');
+
     session.lastTradeContractType = decision.contractType;
     session.lastTradeSide = decision.side;
-    session.lastTradeBarrier = decision.barrier;
-    session.lastSignal = `${decision.contractType}${decision.barrier ? ` ${decision.barrier}` : ''} @ ${tick.quote.toFixed(2)}`;
+    session.lastTradeBarrier = effectiveBarrier;
+    session.lastSignal = `${decision.contractType}${effectiveBarrier ? ` ${effectiveBarrier}` : ''} @ ${tick.quote.toFixed(2)}`;
     appendJournal(session, 'stake', 'Trade info', {
       symbol: targetSymbol,
       contractType: decision.contractType,
       side: decision.side,
-      barrier: decision.barrier,
+      barrier: effectiveBarrier,
     });
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
@@ -959,7 +958,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
           : decision.contractType.startsWith('MULT')
             ? Number((session.currentStake * 1.0).toFixed(2))
             : null,
-      barrier: decision.barrier,
+      barrier: effectiveBarrier,
       duration,
       durationUnit,
       executionMode: session.executionMode,
@@ -988,7 +987,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
         symbol: targetSymbol,
         contractType: decision.contractType,
         side: decision.side,
-        barrier: decision.barrier,
+        barrier: effectiveBarrier,
       }
     );
     derivWs.emitUserEvent(session.userId, 'bot_order_opened', {
