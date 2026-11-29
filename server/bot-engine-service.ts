@@ -8,8 +8,11 @@ import {
   recoverAndSettleDerivOrder,
   registerBotOrderSettledListener,
 } from './trade-execution.ts';
-import { computeFastAnalyserSignalFromBuffer } from './routes/intelligence.ts';
-import { getActivePredictionForUserEmail, verifyAndConsumeQuantumPrediction } from './routes/quantum.ts';
+import {
+  getActivePredictionForUserEmail,
+  getPredictionByIdForUser,
+  verifyAndConsumeQuantumPrediction,
+} from './routes/quantum.ts';
 
 export interface BotSessionConfig {
   userId: number;
@@ -96,6 +99,10 @@ export interface BotTelemetry {
   growthRate: number;
   quantumPredictionId?: string | null;
   quantumExpiresAt?: string | null;
+  lockedPredictionId?: string | null;
+  lockedPredictedDigit?: string | null;
+  lockedContractType?: string | null;
+  predictionEligibility?: 'VALID' | 'EXPIRED' | 'UNSCANNED';
   journal?: BotJournalEntry[];
 }
 
@@ -147,6 +154,10 @@ interface InternalBotSession extends BotTelemetry {
   openOrderTickCounts: Map<number, number>;
   quantumPredictionId: string | null;
   quantumExpiresAt: string | null;
+  lockedPredictionId: string | null;
+  lockedPredictedDigit: string | null;
+  lockedContractType: string | null;
+  predictionEligibility: 'VALID' | 'EXPIRED' | 'UNSCANNED';
   runState: 'idle' | 'buying' | 'bought' | 'won' | 'lost';
   lastTradeContractType?: string;
   lastTradeSide?: string;
@@ -388,7 +399,12 @@ function applyProgressionStake(session: InternalBotSession, won: boolean): boole
     session.winStreak = 0;
     session.lossStreak += 1;
 
-    if (session.lossStreak >= 3 && session.contractSideMode === 'both') {
+    if (
+      !session.lockedPredictionId &&
+      !session.analyserSync &&
+      session.lossStreak >= 3 &&
+      session.contractSideMode === 'both'
+    ) {
       session.currentTradeSide = flipBotTradeSide(session.currentTradeSide);
       session.lossStreak = 0;
       switchedSide = true;
@@ -430,6 +446,9 @@ function applyProgressionStake(session: InternalBotSession, won: boolean): boole
 }
 
 function evaluateBeforePurchaseRule(session: InternalBotSession, tick: TickData): string | null {
+  if (session.lockedPredictionId && session.lockedContractType) {
+    return session.lockedContractType;
+  }
   if (!session.beforeHasIf) {
     return session.thenPurchase || session.currentTradeSide || session.contractType;
   }
@@ -485,11 +504,16 @@ function evaluateBeforePurchaseRule(session: InternalBotSession, tick: TickData)
   return null;
 }
 
-function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize: number, explicitLeg?: string) {
-  const ct = String(explicitLeg || session.currentTradeSide || session.contractType || '').toUpperCase();
+export function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize: number, explicitLeg?: string) {
+  const lockedCt = session.lockedPredictionId && session.lockedContractType ? session.lockedContractType : null;
+  const ct = String(lockedCt || explicitLeg || session.currentTradeSide || session.contractType || '').toUpperCase();
   const digit = getLastDigit(latestPrice, pipSize);
   const prices = session.recentPrices;
   const avg5 = prices.length >= 5 ? prices.slice(-5).reduce((a, b) => a + b, 0) / 5 : latestPrice;
+  const fixedBarrier =
+    session.lockedPredictedDigit !== null && session.lockedPredictedDigit !== undefined && session.lockedPredictedDigit !== ''
+      ? String(session.lockedPredictedDigit).trim()
+      : String(session.barrier ?? '').trim();
 
   if (ct === 'ACCU') {
     return {
@@ -500,31 +524,35 @@ function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize
     };
   }
   if (ct === 'DIGITOVER') {
-    return { contractType: 'DIGITOVER', side: 'OVER', barrier: session.barrier || '2', reason: `Last digit ${digit} -> OVER ${session.barrier || '2'}` };
+    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '2';
+    return { contractType: 'DIGITOVER', side: 'OVER', barrier: b, reason: `Locked digit -> OVER ${b}` };
   }
   if (ct === 'DIGITUNDER') {
-    return { contractType: 'DIGITUNDER', side: 'UNDER', barrier: session.barrier || '7', reason: `Last digit ${digit} -> UNDER ${session.barrier || '7'}` };
+    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '7';
+    return { contractType: 'DIGITUNDER', side: 'UNDER', barrier: b, reason: `Locked digit -> UNDER ${b}` };
   }
   if (ct === 'DIGITEVEN') {
-    return { contractType: 'DIGITEVEN', side: 'EVEN', barrier: '', reason: `Parity scan -> EVEN (last digit ${digit})` };
+    return { contractType: 'DIGITEVEN', side: 'EVEN', barrier: fixedBarrier, reason: `Parity scan -> EVEN (last digit ${digit})` };
   }
   if (ct === 'DIGITODD') {
-    return { contractType: 'DIGITODD', side: 'ODD', barrier: '', reason: `Parity scan -> ODD (last digit ${digit})` };
+    return { contractType: 'DIGITODD', side: 'ODD', barrier: fixedBarrier, reason: `Parity scan -> ODD (last digit ${digit})` };
   }
   if (ct === 'DIGITDIFF') {
-    return { contractType: 'DIGITDIFF', side: 'DIFF', barrier: session.barrier || String(digit), reason: `Differ vs digit ${session.barrier || digit}` };
+    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
+    return { contractType: 'DIGITDIFF', side: 'DIFF', barrier: b, reason: `Prediction-locked DIFFERS digit ${b}` };
   }
   if (ct === 'DIGITMATCH') {
-    return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: session.barrier || String(digit), reason: `Match target digit ${session.barrier || digit}` };
+    const b = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
+    return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: b, reason: `Prediction-locked MATCHES digit ${b}` };
   }
   if (ct === 'CALL' || ct === 'PUT') {
-    return { contractType: ct, side: ct, barrier: '', reason: `Block tradeSide ${ct} @ ${latestPrice.toFixed(2)}` };
+    return { contractType: ct, side: ct, barrier: fixedBarrier, reason: `Block tradeSide ${ct} @ ${latestPrice.toFixed(2)}` };
   }
   if (ct === 'HIGHER' || ct === 'LOWER') {
     return {
       contractType: ct,
       side: ct,
-      barrier: session.barrier || (ct === 'HIGHER' ? '+0.50' : '-0.50'),
+      barrier: fixedBarrier || (ct === 'HIGHER' ? '+0.50' : '-0.50'),
       reason: `Block barrier ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
@@ -532,7 +560,7 @@ function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize
     return {
       contractType: ct,
       side: ct,
-      barrier: session.barrier || '+0.50',
+      barrier: fixedBarrier || '+0.50',
       reason: `Touch barrier ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
@@ -540,7 +568,7 @@ function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize
     return {
       contractType: ct,
       side: ct,
-      barrier: session.barrier || '+0.50',
+      barrier: fixedBarrier || '+0.50',
       reason: `Range ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
@@ -548,16 +576,16 @@ function decideBotSide(session: InternalBotSession, latestPrice: number, pipSize
     return {
       contractType: ct,
       side: ct,
-      barrier: '',
+      barrier: fixedBarrier,
       reason: `Block strategy ${ct} @ ${latestPrice.toFixed(2)}`,
     };
   }
   if (ct === 'MULTUP' || ct === 'MULTDOWN') {
     const bullish = ct === 'MULTUP' ? true : latestPrice >= avg5;
     const chosen = ct === 'MULTUP' || ct === 'MULTDOWN' ? ct : bullish ? 'MULTUP' : 'MULTDOWN';
-    return { contractType: chosen, side: chosen === 'MULTUP' ? 'BUY' : 'SELL', barrier: '', reason: `Trend ${latestPrice.toFixed(2)} vs SMA5 ${avg5.toFixed(2)} -> ${chosen}` };
+    return { contractType: chosen, side: chosen === 'MULTUP' ? 'BUY' : 'SELL', barrier: fixedBarrier, reason: `Trend ${latestPrice.toFixed(2)} vs SMA5 ${avg5.toFixed(2)} -> ${chosen}` };
   }
-  const fallbackDigit = /^\d$/.test(String(session.barrier || '').trim()) ? String(session.barrier).trim() : '0';
+  const fallbackDigit = /^\d$/.test(fixedBarrier) ? fixedBarrier : '0';
   return { contractType: 'DIGITMATCH', side: 'MATCH', barrier: fallbackDigit, reason: `Default MATCH ${fallbackDigit}` };
 }
 
@@ -782,153 +810,149 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     const duration = session.duration;
     const durationUnit = session.durationUnit;
 
-    // Strictly resolve Quantum Analyser prediction from the SAME logged-in email account
+    // Strictly enforce locked Quantum Analyser prediction with ZERO digit substitution or contract flipping
     let linkedPredictionId: string | null = null;
     let hasFreshAnalyserPrediction = false;
-    let resolvedQpDigit: string | null = null;
-    try {
+    let resolvedOriginalDigit: string | null = session.lockedPredictedDigit ?? null;
+    let resolvedOriginalContract: string | null = session.lockedContractType ?? decision.contractType;
+
+    if (session.lockedPredictionId) {
+      const exactPred = await getPredictionByIdForUser({
+        userId: session.userId,
+        userEmail: session.userEmail,
+        predictionId: session.lockedPredictionId,
+      });
+
+      if (!exactPred || exactPred.execution_eligibility === 'EXPIRED') {
+        session.predictionEligibility = 'EXPIRED';
+        const preservedDigit = exactPred?.barrier ?? session.lockedPredictedDigit ?? session.barrier;
+        const preservedCt = exactPred?.contract_type ?? session.lockedContractType ?? session.contractType;
+        appendJournal(
+          session,
+          'error',
+          `Prediction ${session.lockedPredictionId} (${preservedCt} ${preservedDigit}) EXPIRED after 5 minutes. Halting execution without substituting digit.`
+        );
+        await stopBotSession(
+          session.userId,
+          `Quantum prediction ${session.lockedPredictionId} EXPIRED (> 5 minutes)`,
+          session.accountMode
+        );
+        return;
+      }
+
+      linkedPredictionId = exactPred.prediction_id;
+      hasFreshAnalyserPrediction = true;
+      session.predictionEligibility = 'VALID';
+      session.quantumPredictionId = exactPred.prediction_id;
+      session.quantumExpiresAt = exactPred.expires_at;
+
+      const exactCt = String(exactPred.contract_type || decision.contractType).toUpperCase().trim();
+      const exactDigit =
+        exactPred.barrier !== null && exactPred.barrier !== undefined && String(exactPred.barrier).trim() !== ''
+          ? String(exactPred.barrier).trim()
+          : String(session.lockedPredictedDigit ?? session.barrier ?? '').trim();
+
+      resolvedOriginalDigit = exactDigit;
+      resolvedOriginalContract = exactCt;
+      session.lockedPredictedDigit = exactDigit;
+      session.lockedContractType = exactCt;
+
+      decision = {
+        ...decision,
+        contractType: exactCt,
+        side:
+          exactCt === 'DIGITMATCH'
+            ? 'MATCH'
+            : exactCt === 'DIGITDIFF'
+              ? 'DIFF'
+              : exactCt === 'DIGITOVER'
+                ? 'OVER'
+                : exactCt === 'DIGITUNDER'
+                  ? 'UNDER'
+                  : exactCt === 'DIGITEVEN'
+                    ? 'EVEN'
+                    : exactCt === 'DIGITODD'
+                      ? 'ODD'
+                      : exactCt === 'MULTUP'
+                        ? 'BUY'
+                        : exactCt === 'MULTDOWN'
+                          ? 'SELL'
+                          : exactCt,
+        barrier: exactDigit,
+      };
+
+      verifyAndConsumeQuantumPrediction(
+        session.userId,
+        exactPred.prediction_id,
+        true,
+        session.userEmail
+      ).catch(() => {});
+    } else if (session.analyserSync) {
+      // Check if an active <5m scan exists right now for this email without replacing any previously locked ID
       const activeQp = await getActivePredictionForUserEmail({
         userId: session.userId,
         userEmail: session.userEmail,
         symbol: session.symbol,
-        predictionId: session.quantumPredictionId,
-      });
+      }).catch(() => null);
       if (activeQp) {
+        const exactCt = String(activeQp.contract_type || decision.contractType).toUpperCase().trim();
+        const exactDigit =
+          activeQp.barrier !== null && activeQp.barrier !== undefined && String(activeQp.barrier).trim() !== ''
+            ? String(activeQp.barrier).trim()
+            : String(session.barrier ?? '').trim();
+
         linkedPredictionId = activeQp.prediction_id;
         hasFreshAnalyserPrediction = true;
+        session.lockedPredictionId = activeQp.prediction_id;
+        session.lockedPredictedDigit = exactDigit;
+        session.lockedContractType = exactCt;
+        session.predictionEligibility = 'VALID';
         session.quantumPredictionId = activeQp.prediction_id;
         session.quantumExpiresAt = activeQp.expires_at;
-      }
+        session.contractSideMode = 'single';
+        session.contractType = exactCt;
+        session.currentTradeSide = exactCt;
+        session.barrier = exactDigit;
 
-      const qpMatchesSymbol = Boolean(
-        activeQp &&
-          (activeQp.instrument === session.symbol ||
-            (session.quantumPredictionId && activeQp.prediction_id === session.quantumPredictionId))
-      );
-
-      const allowSameEmailSteer =
-        hasFreshAnalyserPrediction &&
-        (session.analyserSync || qpMatchesSymbol);
-
-      if (allowSameEmailSteer && activeQp) {
-        const sig = computeFastAnalyserSignalFromBuffer(session.symbol);
-        const currCt = decision.contractType.toUpperCase();
-        const qpCt = String(activeQp.contract_type || '').toUpperCase();
-        const qpDigit =
-          activeQp.barrier !== null &&
-          activeQp.barrier !== '' &&
-          /^\d$/.test(String(activeQp.barrier).trim())
-            ? String(activeQp.barrier).trim()
-            : null;
-        resolvedQpDigit = qpDigit;
-        const allowSideSwitch =
-          (session.contractSideMode === 'both' || session.strategyType === 'quantum_minimal_loss') &&
-          !session.beforeHasIf;
-
-        if (currCt === 'DIGITMATCH' || currCt === 'DIGITDIFF') {
-          const picked = allowSideSwitch
-            ? qpMatchesSymbol && (qpCt === 'DIGITMATCH' || qpCt === 'DIGITDIFF')
-              ? qpCt
-              : sig.contractType === 'DIGITMATCH' || sig.contractType === 'DIGITDIFF'
-                ? sig.contractType
-                : currCt
-            : currCt;
-          const analyserDigit =
-            qpDigit !== null
-              ? qpDigit
-              : picked === 'DIGITMATCH'
-                ? String(sig.hotDigit)
-                : String(sig.coldDigit);
-          decision = {
-            ...decision,
-            contractType: picked,
-            side: picked === 'DIGITMATCH' ? 'MATCH' : 'DIFF',
-            barrier: analyserDigit,
-          };
-        } else if (currCt === 'DIGITOVER' || currCt === 'DIGITUNDER') {
-          const picked = allowSideSwitch
-            ? qpMatchesSymbol && (qpCt === 'DIGITOVER' || qpCt === 'DIGITUNDER')
-              ? qpCt
-              : sig.under7Pct > sig.over2Pct
-                ? 'DIGITUNDER'
-                : 'DIGITOVER'
-            : currCt;
-          const clampedQpOver = qpDigit !== null ? (qpDigit === '9' ? '8' : qpDigit) : null;
-          const clampedQpUnder = qpDigit !== null ? (qpDigit === '0' ? '1' : qpDigit) : null;
-          const analyserBarrier =
-            picked === 'DIGITOVER'
-              ? clampedQpOver ?? String(sig.bestOverBarrier)
-              : clampedQpUnder ?? String(sig.bestUnderBarrier);
-          decision = {
-            ...decision,
-            contractType: picked,
-            side: picked === 'DIGITUNDER' ? 'UNDER' : 'OVER',
-            barrier: analyserBarrier,
-          };
-        } else if (currCt === 'DIGITEVEN' || currCt === 'DIGITODD') {
-          const picked = allowSideSwitch
-            ? qpMatchesSymbol && (qpCt === 'DIGITEVEN' || qpCt === 'DIGITODD')
-              ? qpCt
-              : sig.oddPct > sig.evenPct
-                ? 'DIGITODD'
-                : 'DIGITEVEN'
-            : currCt;
-          decision = {
-            ...decision,
-            contractType: picked,
-            side: picked === 'DIGITEVEN' ? 'EVEN' : 'ODD',
-            barrier: qpDigit ?? decision.barrier,
-          };
-        } else if (currCt === 'CALL' || currCt === 'PUT') {
-          const picked = allowSideSwitch
-            ? qpMatchesSymbol && (qpCt === 'CALL' || qpCt === 'PUT')
-              ? qpCt
-              : sig.direction === 'BEARISH'
-                ? 'PUT'
-                : 'CALL'
-            : currCt;
-          decision = { ...decision, contractType: picked, side: picked, barrier: qpDigit ?? decision.barrier };
-        } else if (currCt === 'HIGHER' || currCt === 'LOWER') {
-          const picked = allowSideSwitch
-            ? qpMatchesSymbol && (qpCt === 'PUT' || qpCt === 'LOWER')
-              ? 'LOWER'
-              : qpMatchesSymbol && (qpCt === 'CALL' || qpCt === 'HIGHER')
-                ? 'HIGHER'
-                : sig.direction === 'BEARISH'
-                  ? 'LOWER'
-                  : 'HIGHER'
-            : currCt;
-          decision = { ...decision, contractType: picked, side: picked };
-        } else if (currCt === 'MULTUP' || currCt === 'MULTDOWN') {
-          const picked = allowSideSwitch
-            ? (qpMatchesSymbol && (qpCt === 'PUT' || qpCt === 'MULTDOWN')) || sig.direction === 'BEARISH'
-              ? 'MULTDOWN'
-              : 'MULTUP'
-            : currCt;
-          decision = {
-            ...decision,
-            contractType: picked,
-            side: picked === 'MULTUP' ? 'BUY' : 'SELL',
-            barrier: qpDigit ?? decision.barrier,
-          };
-        } else if (qpDigit !== null && !['ACCU', 'ONETOUCH', 'NOTOUCH', 'EXPIRYRANGE', 'EXPIRYMISS', 'ENDSIN', 'ENDSOUT'].includes(currCt)) {
-          decision = { ...decision, barrier: qpDigit };
-        }
-
+        resolvedOriginalDigit = exactDigit;
+        resolvedOriginalContract = exactCt;
+        decision = {
+          ...decision,
+          contractType: exactCt,
+          side:
+            exactCt === 'DIGITMATCH'
+              ? 'MATCH'
+              : exactCt === 'DIGITDIFF'
+                ? 'DIFF'
+                : exactCt === 'DIGITOVER'
+                  ? 'OVER'
+                  : exactCt === 'DIGITUNDER'
+                    ? 'UNDER'
+                    : exactCt === 'DIGITEVEN'
+                      ? 'EVEN'
+                      : exactCt === 'DIGITODD'
+                        ? 'ODD'
+                        : exactCt === 'MULTUP'
+                          ? 'BUY'
+                          : exactCt === 'MULTDOWN'
+                            ? 'SELL'
+                            : exactCt,
+          barrier: exactDigit,
+        };
         verifyAndConsumeQuantumPrediction(
           session.userId,
           activeQp.prediction_id,
           true,
           session.userEmail
         ).catch(() => {});
+      } else {
+        session.predictionEligibility = 'UNSCANNED';
       }
-    } catch {
-      // Keep running seamlessly with bot config on transient analyser read error
     }
 
     const effectiveBarrier =
       decision.barrier ||
-      (decision.contractType !== 'ACCU' && resolvedQpDigit ? resolvedQpDigit : '');
+      (decision.contractType !== 'ACCU' && resolvedOriginalDigit ? resolvedOriginalDigit : '');
 
     session.lastTradeContractType = decision.contractType;
     session.lastTradeSide = decision.side;
@@ -959,6 +983,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
             ? Number((session.currentStake * 1.0).toFixed(2))
             : null,
       barrier: effectiveBarrier,
+      originalPredictedDigit:
+        resolvedOriginalDigit ??
+        (/^\d$/.test(String(effectiveBarrier || '').trim()) ? String(effectiveBarrier).trim() : null),
+      originalContractType: resolvedOriginalContract || decision.contractType,
       duration,
       durationUnit,
       executionMode: session.executionMode,
@@ -1100,6 +1128,10 @@ function serializeTelemetry(s: InternalBotSession): BotTelemetry {
     growthRate: s.growthRate,
     quantumPredictionId: s.quantumPredictionId,
     quantumExpiresAt: s.quantumExpiresAt,
+    lockedPredictionId: s.lockedPredictionId,
+    lockedPredictedDigit: s.lockedPredictedDigit,
+    lockedContractType: s.lockedContractType,
+    predictionEligibility: s.predictionEligibility,
     journal: s.journal,
   };
 }
@@ -1201,12 +1233,61 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   const resolvedExecutionMode: 'virtual' | 'deriv' =
     matchingAcc && !resolvedIsDbLocked ? 'deriv' : 'virtual';
 
-  const rawCt = String(cfg.contractType || '').toUpperCase().trim();
+  const normalizedEmail = String(userRow.email || '').trim().toLowerCase();
+  const requestedPredId = cfg.quantumPredictionId ? String(cfg.quantumPredictionId).trim() : null;
+  let initialLockedPred: Awaited<ReturnType<typeof getActivePredictionForUserEmail>> | null = null;
+  let initialEligibility: 'VALID' | 'EXPIRED' | 'UNSCANNED' = 'UNSCANNED';
+
+  if (requestedPredId) {
+    const exactPred = await getPredictionByIdForUser({
+      userId: cfg.userId,
+      userEmail: normalizedEmail,
+      predictionId: requestedPredId,
+    });
+    if (!exactPred) {
+      throw new Error('Quantum prediction record not found for your account.');
+    }
+    if (exactPred.execution_eligibility === 'EXPIRED') {
+      throw new Error(
+        `Prediction ${exactPred.prediction_id} (${exactPred.contract_type} ${exactPred.barrier}) has EXPIRED after 5 minutes. Run a new Quantum scan.`
+      );
+    }
+    initialLockedPred = exactPred;
+    initialEligibility = 'VALID';
+  } else if (cfg.analyserSync) {
+    initialLockedPred = await getActivePredictionForUserEmail({
+      userId: cfg.userId,
+      userEmail: normalizedEmail,
+      symbol: cfg.symbol,
+    }).catch(() => null);
+    initialEligibility = initialLockedPred ? 'VALID' : 'UNSCANNED';
+  }
+
+  const rawCt = String(
+    initialLockedPred?.contract_type || cfg.contractType || ''
+  )
+    .toUpperCase()
+    .trim();
   const normalizedCt = !rawCt || rawCt === 'BOTH' ? 'DIGITMATCH' : rawCt;
-  const rawSide = String(cfg.tradeSide || cfg.thenPurchase || normalizedCt).toUpperCase().trim();
+  const rawSide = String(
+    initialLockedPred?.contract_type || cfg.tradeSide || cfg.thenPurchase || normalizedCt
+  )
+    .toUpperCase()
+    .trim();
   const initialTradeSide = !rawSide || rawSide === 'BOTH' ? normalizedCt : rawSide;
-  const normalizedSideMode: 'both' | 'single' =
-    String(cfg.contractSideMode || '').trim().toLowerCase() === 'single' ? 'single' : 'both';
+  const normalizedSideMode: 'both' | 'single' = initialLockedPred
+    ? 'single'
+    : String(cfg.contractSideMode || '').trim().toLowerCase() === 'single'
+      ? 'single'
+      : 'both';
+  const lockedBarrier =
+    initialLockedPred?.barrier !== undefined &&
+    initialLockedPred?.barrier !== null &&
+    String(initialLockedPred.barrier).trim() !== ''
+      ? String(initialLockedPred.barrier).trim()
+      : null;
+  const effectiveSymbol = requestedPredId && initialLockedPred?.instrument ? initialLockedPred.instrument : cfg.symbol;
+  const effectiveBarrier = lockedBarrier ?? (cfg.barrier ?? '0');
 
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const rawStake = Number(cfg.baseStake);
@@ -1218,12 +1299,12 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
 
   const session: InternalBotSession = {
     userId: cfg.userId,
-    userEmail: String(userRow.email || '').trim().toLowerCase(),
+    userEmail: normalizedEmail,
     runId,
     running: true,
     strategyName: cfg.strategyName || 'Deriv Bot',
     strategyType: cfg.strategyType || 'Martingale',
-    symbol: cfg.symbol,
+    symbol: effectiveSymbol,
     contractType: normalizedCt,
     baseStake: clampedStake,
     currentStake: clampedStake,
@@ -1238,9 +1319,11 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     losses: 0,
     realizedPnl: 0,
     startedAt: new Date().toISOString(),
-    lastSignal: 'Evaluating entry signal',
+    lastSignal: initialLockedPred
+      ? `Locked ${initialLockedPred.contract_type} ${effectiveBarrier} (${initialLockedPred.prediction_id})`
+      : 'Evaluating entry signal',
     recentPrices: seedPrices.slice(-20),
-    barrier: cfg.barrier ?? '0',
+    barrier: effectiveBarrier,
     duration: Number.isFinite(Number(cfg.duration)) && Number(cfg.duration) > 0 ? Number(cfg.duration) : 1,
     durationUnit: cfg.durationUnit || 't',
     multiplier: Number.isFinite(Number(cfg.multiplier)) && Number(cfg.multiplier) > 0 ? Number(cfg.multiplier) : 100,
@@ -1249,7 +1332,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     connectedAccountId: resolvedConnectedAccountId,
     accountMode: targetMode,
     executionSpeed: cfg.executionSpeed === 'normal' ? 'normal' : 'fast',
-    analyserSync: Boolean(cfg.analyserSync ?? cfg.quantumPredictionId),
+    analyserSync: Boolean(cfg.analyserSync ?? initialLockedPred?.prediction_id),
     unsubscribeTick: null,
     isExecutingTrade: false,
     executingStartedAt: 0,
@@ -1267,13 +1350,15 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     currentTradeSide: initialTradeSide,
     conditionType: cfg.conditionType || 'any_tick',
     conditionDigit: Number(cfg.conditionDigit ?? 2),
-    beforeHasIf: Boolean(cfg.beforeHasIf),
+    beforeHasIf: initialLockedPred ? false : Boolean(cfg.beforeHasIf),
     ifLeftVar: String(cfg.ifLeftVar || 'tradeSide'),
     ifOperator: cfg.ifOperator || 'EQ',
     ifCompareValue: String(cfg.ifCompareValue ?? 'CALL'),
-    thenPurchase: String(cfg.thenPurchase || initialTradeSide).toUpperCase(),
-    elseEnabled: Boolean(cfg.elseEnabled),
-    elsePurchase: String(cfg.elsePurchase || flipBotTradeSide(initialTradeSide)).toUpperCase(),
+    thenPurchase: initialLockedPred ? normalizedCt : String(cfg.thenPurchase || initialTradeSide).toUpperCase(),
+    elseEnabled: initialLockedPred ? false : Boolean(cfg.elseEnabled),
+    elsePurchase: initialLockedPred
+      ? normalizedCt
+      : String(cfg.elsePurchase || flipBotTradeSide(initialTradeSide)).toUpperCase(),
     restartBuySellOnError: Boolean(cfg.restartBuySellOnError),
     restartLastTradeOnError: cfg.restartLastTradeOnError !== false,
     hasRestartRules: Boolean(cfg.hasRestartRules),
@@ -1286,8 +1371,12 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     openOrderPollTimer: null,
     settledOrderIds: new Set<number>(),
     openOrderTickCounts: new Map<number, number>(),
-    quantumPredictionId: cfg.quantumPredictionId || null,
-    quantumExpiresAt: null,
+    quantumPredictionId: initialLockedPred?.prediction_id || requestedPredId || null,
+    quantumExpiresAt: initialLockedPred?.expires_at || null,
+    lockedPredictionId: initialLockedPred?.prediction_id || null,
+    lockedPredictedDigit: lockedBarrier,
+    lockedContractType: initialLockedPred ? normalizedCt : null,
+    predictionEligibility: initialEligibility,
     runState: 'idle',
     journal: [],
   };
@@ -1301,6 +1390,19 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
         : `You are using your live Demo Deriv account (${resolvedDerivLoginId}).`
       : `You are using your ${targetMode === 'real' ? 'Real' : 'Demo'} USD account.`
   );
+  if (initialLockedPred) {
+    appendJournal(
+      session,
+      'info',
+      `Prediction-locked execution active: ${initialLockedPred.prediction_id} · ${normalizedCt} digit ${effectiveBarrier} (no digit/contract substitution).`,
+      {
+        symbol: effectiveSymbol,
+        contractType: normalizedCt,
+        side: normalizedCt,
+        barrier: effectiveBarrier,
+      }
+    );
+  }
 
   session.unsubscribeTick = derivWs.onTick((tick) => {
     if (tick.symbol === session.symbol && session.running) {

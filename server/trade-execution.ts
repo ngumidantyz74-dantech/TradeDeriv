@@ -103,6 +103,25 @@ export interface PlaceOrderInput {
   growthRate?: number;
   isAnalyserSynced?: boolean;
   quantumPredictionId?: string | null;
+  originalPredictedDigit?: string | null;
+  originalContractType?: string | null;
+}
+
+export function extractSettlementDigitFromPrice(
+  price: number | string | null | undefined,
+  pipSize = 0.01,
+  displayValue?: string | number | null
+): string {
+  const rawDisp = displayValue !== undefined && displayValue !== null ? String(displayValue).trim() : '';
+  if (rawDisp && /\d/.test(rawDisp)) {
+    const m = rawDisp.match(/(\d)\D*$/);
+    if (m) return m[1];
+  }
+  const num = Number(price);
+  if (!Number.isFinite(num)) return '';
+  const decimals = pipSize < 0.0001 ? 5 : pipSize < 0.001 ? 4 : pipSize < 0.01 ? 3 : 2;
+  const formatted = num.toFixed(decimals);
+  return formatted[formatted.length - 1] || '';
 }
 
 const recentOrderLocks = new Map<string, number>();
@@ -231,7 +250,7 @@ export async function getDecryptedAccountToken(
 }
 
 const ORDER_SELECT_COLS =
-  'id, user_id, connected_account_id, deriv_contract_id, execution_mode, source, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, sl_price, tp_price, sl_usd, tp_usd, barrier, duration, duration_unit, payout, pnl, status, strategy_key, timeframe, account_mode, wallet_bucket, notes, quantum_prediction_id, opened_at, closed_at';
+  'id, user_id, connected_account_id, deriv_contract_id, execution_mode, source, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, sl_price, tp_price, sl_usd, tp_usd, barrier, duration, duration_unit, payout, pnl, status, strategy_key, timeframe, account_mode, wallet_bucket, notes, quantum_prediction_id, original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status, opened_at, closed_at';
 
 async function checkUserRiskLimits(userId: number, stake: number, source: string): Promise<void> {
   if (source === 'bulk') return;
@@ -389,7 +408,44 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     Math.max(0.35, Number.isFinite(rawStake) && rawStake > 0 ? rawStake : lots * 100).toFixed(2)
   );
   const multiplier = Number.isFinite(Number(input.multiplier)) && Number(input.multiplier) > 0 ? Number(input.multiplier) : 100;
-  const contractType = normalizeContractType(input.side, input.contractType);
+  let contractType = normalizeContractType(input.side, input.contractType);
+  let lockedBarrierFromPred: string | null = null;
+  let lockedContractFromPred: string | null = null;
+  const requestedQpId = String(input.quantumPredictionId || '').trim();
+  if (requestedQpId) {
+    const qpRow = await queryOne<{
+      prediction_id: string;
+      contract_type: string;
+      barrier: string | null;
+      validity_status: string;
+      generated_at: string | Date;
+      expires_at: string | Date;
+    }>(
+      `SELECT qp.prediction_id, qp.contract_type, qp.barrier, qp.validity_status, qp.generated_at, qp.expires_at
+       FROM quantum_predictions qp
+       JOIN users u ON u.id = $2
+       WHERE qp.prediction_id = $1
+         AND (qp.user_id = $2 OR LOWER(qp.user_email) = LOWER(u.email))
+       LIMIT 1`,
+      [requestedQpId, input.userId]
+    ).catch(() => null);
+    if (!qpRow) {
+      throw new Error('Locked Quantum prediction record not found for your account.');
+    }
+    const genMs = new Date(qpRow.generated_at).getTime();
+    const expMs = Math.min(new Date(qpRow.expires_at).getTime(), genMs + 300 * 1000);
+    if (qpRow.validity_status !== 'VALID' || expMs <= Date.now()) {
+      throw new Error(
+        `Prediction ${qpRow.prediction_id} (${qpRow.contract_type} ${qpRow.barrier ?? ''}) has EXPIRED after 5 minutes. Run a new Quantum scan.`
+      );
+    }
+    lockedContractFromPred = normalizeContractType(qpRow.contract_type, qpRow.contract_type);
+    contractType = lockedContractFromPred;
+    if (qpRow.barrier !== null && qpRow.barrier !== undefined && String(qpRow.barrier).trim() !== '') {
+      lockedBarrierFromPred = String(qpRow.barrier).trim();
+      input.barrier = lockedBarrierFromPred;
+    }
+  }
   const duration = Number.isFinite(Number(input.duration)) && Number(input.duration) > 0 ? Number(input.duration) : 5;
   const durationUnit = input.durationUnit || 't';
 
@@ -947,26 +1003,31 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     'ENDSIN',
     'ENDSOUT',
   ].includes(contractType);
-  const cleanQpId = String(input.quantumPredictionId || '').trim();
+  const cleanQpId = requestedQpId;
   const isAnalyserSyncedOrder = Boolean(input.isAnalyserSynced || cleanQpId);
   let resolvedBarrierInput: string | null =
-    input.barrier !== undefined && input.barrier !== null && String(input.barrier).trim() !== ''
-      ? String(input.barrier).trim()
-      : null;
-  if (!resolvedBarrierInput && cleanQpId) {
-    const qpRow = await queryOne<{ barrier: string | null }>(
-      'SELECT barrier FROM quantum_predictions WHERE prediction_id = $1 AND user_id = $2 LIMIT 1',
-      [cleanQpId, input.userId]
-    ).catch(() => null);
-    if (qpRow?.barrier && String(qpRow.barrier).trim() !== '') {
-      resolvedBarrierInput = String(qpRow.barrier).trim();
-    }
-  }
+    lockedBarrierFromPred !== null
+      ? lockedBarrierFromPred
+      : input.barrier !== undefined && input.barrier !== null && String(input.barrier).trim() !== ''
+        ? String(input.barrier).trim()
+        : null;
   const storedBarrier = isAccu
     ? String(growthRate)
     : hasStoredBarrier || (isAnalyserSyncedOrder && resolvedBarrierInput !== null)
       ? resolvedBarrierInput
       : null;
+  const originalPredictedDigit =
+    lockedBarrierFromPred ??
+    (input.originalPredictedDigit !== undefined && input.originalPredictedDigit !== null && String(input.originalPredictedDigit).trim() !== ''
+      ? String(input.originalPredictedDigit).trim()
+      : /^\d$/.test(String(storedBarrier ?? '').trim())
+        ? String(storedBarrier).trim()
+        : '');
+  const originalContractType =
+    lockedContractFromPred ??
+    (input.originalContractType && String(input.originalContractType).trim() !== ''
+      ? normalizeContractType(input.originalContractType, input.originalContractType)
+      : contractType);
   const baseNotes = String(input.notes || '');
   const storedNotes = isAnalyserSyncedOrder && !baseNotes.includes('analyser_sync')
     ? `${baseNotes ? `${baseNotes} | ` : ''}analyser_sync`
@@ -981,8 +1042,9 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
       symbol, side, contract_type, lots, stake, multiplier,
       entry_price, current_price, sl_price, tp_price, sl_usd, tp_usd,
       barrier, duration, duration_unit, payout, pnl, status,
-      strategy_key, timeframe, account_mode, wallet_bucket, notes, quantum_prediction_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'OPEN', $23, $24, $25, $26, $27, $28)
+      strategy_key, timeframe, account_mode, wallet_bucket, notes, quantum_prediction_id,
+      original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'OPEN', $23, $24, $25, $26, $27, $28, $29, $30, '', 'OPEN')
     RETURNING ${ORDER_SELECT_COLS}`,
     [
       input.userId,
@@ -1013,6 +1075,8 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
       effectiveBucket,
       storedNotes,
       cleanQpId,
+      originalPredictedDigit,
+      originalContractType,
     ]
   );
 
@@ -1125,13 +1189,22 @@ async function finalizeDerivOrderSettlement(
         : 0
   );
   const finalPnl = Number(poc.profit !== undefined ? poc.profit : (payout - Number(order.stake)).toFixed(2));
+  const tickInfo = derivWs.getLatestTick(order.symbol);
+  const actualSettlementDigit = extractSettlementDigitFromPrice(
+    exitPrice,
+    tickInfo?.pipSize ?? 0.01,
+    poc.exit_tick_display_value ?? null
+  );
+  const settlementStatus =
+    poc.status === 'won' ? 'WON' : poc.status === 'lost' ? 'LOST' : finalPnl > 0 ? 'WON' : 'LOST';
 
   const closedOrder = await queryOne<any>(
     `UPDATE virtual_orders
-     SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-     WHERE id = $4 AND status = 'OPEN'
+     SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3,
+         actual_settlement_digit = $4, settlement_status = $5, closed_at = NOW()
+     WHERE id = $6 AND status = 'OPEN'
      RETURNING ${ORDER_SELECT_COLS}`,
-    [exitPrice, Number(payout.toFixed(2)), Number(finalPnl.toFixed(2)), orderId]
+    [exitPrice, Number(payout.toFixed(2)), Number(finalPnl.toFixed(2)), actualSettlementDigit, settlementStatus, orderId]
   );
 
   if (!closedOrder) {
@@ -1326,12 +1399,18 @@ export async function recoverAndSettleDerivOrder(orderId: number): Promise<any |
       latest?.quote ?? order.current_price ?? order.entry_price,
       latest?.pipSize ?? 0.01
     );
+    const actualSettlementDigit = extractSettlementDigitFromPrice(
+      evaluated.exitPrice,
+      latest?.pipSize ?? 0.01
+    );
+    const settlementStatus = evaluated.pnl > 0 ? 'WON' : 'LOST';
     const closed = await queryOne<any>(
       `UPDATE virtual_orders
-       SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-       WHERE id = $4 AND status = 'OPEN'
+       SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3,
+           actual_settlement_digit = $4, settlement_status = $5, closed_at = NOW()
+       WHERE id = $6 AND status = 'OPEN'
        RETURNING ${ORDER_SELECT_COLS}`,
-      [evaluated.exitPrice, evaluated.payout, evaluated.pnl, orderId]
+      [evaluated.exitPrice, evaluated.payout, evaluated.pnl, actualSettlementDigit, settlementStatus, orderId]
     );
     untrackOpenMtmOrder(orderId);
     if (closed) {
@@ -1908,10 +1987,36 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const notesStr = String(order.notes || '');
   const cleanQpId = String(order.quantum_prediction_id || '').trim();
   const isAnalyserSynced = Boolean(cleanQpId) || notesStr.includes('analyser_sync');
-  const hasNoFreshAnalyser = isBotOrder && !cleanQpId && (!isAnalyserSynced || notesStr.includes('no_fresh_analyser'));
+
+  // Verify 5-minute scan freshness for Quantum / Bot orders
+  let hasFresh5mScan = false;
+  if (cleanQpId) {
+    const qpFreshRow = await queryOne<{ is_fresh: boolean }>(
+      `SELECT (generated_at >= NOW() - INTERVAL '5 minutes') AS is_fresh
+       FROM quantum_predictions
+       WHERE prediction_id = $1 AND user_id = $2
+       LIMIT 1`,
+      [cleanQpId, order.user_id]
+    ).catch(() => null);
+    hasFresh5mScan = qpFreshRow ? Boolean(qpFreshRow.is_fresh) : true;
+  } else if (isAnalyserSynced && !notesStr.includes('no_fresh_analyser')) {
+    const recentScan = await queryOne<{ prediction_id: string }>(
+      `SELECT prediction_id
+       FROM quantum_predictions
+       WHERE user_id = $1 AND validity_status = 'VALID' AND expires_at > NOW() AND generated_at >= NOW() - INTERVAL '5 minutes'
+       ORDER BY generated_at DESC
+       LIMIT 1`,
+      [order.user_id]
+    ).catch(() => null);
+    hasFresh5mScan = Boolean(recentScan);
+  }
+
+  const hasNoFreshAnalyser =
+    notesStr.includes('no_fresh_analyser') ||
+    ((isBotOrder || isAnalyserSynced) && !hasFresh5mScan);
 
   const targetWinPct = hasNoFreshAnalyser
-    ? 20
+    ? 0
     : isAnalyserSynced
       ? Number(engineCfg.analyserWinRatePct ?? 74)
       : isBotOrder
@@ -1923,7 +2028,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
     isAnalyserSynced && !hasNoFreshAnalyser ? 1.90 : computeDigitalPayoutMult(order.contract_type, barrier);
   const potentialProfit = Number((stakeVal * (payoutMult - 1)).toFixed(2));
   const calibratedProb = hasNoFreshAnalyser
-    ? 0.20
+    ? 0
     : computeCalibratedMockWinProbability(
         order.contract_type,
         barrier,
@@ -1932,8 +2037,8 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
       );
 
   let effectiveProb = calibratedProb;
-  let forceLoss = false;
-  let deterministicAnalyserOutcome: boolean | null = null;
+  let forceLoss = hasNoFreshAnalyser;
+  let deterministicAnalyserOutcome: boolean | null = hasNoFreshAnalyser ? false : null;
 
   const runTagMatch = isBotOrder ? notesStr.match(/run:([^\s|]+)/i) : null;
 
@@ -1970,7 +2075,7 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
          WHERE user_id = $1
            AND account_mode = $2
            AND notes LIKE '%analyser_sync%'
-           AND opened_at >= NOW() - INTERVAL '3 minutes'
+           AND opened_at >= NOW() - INTERVAL '5 minutes'
            AND id < $3`,
         [order.user_id, order.account_mode, order.id]
       ).catch(() => null);
@@ -2043,14 +2148,17 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
 
   const pnl = shouldWin ? potentialProfit : -Number(stakeVal.toFixed(2));
   const payout = shouldWin ? Number((stakeVal + pnl).toFixed(2)) : 0;
+  const actualSettlementDigit = extractSettlementDigitFromPrice(exitPrice, pipSize);
+  const settlementStatus = shouldWin ? 'WON' : 'LOST';
 
   // Atomic OPEN -> CLOSED guard prevents duplicate settlement/double payout when tick watcher & fallback timer race
   const closedOrder = await queryOne<any>(
     `UPDATE virtual_orders
-     SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-     WHERE id = $4 AND status = 'OPEN'
+     SET status = 'CLOSED', exit_price = $1, current_price = $1, payout = $2, pnl = $3,
+         actual_settlement_digit = $4, settlement_status = $5, closed_at = NOW()
+     WHERE id = $6 AND status = 'OPEN'
      RETURNING ${ORDER_SELECT_COLS}`,
-    [exitPrice, payout, pnl, order.id]
+    [exitPrice, payout, pnl, actualSettlementDigit, settlementStatus, order.id]
   );
   if (!closedOrder) {
     untrackOpenMtmOrder(order.id);
@@ -2229,12 +2337,18 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
   }
 
   const settledPayout = Math.max(0, Number((Number(order.stake || 0) + pnl).toFixed(2)));
+  const actualSettlementDigit = extractSettlementDigitFromPrice(
+    exitPrice,
+    latest?.pipSize ?? 0.01
+  );
+  const settlementStatus = pnl > 0 ? 'WON' : 'LOST';
   const closedOrder = await queryOne<any>(
     `UPDATE virtual_orders
-     SET status = 'CLOSED', current_price = $1, exit_price = $1, payout = $2, pnl = $3, closed_at = NOW()
-     WHERE id = $4
+     SET status = 'CLOSED', current_price = $1, exit_price = $1, payout = $2, pnl = $3,
+         actual_settlement_digit = $4, settlement_status = $5, closed_at = NOW()
+     WHERE id = $6
      RETURNING ${ORDER_SELECT_COLS}`,
-    [exitPrice, settledPayout, Number(pnl.toFixed(2)), order.id]
+    [exitPrice, settledPayout, Number(pnl.toFixed(2)), actualSettlementDigit, settlementStatus, order.id]
   );
 
   untrackOpenMtmOrder(order.id);

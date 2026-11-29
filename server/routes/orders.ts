@@ -15,7 +15,7 @@ import { startBotSession, stopBotSession, closeAllBotOrders, getBotStatus } from
 
 const router = Router();
 
-const ORDER_COLS = `id, user_id, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, payout, pnl, sl_usd, tp_usd, sl_price, tp_price, barrier, duration, duration_unit, execution_mode, connected_account_id, account_mode, wallet_bucket, source, strategy_key, timeframe, notes, quantum_prediction_id, deriv_contract_id, status, opened_at, closed_at`;
+const ORDER_COLS = `id, user_id, symbol, side, contract_type, lots, stake, multiplier, entry_price, current_price, exit_price, payout, pnl, sl_usd, tp_usd, sl_price, tp_price, barrier, duration, duration_unit, execution_mode, connected_account_id, account_mode, wallet_bucket, source, strategy_key, timeframe, notes, quantum_prediction_id, original_predicted_digit, original_contract_type, actual_settlement_digit, settlement_status, deriv_contract_id, status, opened_at, closed_at`;
 
 const BOT_STRATEGIES_TTL_MS = 5 * 60 * 1000;
 let botStrategiesCache: any[] | null = null;
@@ -85,6 +85,8 @@ async function handleExecuteOrder(req: AuthRequest, res: any) {
       growthRate: body.growthRate !== undefined ? Number(body.growthRate) : undefined,
       isAnalyserSynced: Boolean(body.isAnalyserSynced || body.quantumPredictionId),
       quantumPredictionId: body.quantumPredictionId ? String(body.quantumPredictionId).trim() : null,
+      originalPredictedDigit: body.originalPredictedDigit !== undefined ? String(body.originalPredictedDigit) : null,
+      originalContractType: body.originalContractType !== undefined ? String(body.originalContractType) : null,
       slUsd: body.slUsd !== undefined ? Number(body.slUsd) : null,
       tpUsd: body.tpUsd !== undefined ? Number(body.tpUsd) : null,
       slPrice: body.slPrice !== undefined ? Number(body.slPrice) : null,
@@ -238,6 +240,8 @@ router.post('/orders/bulk', requireDb, requireAuth, async (req: AuthRequest, res
         notes: body.notes ? String(body.notes) : '',
         isAnalyserSynced: Boolean(body.isAnalyserSynced || body.quantumPredictionId),
         quantumPredictionId: body.quantumPredictionId ? String(body.quantumPredictionId).trim() : null,
+        originalPredictedDigit: body.originalPredictedDigit !== undefined ? String(body.originalPredictedDigit) : null,
+        originalContractType: body.originalContractType !== undefined ? String(body.originalContractType) : null,
         idempotencyKey: body.idempotencyKey ? `${String(body.idempotencyKey)}-${i}` : undefined,
         source: 'bulk',
       });

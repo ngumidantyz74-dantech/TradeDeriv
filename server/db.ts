@@ -620,6 +620,10 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS wallet_bucket TEXT NOT NULL DEFAULT 'options';
       ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';
       ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS quantum_prediction_id TEXT DEFAULT '';
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS original_predicted_digit TEXT DEFAULT '';
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS original_contract_type TEXT DEFAULT '';
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS actual_settlement_digit TEXT DEFAULT '';
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS settlement_status TEXT DEFAULT '';
       ALTER TABLE cashier_transactions ADD COLUMN IF NOT EXISTS account_mode TEXT NOT NULL DEFAULT 'demo';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS trading_suspended BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;

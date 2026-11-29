@@ -674,6 +674,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});
+          } else if (msg.type === 'quantum_prediction' && msg.data) {
+            window.dispatchEvent(new CustomEvent('td:quantum_prediction', { detail: msg.data }));
           }
         } catch {
           // ignore

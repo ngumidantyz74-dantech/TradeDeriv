@@ -538,7 +538,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
     }
   }, [prices, candles]);
 
-  // 1s live countdown ticker for 3-minute (180s) Quantum signals
+  // 1s live countdown ticker for 5-minute (300s) Quantum signals
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
@@ -1059,22 +1059,32 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         setBotDurationUnit(pred.duration_unit);
       }
       focusInPageDbotPanel();
-      showToast(`Signal ${pred.prediction_id} loaded into Deriv Bot panel (valid 3m)`, 'success');
+      showToast(`Signal ${pred.prediction_id} loaded into Deriv Bot panel (valid 5m)`, 'success');
       return;
     }
-    showToast(`Signal ${pred.prediction_id} synced to DBOT (valid 3m)`, 'success');
+    showToast(`Signal ${pred.prediction_id} synced to DBOT (valid 5m)`, 'success');
     const url = `/?tab=bot-builder&quantum=${encodeURIComponent(pred.prediction_id)}`;
     window.open(url, '_blank', 'noopener,noreferrer') || (window.location.href = url);
   };
 
   const handleQuickContractExecute = async (contractType: string, side: string, barrierValue: string) => {
+    if (activePrediction && !isPredValid) {
+      showToast('Quantum prediction EXPIRED (> 5 minutes). Run a new scan.', 'error');
+      return;
+    }
     setExecutingTrade(true);
     try {
       const stakeVal = Math.max(0.5, Number(quantumStake) || 1);
+      const lockedMatchingPrediction =
+        activePrediction && isPredValid && activePrediction.contract_type === contractType
+          ? activePrediction
+          : null;
       const resolvedDigitBarrier =
-        barrierValue !== undefined && String(barrierValue).trim() !== ''
-          ? String(barrierValue).trim()
-          : predictedDigitDisplay;
+        lockedMatchingPrediction?.barrier !== undefined && String(lockedMatchingPrediction.barrier).trim() !== ''
+          ? String(lockedMatchingPrediction.barrier).trim()
+          : barrierValue !== undefined && String(barrierValue).trim() !== ''
+            ? String(barrierValue).trim()
+            : predictedDigitDisplay;
       await apiFetch('/api/orders', {
         method: 'POST',
         body: JSON.stringify({
@@ -1083,12 +1093,14 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           contractType,
           stake: stakeVal,
           barrier: resolvedDigitBarrier,
+          originalPredictedDigit: resolvedDigitBarrier,
+          originalContractType: contractType,
           duration: botDuration,
           durationUnit: botDurationUnit,
           strategyKey: 'quantum_analyser',
           accountMode,
-          isAnalyserSynced: true,
-          quantumPredictionId: activePrediction?.prediction_id || null,
+          isAnalyserSynced: Boolean(lockedMatchingPrediction),
+          quantumPredictionId: lockedMatchingPrediction?.prediction_id || null,
           executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
           connectedAccountId: activeConnectedAccount?.id || null,
         }),
@@ -1103,10 +1115,52 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   };
 
   const handleQuickExecute = async (pred: QuantumPrediction) => {
-    await handleQuickContractExecute(pred.contract_type, pred.contract_type, pred.barrier || String(discoveredDigit));
+    const predRemaining = Math.max(0, Math.floor((new Date(pred.expires_at).getTime() - Date.now()) / 1000));
+    if (pred.validity_status !== 'VALID' || pred.execution_eligibility === 'EXPIRED' || predRemaining <= 0) {
+      showToast('Quantum prediction EXPIRED (> 5 minutes). Run a new scan.', 'error');
+      return;
+    }
+    setExecutingTrade(true);
+    try {
+      const stakeVal = Math.max(0.5, Number(quantumStake) || 1);
+      const resolvedDigitBarrier = String(pred.barrier ?? '').trim();
+      await apiFetch('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          symbol: pred.instrument || selectedSymbol,
+          side: pred.contract_type,
+          contractType: pred.contract_type,
+          stake: stakeVal,
+          barrier: resolvedDigitBarrier,
+          originalPredictedDigit: resolvedDigitBarrier,
+          originalContractType: pred.contract_type,
+          duration: pred.duration || botDuration,
+          durationUnit: pred.duration_unit || botDurationUnit,
+          strategyKey: 'quantum_analyser',
+          accountMode,
+          isAnalyserSynced: true,
+          quantumPredictionId: pred.prediction_id,
+          executionMode: activeConnectedAccount && !isDbLocked ? 'deriv' : 'virtual',
+          connectedAccountId: activeConnectedAccount?.id || null,
+        }),
+      });
+      await Promise.all([refreshOrders(), refreshAll(), loadSummary()]);
+      showToast(
+        `Executed ${pred.contract_type} (${resolvedDigitBarrier}) ($${stakeVal.toFixed(2)}) on ${pred.instrument || selectedSymbol}`,
+        'success'
+      );
+    } catch (err) {
+      showToast(sanitizeUiError(err, 'Execution failed'), 'error');
+    } finally {
+      setExecutingTrade(false);
+    }
   };
 
   const handleStartBot = async () => {
+    if (activePrediction && !isPredValid) {
+      showToast('Quantum prediction EXPIRED (> 5 minutes). Run a new scan.', 'error');
+      return;
+    }
     setBotBusy(true);
     try {
       const cleanStake = Math.max(0.5, Number(quantumStake) || 1);
@@ -1114,27 +1168,32 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
       const cleanSl = Math.max(0.5, Number(botStopLoss) || 6);
 
       const resolvedCt =
-        botContractChoice === 'AUTO'
-          ? activePrediction?.contract_type || selectedExactContract || 'DIGITMATCH'
-          : botContractChoice;
+        activePrediction && isPredValid
+          ? activePrediction.contract_type
+          : botContractChoice === 'AUTO'
+            ? selectedExactContract || 'DIGITMATCH'
+            : botContractChoice;
 
-      const contractSideMode = botContractChoice === 'AUTO' ? 'both' : 'single';
+      const contractSideMode = 'single';
       const resolvedDuration = resolvedCt === 'TICKHIGH' || resolvedCt === 'TICKLOW' ? 5 : botDuration;
-      const resolvedBarrier = activePrediction?.barrier && String(activePrediction.barrier).trim() !== ''
-        ? String(activePrediction.barrier).trim()
-        : String(discoveredDigit);
+      const resolvedBarrier =
+        activePrediction && isPredValid && String(activePrediction.barrier ?? '').trim() !== ''
+          ? String(activePrediction.barrier).trim()
+          : String(discoveredDigit);
 
       const res = await apiFetch<{ telemetry: BotTelemetry }>('/api/bots/run', {
         method: 'POST',
         body: JSON.stringify({
           strategyName: botStrategyName || 'Quantum Strategy',
           strategyType: 'quantum_minimal_loss',
-          symbol: selectedSymbol,
+          symbol: activePrediction && isPredValid ? activePrediction.instrument || selectedSymbol : selectedSymbol,
           contractType: resolvedCt,
           contractSideMode,
           tradeSide: resolvedCt,
           baseStake: cleanStake,
           barrier: resolvedBarrier,
+          originalPredictedDigit: resolvedBarrier,
+          originalContractType: resolvedCt,
           duration: resolvedDuration,
           durationUnit: botDurationUnit,
           takeProfit: cleanTp,
@@ -1144,8 +1203,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
           connectedAccountId: activeConnectedAccount?.id || null,
           accountMode,
           executionSpeed: 'fast',
-          analyserSync: true,
-          quantumPredictionId: activePrediction?.prediction_id || null,
+          analyserSync: Boolean(activePrediction && isPredValid),
+          quantumPredictionId: activePrediction && isPredValid ? activePrediction.prediction_id : null,
         }),
       });
       setBotTelemetry(res.telemetry || null);
@@ -1218,7 +1277,12 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
   const remainingSecs = displayedPred
     ? Math.max(0, Math.floor((new Date(displayedPred.expires_at).getTime() - nowMs) / 1000))
     : 0;
-  const isPredValid = Boolean(displayedPred && displayedPred.validity_status === 'VALID' && remainingSecs > 0);
+  const isPredValid = Boolean(
+    displayedPred &&
+      displayedPred.validity_status === 'VALID' &&
+      displayedPred.execution_eligibility !== 'EXPIRED' &&
+      remainingSecs > 0
+  );
 
   const displayedPct = displayedPred
     ? Number(displayedPred.probability).toFixed(1)
@@ -1577,10 +1641,10 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             })}
           </nav>
 
-          {/* DBOT 3-Minute Sync Status Card */}
+          {/* DBOT 5-Minute Sync Status Card */}
           <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#0F172A]">DBOT 3m Sync</span>
+              <span className="text-xs font-bold text-[#0F172A]">DBOT 5m Sync</span>
               <button
                 type="button"
                 onClick={() => setAutoBroadcast((v) => !v)}
@@ -1598,7 +1662,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
             </div>
             <p className="text-[11px] text-[#64748B] leading-snug">
               {autoBroadcast
-                ? '3-minute (180s) signed predictions stream automatically to DBOT.'
+                ? '5-minute (300s) signed predictions stream automatically to DBOT.'
                 : 'Manual sync enabled for DBOT export.'}
             </p>
             {!isQuantumIsolated || externalDbotBase ? (
@@ -1941,7 +2005,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         <p className="text-center text-[11px] font-mono-num text-[#64748B]">
                           {isScanning
                             ? 'Simulating moving market ticks to isolate the best confident digit...'
-                            : `Simulates moving market for ${SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'} · 3-minute popup`}
+                            : `Simulates moving market for ${SEPARATED_CONTRACTS.find((c) => c.id === selectedExactContract)?.title || 'Matches'} · 5-minute popup`}
                         </p>
                       </div>
                     </div>
@@ -2083,7 +2147,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                                 {activeInst?.display_name || selectedSymbol} · {botDuration}{' '}
                                 {botDurationUnit === 't' ? 'Ticks' : botDurationUnit} ·{' '}
                                 <span className={isPredValid ? 'text-[#10B981]' : 'text-amber-400'}>
-                                  {isPredValid ? `Valid ${countdownText} / 3:00` : 'Scan to refresh 3m window'}
+                                  {isPredValid
+                                    ? `Valid ${countdownText} / 5:00`
+                                    : displayedPred
+                                      ? `EXPIRED (${displayedContract}) · Scan Again`
+                                      : 'Scan to refresh 5m window'}
                                 </span>
                               </div>
 
@@ -2310,7 +2378,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         <h2 className="font-display text-base font-extrabold text-[#0F172A] leading-tight truncate">
                           Deriv Bot
                         </h2>
-                        <p className="text-xs text-[#64748B] truncate">Synced 3m Analyser Execution</p>
+                        <p className="text-xs text-[#64748B] truncate">Synced 5m Analyser Execution</p>
                       </div>
                     </div>
 
@@ -2350,7 +2418,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                         isPredValid ? 'bg-[#ECFDF5] text-[#059669]' : 'bg-[#FFF1F2] text-[#E11D48]'
                       }`}
                     >
-                      {isPredValid ? `3m Valid (${countdownText})` : 'Needs Scan'}
+                      {isPredValid ? `5m Valid (${countdownText})` : displayedPred ? 'EXPIRED' : 'Needs Scan'}
                     </span>
                   </div>
 
@@ -2661,42 +2729,59 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#E2E8F0] text-[#64748B]">
-                        <th className="py-2.5 pr-3 font-semibold">Symbol</th>
-                        <th className="py-2.5 pr-3 font-semibold">Contract</th>
+                        <th className="py-2.5 pr-3 font-semibold">Symbol / Ref</th>
+                        <th className="py-2.5 pr-3 font-semibold">Predicted Contract</th>
                         <th className="py-2.5 pr-3 font-semibold">Stake</th>
                         <th className="py-2.5 pr-3 font-semibold">Entry / Exit</th>
-                        <th className="py-2.5 pr-3 font-semibold">Status</th>
+                        <th className="py-2.5 pr-3 font-semibold">Settlement</th>
                         <th className="py-2.5 text-right font-semibold">Profit / Loss</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F1F5F9]">
                       {recentOrders.map((o) => {
                         const pnl = Number(o.pnl || 0);
+                        const origContract = o.original_contract_type || o.contract_type;
+                        const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
+                        const actualDigit = String(o.actual_settlement_digit || '').trim();
+                        const settleStatus =
+                          o.settlement_status ||
+                          (o.status === 'OPEN' ? 'OPEN' : pnl > 0 ? 'WON' : 'LOST');
                         return (
                           <tr key={o.id} className="hover:bg-[#F8FAFC]">
                             <td className="py-2.5 pr-3 font-bold text-[#0F172A]">
                               <div className="inline-flex items-center gap-2">
                                 <BotInstrumentIcon symbol={o.symbol} size="sm" />
-                                <span>{o.symbol}</span>
+                                <div>
+                                  <span>{o.symbol}</span>
+                                  {(o.quantum_prediction_id || o.deriv_contract_id) && (
+                                    <p className="text-[10px] font-mono-num font-normal text-[#64748B]">
+                                      {o.quantum_prediction_id ? `${o.quantum_prediction_id} · ` : ''}
+                                      {o.deriv_contract_id ? `#${o.deriv_contract_id}` : ''}
+                                    </p>
+                                  )}
+                                </div>
                               </div>
                             </td>
                             <td className="py-2.5 pr-3 text-[#334155]">
-                              <div className="inline-flex items-center gap-2">
+                              <div className="inline-flex flex-wrap items-center gap-1.5">
                                 <BotContractTypeIcon
-                                  contractType={o.contract_type}
+                                  contractType={origContract}
                                   side={o.side}
-                                  barrier={o.barrier}
+                                  barrier={origDigit || o.barrier}
                                   className="w-4 h-4 shrink-0"
                                 />
                                 <span className="font-semibold">
-                                  {o.contract_type}
-                                  {o.barrier !== undefined && o.barrier !== null && String(o.barrier) !== ''
-                                    ? ` (${o.barrier})`
-                                    : ''}
+                                  {origContract}
+                                  {origDigit !== '' ? ` (${origDigit})` : ''}
                                 </span>
-                                {/^\d$/.test(String(o.barrier ?? '').trim()) && (
+                                {/^\d$/.test(origDigit) && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[10px] font-mono-num font-bold text-[#1D4ED8]">
-                                    Digit {String(o.barrier).trim()}
+                                    Pred {origDigit}
+                                  </span>
+                                )}
+                                {/^\d$/.test(actualDigit) && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#CBD5E1] text-[10px] font-mono-num font-bold text-[#334155]">
+                                    Settle {actualDigit}
                                   </span>
                                 )}
                               </div>
@@ -2708,11 +2793,15 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                             </td>
                             <td className="py-2.5 pr-3">
                               <span
-                                className={`text-[11px] font-bold ${
-                                  o.status === 'OPEN' ? 'text-amber-600' : 'text-[#64748B]'
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  settleStatus === 'OPEN'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : settleStatus === 'WON'
+                                      ? 'bg-[#ECFDF5] text-[#059669]'
+                                      : 'bg-[#FFF1F2] text-[#E11D48]'
                                 }`}
                               >
-                                {o.status}
+                                {settleStatus}
                               </span>
                             </td>
                             <td
@@ -2947,7 +3036,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               <div>
                 <h2 className="font-display text-base font-extrabold text-[#0F172A]">Analyser &amp; Bot Settings</h2>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Configure instrument sampling, stake sizing, and 3-minute DBOT synchronization.
+                  Configure instrument sampling, stake sizing, and 5-minute DBOT synchronization.
                 </p>
               </div>
 
@@ -3011,7 +3100,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 <div>
                   <p className="text-xs font-bold text-[#0F172A]">Auto-Broadcast Scans to DBOT</p>
                   <p className="text-[11px] text-[#64748B] mt-0.5">
-                    Pushes 3-minute (180s) signed signals automatically to Deriv Bot Builder
+                    Pushes 5-minute (300s) signed signals automatically to Deriv Bot Builder
                   </p>
                 </div>
                 <button
@@ -3038,7 +3127,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
               </div>
               <p className="text-xs text-[#334155] leading-relaxed">
                 Quantum Analyser ingests live Deriv WebSocket tick feeds and evaluates 0–9 last-digit frequencies,
-                EMA/RSI directional slope, and volatility to compute 3-minute (180s) HMAC-SHA256 signed signals synced
+                EMA/RSI directional slope, and volatility to compute 5-minute (300s) HMAC-SHA256 signed signals synced
                 with Deriv Bot.
               </p>
               <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 text-xs text-[#475569] space-y-1.5">
@@ -3046,8 +3135,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 <p>
                   Click <strong className="text-[#0F172A]">Scan Market</strong> or{' '}
                   <strong className="text-[#0F172A]">Random Market Scan</strong> to simulate a moving market and
-                  determine the highest-confidence digit automatically. Bots started within 3 minutes of an active
-                  prediction trade with synced analyser direction; expired runs operate unsynced.
+                  determine the highest-confidence digit automatically. Bots started within 5 minutes of an active
+                  prediction lock onto that exact predicted digit and contract without digit substitution.
                 </p>
               </div>
             </section>
@@ -3199,7 +3288,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
         </div>
       )}
 
-      {/* BIG PREDICTED DIGIT POPUP MODAL (3-MINUTE SIGNAL WINDOW) */}
+      {/* BIG PREDICTED DIGIT POPUP MODAL (5-MINUTE SIGNAL WINDOW) */}
       {predictedPopupOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
@@ -3227,7 +3316,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = ({ standalon
                 }`}
               >
                 <Clock className="w-3.5 h-3.5" />
-                {isPredValid ? `Expires in ${countdownText} / 3:00` : 'Expired — Scan Again'}
+                {isPredValid ? `Expires in ${countdownText} / 5:00` : 'EXPIRED — Scan Again'}
               </span>
 
               <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#94A3B8]">

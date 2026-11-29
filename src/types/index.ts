@@ -139,6 +139,10 @@ export interface OrderRecord {
   wallet_bucket?: 'options' | 'mt5_standard' | 'mt5_gold';
   notes?: string;
   quantum_prediction_id?: string | null;
+  original_predicted_digit?: string | null;
+  original_contract_type?: string | null;
+  actual_settlement_digit?: string | null;
+  settlement_status?: string | null;
 }
 
 export interface WorkspacePreferences {
@@ -274,6 +278,10 @@ export interface BotTelemetry {
   analyserSync?: boolean;
   quantumPredictionId?: string | null;
   quantumExpiresAt?: string | null;
+  lockedPredictionId?: string | null;
+  lockedPredictedDigit?: string | null;
+  lockedContractType?: string | null;
+  predictionEligibility?: 'VALID' | 'EXPIRED' | 'UNSCANNED';
   journal?: BotJournalEntry[];
 }
 
@@ -296,6 +304,7 @@ export interface QuantumPrediction {
   executed_count?: number;
   signature_hmac?: string;
   rationale?: string;
+  execution_eligibility?: 'VALID' | 'EXPIRED';
   remainingSeconds: number;
 }
 

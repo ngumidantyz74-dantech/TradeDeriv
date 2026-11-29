@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-export const QUANTUM_VALIDITY_SECONDS = 180;
+export const QUANTUM_VALIDITY_SECONDS = 300;
 
 const ALLOWED_DIGITAL_OR_BOT_CONTRACTS = new Set([
   'DIGITOVER',
@@ -505,6 +505,86 @@ export function cacheUserPrediction(pred: CachedQuantumPrediction): void {
   }
 }
 
+export function isPredictionFresh(pred: {
+  generated_at: string | Date;
+  expires_at: string | Date;
+  validity_status?: string | null;
+}): { valid: boolean; remainingSeconds: number; eligibility: 'VALID' | 'EXPIRED' } {
+  const nowMs = Date.now();
+  const genMs = new Date(pred.generated_at).getTime();
+  const expMs = new Date(pred.expires_at).getTime();
+  const windowEndMs = Math.min(
+    Number.isFinite(expMs) ? expMs : genMs + QUANTUM_VALIDITY_SECONDS * 1000,
+    genMs + QUANTUM_VALIDITY_SECONDS * 1000
+  );
+  const remainingSeconds = Math.max(0, Math.floor((windowEndMs - nowMs) / 1000));
+  const valid = String(pred.validity_status || 'VALID').toUpperCase() === 'VALID' && remainingSeconds > 0;
+  return {
+    valid,
+    remainingSeconds: valid ? remainingSeconds : 0,
+    eligibility: valid ? 'VALID' : 'EXPIRED',
+  };
+}
+
+export async function getPredictionByIdForUser(params: {
+  userId: number;
+  userEmail?: string | null;
+  predictionId: string;
+}): Promise<
+  | (CachedQuantumPrediction & {
+      execution_eligibility: 'VALID' | 'EXPIRED';
+      remainingSeconds: number;
+    })
+  | null
+> {
+  const cleanId = String(params.predictionId || '').trim();
+  const cleanEmail = normalizeEmail(params.userEmail);
+  if (!cleanId) return null;
+
+  const memCandidates: CachedQuantumPrediction[] = [
+    ...(cleanEmail ? predictionCacheByEmail.get(cleanEmail) || [] : []),
+    ...(predictionCacheByUserId.get(params.userId) || []),
+  ];
+  const memMatch = memCandidates.find(
+    (p) =>
+      p.prediction_id === cleanId &&
+      (p.user_id === params.userId || (cleanEmail !== '' && normalizeEmail(p.user_email) === cleanEmail))
+  );
+
+  const dbRow = await queryOne<any>(
+    `SELECT prediction_id, user_id, user_email, instrument, contract_type, predicted_condition, barrier,
+            duration, duration_unit, stake, probability, loss_risk_score, spot_price,
+            generated_at, expires_at, validity_status, signature_hmac, rationale
+     FROM quantum_predictions
+     WHERE prediction_id = $1
+       AND (user_id = $2 OR ($3 <> '' AND LOWER(user_email) = LOWER($3)))
+     LIMIT 1`,
+    [cleanId, params.userId, cleanEmail]
+  ).catch(() => null);
+
+  const raw = dbRow || memMatch;
+  if (!raw) return null;
+
+  const freshness = isPredictionFresh(raw);
+  const normalized: CachedQuantumPrediction & {
+    execution_eligibility: 'VALID' | 'EXPIRED';
+    remainingSeconds: number;
+  } = {
+    ...raw,
+    user_email: normalizeEmail(raw.user_email || cleanEmail),
+    barrier: String(raw.barrier ?? ''),
+    generated_at: new Date(raw.generated_at).toISOString(),
+    expires_at: new Date(raw.expires_at).toISOString(),
+    validity_status: freshness.valid ? 'VALID' : 'INVALID',
+    execution_eligibility: freshness.eligibility,
+    remainingSeconds: freshness.remainingSeconds,
+  };
+  if (freshness.valid) {
+    cacheUserPrediction(normalized);
+  }
+  return normalized;
+}
+
 export async function getActivePredictionForUserEmail(params: {
   userId: number;
   userEmail?: string | null;
@@ -514,21 +594,27 @@ export async function getActivePredictionForUserEmail(params: {
   const cleanEmail = normalizeEmail(params.userEmail);
   const targetSymbol = String(params.symbol || '').trim();
   const targetId = String(params.predictionId || '').trim();
-  const now = Date.now();
+
+  // Strict lock: when a specific predictionId is requested, NEVER substitute another prediction
+  if (targetId) {
+    const exact = await getPredictionByIdForUser({
+      userId: params.userId,
+      userEmail: cleanEmail,
+      predictionId: targetId,
+    });
+    if (!exact || exact.execution_eligibility !== 'VALID') {
+      return null;
+    }
+    return exact;
+  }
 
   const pickBest = (list: CachedQuantumPrediction[]): CachedQuantumPrediction | null => {
     const valid = list.filter(
       (p) =>
-        p.validity_status === 'VALID' &&
-        new Date(p.expires_at).getTime() > now &&
-        now - new Date(p.generated_at).getTime() <= QUANTUM_VALIDITY_SECONDS * 1000 &&
+        isPredictionFresh(p).valid &&
         (p.user_id === params.userId || (cleanEmail !== '' && normalizeEmail(p.user_email) === cleanEmail))
     );
     if (valid.length === 0) return null;
-    if (targetId) {
-      const exactId = valid.find((p) => p.prediction_id === targetId);
-      if (exactId) return exactId;
-    }
     if (targetSymbol) {
       const exactSym = valid.find((p) => p.instrument === targetSymbol);
       if (exactSym) return exactSym;
@@ -551,13 +637,12 @@ export async function getActivePredictionForUserEmail(params: {
      WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = LOWER($2)))
        AND validity_status = 'VALID'
        AND expires_at > NOW()
-       AND generated_at >= NOW() - INTERVAL '3 minutes'
+       AND generated_at >= NOW() - INTERVAL '5 minutes'
      ORDER BY
-       CASE WHEN $3 <> '' AND prediction_id = $3 THEN 0 ELSE 1 END,
-       CASE WHEN $4 <> '' AND instrument = $4 THEN 0 ELSE 1 END,
+       CASE WHEN $3 <> '' AND instrument = $3 THEN 0 ELSE 1 END,
        generated_at DESC
      LIMIT 1`,
-    [params.userId, cleanEmail, targetId, targetSymbol]
+    [params.userId, cleanEmail, targetSymbol]
   ).catch(() => null);
 
   if (!row) return null;
@@ -580,14 +665,15 @@ export async function expireStaleQuantumPredictions(userId?: number, userEmail?:
        SET validity_status = 'INVALID'
        WHERE (user_id = $1 OR ($2 <> '' AND LOWER(user_email) = LOWER($2)))
          AND validity_status = 'VALID'
-         AND expires_at <= NOW()`,
+         AND (expires_at <= NOW() OR generated_at < NOW() - INTERVAL '5 minutes')`,
       [userId, cleanEmail]
     );
   } else {
     await execute(
       `UPDATE quantum_predictions
        SET validity_status = 'INVALID'
-       WHERE validity_status = 'VALID' AND expires_at <= NOW()`
+       WHERE validity_status = 'VALID'
+         AND (expires_at <= NOW() OR generated_at < NOW() - INTERVAL '5 minutes')`
     );
   }
 }
@@ -597,11 +683,17 @@ export async function verifyAndConsumeQuantumPrediction(
   predictionId: string,
   incrementExecution = false,
   userEmail?: string | null
-): Promise<{ valid: boolean; reason?: string; prediction?: any; remainingSeconds: number }> {
+): Promise<{
+  valid: boolean;
+  reason?: string;
+  prediction?: any;
+  remainingSeconds: number;
+  execution_eligibility?: 'VALID' | 'EXPIRED';
+}> {
   const cleanId = String(predictionId || '').trim();
   const cleanEmail = normalizeEmail(userEmail);
   if (!cleanId) {
-    return { valid: false, reason: 'Quantum prediction ID is required.', remainingSeconds: 0 };
+    return { valid: false, reason: 'Quantum prediction ID is required.', remainingSeconds: 0, execution_eligibility: 'EXPIRED' };
   }
 
   await expireStaleQuantumPredictions(userId, cleanEmail);
@@ -621,13 +713,13 @@ export async function verifyAndConsumeQuantumPrediction(
       valid: false,
       reason: 'Quantum prediction record not found for your account.',
       remainingSeconds: 0,
+      execution_eligibility: 'EXPIRED',
     };
   }
 
-  const remainingMs = new Date(row.expires_at).getTime() - Date.now();
-  const remainingSeconds = Math.max(0, Math.floor(remainingMs / 1000));
+  const freshness = isPredictionFresh(row);
 
-  if (row.validity_status !== 'VALID' || remainingMs <= 0) {
+  if (!freshness.valid) {
     if (row.validity_status === 'VALID') {
       await execute(
         `UPDATE quantum_predictions SET validity_status = 'INVALID' WHERE prediction_id = $1`,
@@ -636,9 +728,10 @@ export async function verifyAndConsumeQuantumPrediction(
     }
     return {
       valid: false,
-      reason: 'Quantum prediction has expired after its 3-minute (180s) validity window and is now INVALID. Run a new Quantum scan.',
-      prediction: { ...row, validity_status: 'INVALID' },
+      reason: 'Quantum prediction has expired after its 5-minute (300s) validity window and is now EXPIRED. Run a new Quantum scan.',
+      prediction: { ...row, validity_status: 'INVALID', execution_eligibility: 'EXPIRED' },
       remainingSeconds: 0,
+      execution_eligibility: 'EXPIRED',
     };
   }
 
@@ -660,6 +753,7 @@ export async function verifyAndConsumeQuantumPrediction(
       valid: false,
       reason: 'Quantum prediction signature mismatch.',
       remainingSeconds: 0,
+      execution_eligibility: 'EXPIRED',
     };
   }
 
@@ -674,8 +768,9 @@ export async function verifyAndConsumeQuantumPrediction(
 
   return {
     valid: true,
-    prediction: row,
-    remainingSeconds,
+    prediction: { ...row, execution_eligibility: 'VALID' },
+    remainingSeconds: freshness.remainingSeconds,
+    execution_eligibility: 'VALID',
   };
 }
 
@@ -1267,6 +1362,12 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     ]
   );
 
+  const enrichedPrediction = {
+    ...row,
+    execution_eligibility: 'VALID' as const,
+    remainingSeconds: QUANTUM_VALIDITY_SECONDS,
+  };
+
   if (row) {
     cacheUserPrediction({
       ...row,
@@ -1275,20 +1376,18 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
       generated_at: generatedAtIso,
       expires_at: expiresAtIso,
     });
+    derivWs.emitUserEvent(userId, 'quantum_prediction', enrichedPrediction);
   }
 
   res.status(201).json({
-    prediction: {
-      ...row,
-      remainingSeconds: QUANTUM_VALIDITY_SECONDS,
-    },
+    prediction: enrichedPrediction,
     telemetry: setup.telemetry,
     disclaimer:
       'Minimal-loss statistical probability analysis only — trading outcomes are never guaranteed.',
   });
 });
 
-// 2. List user's Quantum predictions with live server-side 180s validity expiry enforcement
+// 2. List user's Quantum predictions with live server-side 5-minute (300s) validity expiry enforcement
 router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);
@@ -1305,16 +1404,17 @@ router.get('/quantum/predictions', requireDb, requireAuth, async (req: AuthReque
     [userId, userEmail]
   );
 
-  const nowMs = Date.now();
   res.json({
     predictions: rows.map((r) => {
-      if (r.validity_status === 'VALID' && new Date(r.expires_at).getTime() > nowMs) {
+      const freshness = isPredictionFresh(r);
+      if (freshness.valid) {
         cacheUserPrediction({ ...r, user_email: normalizeEmail(r.user_email || userEmail) });
       }
       return {
         ...r,
-        remainingSeconds:
-          r.validity_status === 'VALID' ? Math.max(0, Math.floor((new Date(r.expires_at).getTime() - nowMs) / 1000)) : 0,
+        validity_status: freshness.valid ? 'VALID' : 'INVALID',
+        execution_eligibility: freshness.eligibility,
+        remainingSeconds: freshness.remainingSeconds,
       };
     }),
   });
@@ -1334,12 +1434,20 @@ router.get('/quantum/predictions/:predictionId', requireDb, requireAuth, async (
     res.status(check.prediction ? 410 : 404).json({
       error: check.reason || 'Prediction unavailable or expired.',
       code: 'QUANTUM_EXPIRED',
+      prediction: check.prediction
+        ? {
+            ...check.prediction,
+            execution_eligibility: 'EXPIRED',
+            remainingSeconds: 0,
+          }
+        : undefined,
     });
     return;
   }
   res.json({
     prediction: {
       ...check.prediction,
+      execution_eligibility: 'VALID',
       remainingSeconds: check.remainingSeconds,
     },
   });

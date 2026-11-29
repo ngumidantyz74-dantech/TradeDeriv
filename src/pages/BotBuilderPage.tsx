@@ -381,6 +381,7 @@ export const BotBuilderPage: React.FC = () => {
     contractType: string;
     barrier: string;
     expiresAt: string;
+    eligibility: 'VALID' | 'EXPIRED';
   } | null>(null);
   const [resetAfterOrderId, setResetAfterOrderId] = useState<number | null>(null);
   const [dismissedOutcomeKey, setDismissedOutcomeKey] = useState<string>('');
@@ -388,6 +389,7 @@ export const BotBuilderPage: React.FC = () => {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   // Sync active Quantum Analyser predictions strictly for the SAME logged-in email account
+  // Works across same-origin storage/BroadcastChannel AND cross-subdomain (/ws + /api/quantum/predictions)
   useEffect(() => {
     const email = String(user?.email || '').trim().toLowerCase();
     if (!email) {
@@ -401,13 +403,32 @@ export const BotBuilderPage: React.FC = () => {
       const payloadEmail = String(raw.userEmail || '').trim().toLowerCase();
       if (!payloadEmail || payloadEmail !== email) return;
       const expMs = new Date(raw.expiresAt || '').getTime();
-      if (!Number.isFinite(expMs) || expMs <= Date.now()) return;
+      if (!Number.isFinite(expMs)) return;
+      const eligibility: 'VALID' | 'EXPIRED' = expMs > Date.now() ? 'VALID' : 'EXPIRED';
       setSameEmailPrediction({
         predictionId: String(raw.predictionId || ''),
         symbol: String(raw.symbol || ''),
         contractType: String(raw.contractType || ''),
         barrier: String(raw.barrier ?? ''),
         expiresAt: String(raw.expiresAt),
+        eligibility,
+      });
+    };
+
+    const applyServerPrediction = (p: QuantumPrediction) => {
+      const expMs = new Date(p.expires_at || '').getTime();
+      const isFresh =
+        p.validity_status === 'VALID' &&
+        p.execution_eligibility !== 'EXPIRED' &&
+        Number.isFinite(expMs) &&
+        expMs > Date.now();
+      setSameEmailPrediction({
+        predictionId: p.prediction_id,
+        symbol: p.instrument,
+        contractType: p.contract_type,
+        barrier: String(p.barrier ?? ''),
+        expiresAt: p.expires_at,
+        eligibility: isFresh ? 'VALID' : 'EXPIRED',
       });
     };
 
@@ -423,17 +444,18 @@ export const BotBuilderPage: React.FC = () => {
     const fetchServerEmailPredictions = () => {
       apiFetch<{ predictions: QuantumPrediction[] }>('/api/quantum/predictions')
         .then((res) => {
-          const valid = (res.predictions || []).find(
-            (p) => p.validity_status === 'VALID' && new Date(p.expires_at).getTime() > Date.now()
+          const list = res.predictions || [];
+          const valid = list.find(
+            (p) =>
+              p.validity_status === 'VALID' &&
+              p.execution_eligibility !== 'EXPIRED' &&
+              new Date(p.expires_at).getTime() > Date.now()
           );
           if (valid) {
-            setSameEmailPrediction({
-              predictionId: valid.prediction_id,
-              symbol: valid.instrument,
-              contractType: valid.contract_type,
-              barrier: String(valid.barrier ?? ''),
-              expiresAt: valid.expires_at,
-            });
+            applyServerPrediction(valid);
+          } else if (list.length > 0) {
+            // Preserve the most recent prediction as EXPIRED with its original digit & contract (never substitute)
+            applyServerPrediction(list[0]);
           }
         })
         .catch(() => {});
@@ -461,16 +483,29 @@ export const BotBuilderPage: React.FC = () => {
         }
       }
     };
-    const onFocus = () => {
+    const onWsQuantumPrediction = (ev: Event) => {
+      const detail = (ev as CustomEvent<QuantumPrediction>).detail;
+      if (detail && detail.prediction_id) {
+        applyServerPrediction(detail);
+      }
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
       readLocalBridge();
       fetchServerEmailPredictions();
     };
 
+    const pollTimer = setInterval(fetchServerEmailPredictions, 12000);
     window.addEventListener('storage', onStorage);
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('td:quantum_prediction', onWsQuantumPrediction);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
+      clearInterval(pollTimer);
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('td:quantum_prediction', onWsQuantumPrediction);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       try {
         ch?.close();
       } catch {
@@ -743,37 +778,74 @@ export const BotBuilderPage: React.FC = () => {
       const parsedTp = Number(resolvedTpRaw);
       const parsedSl = Number(resolvedSlRaw);
 
-      const targetSymbol = overrides?.symbol ?? symbol;
-      const validSameEmailPred =
-        sameEmailPrediction && new Date(sameEmailPrediction.expiresAt).getTime() > Date.now()
-          ? sameEmailPrediction
-          : null;
       const resolvedPredictionId =
         overrides?.quantumPredictionId !== undefined
           ? overrides.quantumPredictionId
-          : xmlState.quantumPredictionId ?? validSameEmailPred?.predictionId ?? null;
+          : xmlState.quantumPredictionId ??
+            (sameEmailPrediction &&
+            sameEmailPrediction.eligibility === 'VALID' &&
+            new Date(sameEmailPrediction.expiresAt).getTime() > Date.now()
+              ? sameEmailPrediction.predictionId
+              : null);
+
+      // Block executing an explicitly locked prediction if its 5-minute window has expired
+      if (resolvedPredictionId) {
+        const matchingPred =
+          sameEmailPrediction && sameEmailPrediction.predictionId === resolvedPredictionId
+            ? sameEmailPrediction
+            : null;
+        const expIso = matchingPred?.expiresAt || xmlState.quantumExpiresAt;
+        const expMs = expIso ? new Date(expIso).getTime() : NaN;
+        const explicitExpired =
+          matchingPred?.eligibility === 'EXPIRED' ||
+          (Number.isFinite(expMs) && expMs <= Date.now());
+        if (explicitExpired) {
+          showToast('Prediction EXPIRED after 5 minutes. Run a new Quantum scan without digit substitution.', 'error');
+          setSubmitting(false);
+          return;
+        }
+      }
+
+      const validSameEmailPred =
+        sameEmailPrediction &&
+        sameEmailPrediction.eligibility === 'VALID' &&
+        new Date(sameEmailPrediction.expiresAt).getTime() > Date.now()
+          ? sameEmailPrediction
+          : null;
+
+      const targetSymbol = overrides?.symbol ?? (resolvedPredictionId && validSameEmailPred?.symbol ? validSameEmailPred.symbol : symbol);
       const resolvedAnalyserSync =
         overrides?.analyserSync !== undefined
           ? Boolean(overrides.analyserSync)
-          : Boolean(resolvedPredictionId || user?.email);
+          : Boolean(resolvedPredictionId);
       const predBarrier =
         validSameEmailPred?.barrier && /^\d$/.test(String(validSameEmailPred.barrier).trim())
           ? String(validSameEmailPred.barrier).trim()
           : '';
       const resolvedRunBarrier =
         overrides?.barrier ?? (resolvedPredictionId && predBarrier ? predBarrier : xmlState.prediction);
+      const resolvedContractType =
+        overrides?.contractType ??
+        (resolvedPredictionId && validSameEmailPred?.contractType ? validSameEmailPred.contractType : contractType);
+      const resolvedTradeSide =
+        overrides?.tradeSide ?? (resolvedPredictionId ? resolvedContractType : tradeSide);
+      const resolvedContractSideMode = resolvedPredictionId
+        ? 'single'
+        : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');
 
       const payload = {
         strategyName: overrides?.strategyName ?? xmlState.strategyName,
         strategyType: overrides?.strategyType ?? xmlState.strategyType,
         symbol: targetSymbol,
-        contractType: overrides?.contractType ?? contractType,
-        contractSideMode: overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single'),
-        tradeSide: overrides?.tradeSide ?? tradeSide,
+        contractType: resolvedContractType,
+        contractSideMode: resolvedContractSideMode,
+        tradeSide: resolvedTradeSide,
         winStep: Number(overrides?.winStep ?? winStep) || 0,
         maxWinSteps: Number(overrides?.maxWinSteps ?? maxWinSteps) || 3,
         baseStake: Number(overrides?.baseStake ?? baseStake) || 1,
         barrier: resolvedRunBarrier,
+        originalPredictedDigit: String(resolvedRunBarrier ?? ''),
+        originalContractType: resolvedContractType,
         duration: Number(overrides?.duration ?? xmlState.duration) || 1,
         durationUnit: overrides?.durationUnit ?? xmlState.durationUnit,
         candleInterval: overrides?.candleInterval ?? xmlState.candleInterval,
@@ -784,12 +856,12 @@ export const BotBuilderPage: React.FC = () => {
         maxStake: resolvedMaxStake,
         sellTickCount: resolvedSellTicks,
         sellByCountdown: overrides?.sellByCountdown ?? Boolean(xmlState.sellByCountdown),
-        beforeHasIf: overrides?.beforeHasIf ?? Boolean(xmlState.beforeHasIf),
+        beforeHasIf: resolvedPredictionId ? false : overrides?.beforeHasIf ?? Boolean(xmlState.beforeHasIf),
         ifLeftVar: overrides?.ifLeftVar ?? xmlState.ifLeftVar,
         ifOperator: overrides?.ifOperator ?? xmlState.ifOperator,
         ifCompareValue: overrides?.ifCompareValue ?? xmlState.ifCompareValue,
-        thenPurchase: overrides?.thenPurchase ?? xmlState.thenPurchase,
-        elseEnabled: overrides?.elseEnabled ?? Boolean(xmlState.elseEnabled),
+        thenPurchase: resolvedPredictionId ? resolvedContractType : overrides?.thenPurchase ?? xmlState.thenPurchase,
+        elseEnabled: resolvedPredictionId ? false : overrides?.elseEnabled ?? Boolean(xmlState.elseEnabled),
         elsePurchase: overrides?.elsePurchase ?? xmlState.elsePurchase,
         restartBuySellOnError: overrides?.restartBuySellOnError ?? Boolean(xmlState.restartBuySellOnError),
         restartLastTradeOnError: overrides?.restartLastTradeOnError ?? xmlState.restartLastTradeOnError !== false,
@@ -1197,12 +1269,17 @@ export const BotBuilderPage: React.FC = () => {
 
   const handleDownloadTransactions = () => {
     const rows = [
-      'Ref ID,Symbol,Contract,Predicted Digit,Entry Spot,Exit Spot,Buy Price,Profit/Loss,Timestamp',
+      'Ref ID,Prediction ID,Symbol,Original Contract,Predicted Digit,Barrier,Settlement Digit,Entry Spot,Exit Spot,Buy Price,Settlement Status,Profit/Loss,Timestamp',
       ...botOrders.map((o) => {
         const refId = o.deriv_contract_id || `4150${String(o.id).padStart(6, '0')}`;
         const exitSpot = o.exit_price ?? o.current_price ?? o.entry_price;
-        const digitCol = /^\d$/.test(String(o.barrier ?? '').trim()) ? String(o.barrier).trim() : '';
-        return `${refId},${o.symbol},${getContractDisplayLabel(o.contract_type)},${digitCol},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${Number(o.pnl || 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
+        const origContract = o.original_contract_type || o.contract_type;
+        const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
+        const settleDigit = String(o.actual_settlement_digit || '').trim();
+        const settleStatus =
+          o.settlement_status ||
+          (o.status === 'OPEN' ? 'OPEN' : Number(o.pnl || 0) > 0 ? 'WON' : 'LOST');
+        return `${refId},${o.quantum_prediction_id || ''},${o.symbol},${getContractDisplayLabel(origContract)},${origDigit},${o.barrier || ''},${settleDigit},${Number(o.entry_price).toFixed(2)},${Number(exitSpot).toFixed(2)},${Number(o.stake).toFixed(2)},${settleStatus},${Number(o.pnl || 0).toFixed(2)},${formatGmtStamp(o.opened_at)}`;
       }),
     ].join('\n');
     const blob = new Blob([rows], { type: 'text/csv' });
@@ -1819,6 +1896,12 @@ export const BotBuilderPage: React.FC = () => {
                           }
                         }
                       }
+                      const origContract = o.original_contract_type || o.contract_type;
+                      const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
+                      const actualDigit = String(o.actual_settlement_digit || '').trim();
+                      const settleStatus =
+                        o.settlement_status ||
+                        (o.status === 'OPEN' ? 'OPEN' : win ? 'WON' : 'LOST');
                       return (
                         <React.Fragment key={o.id}>
                           {hasRunSeparator && (
@@ -1829,23 +1912,24 @@ export const BotBuilderPage: React.FC = () => {
                           )}
                           <div
                             onClick={() => setTxDetailOpen(true)}
+                            title={`${origContract}${origDigit ? ` (${origDigit})` : ''} · ${settleStatus}${o.quantum_prediction_id ? ` · ${o.quantum_prediction_id}` : ''}`}
                             className="grid grid-cols-3 items-center px-4 py-3 text-[12px] border-b-[5px] border-[#f0f1f2] dark:border-[#0E1015] hover:bg-[#fafafa] dark:hover:bg-white/[0.02] cursor-pointer"
                           >
                             <div className="inline-flex items-center gap-1.5 min-w-0">
                               <TradeTypeCell
                                 symbol={o.symbol}
-                                contractType={o.contract_type}
+                                contractType={origContract}
                                 side={o.side}
-                                barrier={o.barrier}
+                                barrier={origDigit || o.barrier}
                                 size="sm"
                                 iconClassName="w-5 h-5 shrink-0"
                               />
-                              {/^\d$/.test(String(o.barrier ?? '').trim()) && (
+                              {/^\d$/.test(origDigit) && (
                                 <span
-                                  title={`Predicted digit: ${String(o.barrier).trim()}`}
+                                  title={`Predicted digit: ${origDigit}`}
                                   className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-[#eef2f5] dark:bg-white/10 text-[10px] font-mono-num font-bold text-[#374151] dark:text-slate-200 border border-slate-200/80 dark:border-white/15 shrink-0"
                                 >
-                                  {String(o.barrier).trim()}
+                                  {origDigit}
                                 </span>
                               )}
                             </div>
@@ -1855,9 +1939,14 @@ export const BotBuilderPage: React.FC = () => {
                                 <span className="w-2.5 h-2.5 rounded-full border-2 border-[#e75c68] shrink-0" />
                                 <span>{Number(o.entry_price || 0).toFixed(2)}</span>
                               </div>
-                              <div className="flex items-center gap-2 text-[#62666b] dark:text-slate-400">
+                              <div className="flex items-center gap-1.5 text-[#62666b] dark:text-slate-400">
                                 <span className="w-2.5 h-2.5 rounded-full border-2 border-[#a9adb0] shrink-0" />
                                 <span>{exitVal.toFixed(2)}</span>
+                                {/^\d$/.test(actualDigit) && (
+                                  <span className="text-[9px] font-bold px-1 rounded bg-slate-100 dark:bg-white/10 text-[#475569] dark:text-slate-300">
+                                    D{actualDigit}
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -2095,52 +2184,84 @@ export const BotBuilderPage: React.FC = () => {
                 const win = live.pnl >= 0;
                 const refId = o.deriv_contract_id || `4150${String(o.id).padStart(6, '0')}`;
                 const exitVal = Number(o.exit_price ?? live.currentPrice ?? o.entry_price);
+                const origContract = o.original_contract_type || o.contract_type;
+                const origDigit = String(o.original_predicted_digit || o.barrier || '').trim();
+                const settleDigit = String(o.actual_settlement_digit || '').trim();
+                const settleStatus =
+                  o.settlement_status ||
+                  (o.status === 'OPEN' ? 'OPEN' : live.pnl > 0 ? 'WON' : 'LOST');
                 return (
                   <div
                     key={o.id}
                     className="bg-[#f1f2f4] dark:bg-[#181C25] rounded-[10px] p-4 space-y-3.5 text-[12px]"
                   >
-                    <TradeTypeCell
-                      symbol={o.symbol}
-                      contractType={o.contract_type}
-                      side={o.side}
-                      barrier={o.barrier}
-                      size="md"
-                      iconClassName="w-5 h-5 shrink-0"
-                    />
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Ref. ID</p>
-                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">{refId}</p>
-                      </div>
-                      {/^\d$/.test(String(o.barrier ?? '').trim()) && (
-                        <div className="text-right">
-                          <p className="font-bold text-[#111319] dark:text-white text-[12px]">Predicted Digit</p>
-                          <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
-                            {String(o.barrier).trim()}
-                          </p>
-                        </div>
-                      )}
+                    <div className="flex items-center justify-between gap-2">
+                      <TradeTypeCell
+                        symbol={o.symbol}
+                        contractType={origContract}
+                        side={o.side}
+                        barrier={origDigit || o.barrier}
+                        size="md"
+                        iconClassName="w-5 h-5 shrink-0"
+                      />
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          settleStatus === 'OPEN'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                            : settleStatus === 'WON'
+                              ? 'bg-[#e2f5f2] text-[#2A9D8F] dark:bg-[#2A9D8F]/20'
+                              : 'bg-[#f9dfe4] text-[#d66c72] dark:bg-[#FF444F]/20'
+                        }`}
+                      >
+                        {settleStatus}
+                      </span>
                     </div>
                     <div className="flex items-start justify-between gap-4">
                       <div>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Ref. / Deriv Contract ID</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">{refId}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Predicted Digit</p>
+                        <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
+                          {origDigit || '—'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Prediction ID</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[12px] break-all">
+                          {o.quantum_prediction_id || '—'}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Settlement Digit</p>
+                        <p className="font-mono-num font-bold text-[#111319] dark:text-white mt-1 text-[13px]">
+                          {settleDigit || '—'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Original Contract / Barrier</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
+                          {getContractDisplayLabel(origContract)}
+                          {o.barrier ? ` (${o.barrier})` : ''}
+                        </p>
+                      </div>
+                      <div className="text-right">
                         <p className="font-bold text-[#111319] dark:text-white text-[12px]">Timestamp</p>
                         <p className="text-[#676b70] dark:text-slate-300 mt-1 font-mono-num text-[13px]">
                           {formatGmtStamp(o.opened_at)}
                         </p>
                       </div>
-                      <div className="text-right">
-                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Entry Spot</p>
-                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                          {Number(o.entry_price || 0).toFixed(2)}
-                        </p>
-                      </div>
                     </div>
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Buy Price</p>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Entry Spot</p>
                         <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
-                          {Number(o.stake || 0).toFixed(2)}
+                          {Number(o.entry_price || 0).toFixed(2)}
                         </p>
                       </div>
                       <div className="text-right">
@@ -2150,12 +2271,20 @@ export const BotBuilderPage: React.FC = () => {
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
-                      <span className="font-bold text-[#111319] dark:text-white text-[13px]">Profit / Loss</span>
-                      <span className={`font-mono-num font-bold text-[13px] ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
-                        {win ? '+' : ''}
-                        {live.pnl.toFixed(2)}
-                      </span>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Buy Price</p>
+                        <p className="font-mono-num text-[#676b70] dark:text-slate-300 mt-1 text-[13px]">
+                          {Number(o.stake || 0).toFixed(2)} USD
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-[#111319] dark:text-white text-[12px]">Profit / Loss</p>
+                        <p className={`font-mono-num font-bold mt-1 text-[13px] ${win ? 'text-[#55a99f]' : 'text-[#d66c72]'}`}>
+                          {win ? '+' : ''}
+                          {live.pnl.toFixed(2)} USD
+                        </p>
+                      </div>
                     </div>
                   </div>
                 );
