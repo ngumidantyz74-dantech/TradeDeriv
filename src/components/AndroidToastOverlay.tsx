@@ -3,54 +3,97 @@ import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useApp, type AppToastPayload } from '../context/AppContext';
 
 export const AndroidToastOverlay: React.FC = () => {
-  const { toast, dismissToast, markNotificationRead, setMpesaChatOpen, setActiveTab } = useApp();
-  const [renderedToast, setRenderedToast] = useState<AppToastPayload | null>(null);
-  const [visible, setVisible] = useState(false);
+  const {
+    toast,
+    persistentToast,
+    persistentQueueCount,
+    dismissToast,
+    dismissPersistentPopup,
+    markNotificationRead,
+    mpesaChatOpen,
+    setMpesaChatOpen,
+    setActiveTab,
+  } = useApp();
+
+  const [renderedPersistent, setRenderedPersistent] = useState<AppToastPayload | null>(null);
+  const renderedPersistentIdRef = useRef<string | null>(null);
+  const [persistentVisible, setPersistentVisible] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [progressPct, setProgressPct] = useState(100);
   const dragStartYRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
 
-  useEffect(() => {
-    if (toast) {
-      setRenderedToast(toast);
-      setDragY(0);
-      setProgressPct(100);
-      const raf = requestAnimationFrame(() => {
-        setVisible(true);
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-    setVisible(false);
-    const t = setTimeout(() => {
-      setRenderedToast(null);
-      setDragY(0);
-    }, 240);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const [renderedMicro, setRenderedMicro] = useState<AppToastPayload | null>(null);
+  const [microVisible, setMicroVisible] = useState(false);
 
-  // Smooth 45s countdown bar for Truecaller SMS popups
+  const activePersistent = mpesaChatOpen ? null : persistentToast;
+
   useEffect(() => {
-    if (!renderedToast || !toast) return;
-    if (renderedToast.variant !== 'truecaller') return;
-    const totalMs = Math.max(1000, renderedToast.durationMs || 45000);
-    const startAt = renderedToast.createdAt || Date.now();
+    if (!activePersistent) {
+      setPersistentVisible(false);
+      const t = setTimeout(() => {
+        renderedPersistentIdRef.current = null;
+        setRenderedPersistent(null);
+        setDragY(0);
+      }, 220);
+      return () => clearTimeout(t);
+    }
+
+    const prevId = renderedPersistentIdRef.current;
+    if (prevId && prevId !== activePersistent.id) {
+      setPersistentVisible(false);
+      const swapTimer = setTimeout(() => {
+        renderedPersistentIdRef.current = activePersistent.id;
+        setRenderedPersistent(activePersistent);
+        setDragY(0);
+        setProgressPct(100);
+        requestAnimationFrame(() => {
+          setPersistentVisible(true);
+        });
+      }, 160);
+      return () => clearTimeout(swapTimer);
+    }
+
+    renderedPersistentIdRef.current = activePersistent.id;
+    setRenderedPersistent(activePersistent);
+    setDragY(0);
+    setProgressPct(100);
+    const raf = requestAnimationFrame(() => {
+      setPersistentVisible(true);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activePersistent]);
+
+  // Only show countdown bar for non-persistent timed popups
+  useEffect(() => {
+    if (!renderedPersistent || !activePersistent) return;
+    if (renderedPersistent.persistent || !renderedPersistent.durationMs || renderedPersistent.durationMs <= 0) {
+      return;
+    }
+    const totalMs = Math.max(1000, renderedPersistent.durationMs);
+    const startAt = renderedPersistent.createdAt || Date.now();
     const tick = setInterval(() => {
       const elapsed = Date.now() - startAt;
       const pct = Math.max(0, Math.min(100, 100 - (elapsed / totalMs) * 100));
       setProgressPct(pct);
     }, 250);
     return () => clearInterval(tick);
-  }, [renderedToast, toast]);
+  }, [renderedPersistent, activePersistent]);
 
-  if (!renderedToast) return null;
-
-  const tType = renderedToast.type;
-  const isWithdrawal = tType === 'withdrawal';
-  const isDeposit = tType === 'deposit';
-  const isTruecaller =
-    (isDeposit || isWithdrawal) &&
-    (renderedToast.variant === 'truecaller' || Boolean(renderedToast.smsBody));
+  useEffect(() => {
+    if (toast) {
+      setRenderedMicro(toast);
+      const raf = requestAnimationFrame(() => {
+        setMicroVisible(true);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    setMicroVisible(false);
+    const t = setTimeout(() => {
+      setRenderedMicro(null);
+    }, 200);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragStartYRef.current = e.clientY;
@@ -67,8 +110,8 @@ export const AndroidToastOverlay: React.FC = () => {
   };
 
   const handlePointerUp = () => {
-    if (dragY < -30) {
-      dismissToast();
+    if (dragY < -30 && renderedPersistent) {
+      dismissPersistentPopup(renderedPersistent.id);
     } else {
       setDragY(0);
     }
@@ -78,27 +121,41 @@ export const AndroidToastOverlay: React.FC = () => {
     }, 50);
   };
 
-  if (isTruecaller && (isDeposit || isWithdrawal)) {
+  const renderPersistentPopup = () => {
+    if (!renderedPersistent) return null;
+    const tType = renderedPersistent.type;
+    const isWithdrawal = tType === 'withdrawal';
+    const isDeposit = tType === 'deposit';
+    const isTruecaller =
+      (isDeposit || isWithdrawal) &&
+      (renderedPersistent.variant === 'truecaller' ||
+        Boolean(renderedPersistent.smsBody) ||
+        Boolean(renderedPersistent.persistent));
+
+    if (!isTruecaller) return null;
+
     // Truecaller popup: GREEN for Received/Withdrawals, BRIGHT BROWN for Sent/Deposits
     const amountTextClass = isWithdrawal ? 'text-[#15965b]' : 'text-[#C25E00]';
     const progressBarClass = isWithdrawal ? 'bg-[#15965b]' : 'bg-[#C25E00]';
-    const senderName = renderedToast.senderName || 'MPESA';
-    const merchantName = renderedToast.merchantName || 'NIZOR LIMITED';
+    const senderName = renderedPersistent.senderName || 'MPESA';
+    const merchantName = renderedPersistent.merchantName || 'NIZOR LIMITED';
     const timeLabel =
-      renderedToast.timeLabel ||
-      new Date(renderedToast.createdAt).toLocaleTimeString('en-GB', {
+      renderedPersistent.timeLabel ||
+      new Date(renderedPersistent.createdAt).toLocaleTimeString('en-GB', {
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
       });
+    const showCountdownBar =
+      !renderedPersistent.persistent && Number(renderedPersistent.durationMs || 0) > 0;
 
     const openChatFromPopup = () => {
       if (draggingRef.current) return;
-      dismissToast();
-      if (renderedToast.openMpesaChat !== false) {
+      dismissPersistentPopup(renderedPersistent.id);
+      if (renderedPersistent.openMpesaChat !== false) {
         setMpesaChatOpen(true);
       } else {
-        setActiveTab(renderedToast.actionTab || 'portfolio');
+        setActiveTab(renderedPersistent.actionTab || 'portfolio');
       }
     };
 
@@ -116,10 +173,10 @@ export const AndroidToastOverlay: React.FC = () => {
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           style={{
-            transform: visible
+            transform: persistentVisible
               ? `translate3d(0, ${dragY}px, 0) scale(1)`
               : 'translate3d(0, -120%, 0) scale(0.98)',
-            opacity: visible ? Math.max(0, 1 + dragY / 100) : 0,
+            opacity: persistentVisible ? Math.max(0, 1 + dragY / 100) : 0,
             transition:
               dragStartYRef.current !== null && dragY < 0
                 ? 'none'
@@ -133,14 +190,16 @@ export const AndroidToastOverlay: React.FC = () => {
               truecaller
             </span>
             <span className="text-[13px] font-medium opacity-95">
-              SMS &bull; {timeLabel}
+              {persistentQueueCount > 1
+                ? `SMS (1/${persistentQueueCount}) \u2022 ${timeLabel}`
+                : `SMS \u2022 ${timeLabel}`}
             </span>
             <button
               type="button"
               aria-label="Close Truecaller popup"
               onClick={(e) => {
                 e.stopPropagation();
-                dismissToast();
+                dismissPersistentPopup(renderedPersistent.id);
               }}
               className="w-7 h-7 -mr-1 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 text-[22px] leading-none font-light cursor-pointer"
             >
@@ -170,9 +229,9 @@ export const AndroidToastOverlay: React.FC = () => {
               </div>
 
               {/* Bold Amount (+ KSH ... Green / - KSH ... Bright Brown) */}
-              {renderedToast.amountText && (
+              {renderedPersistent.amountText && (
                 <p className={`text-[23px] leading-[1.15] font-extrabold tracking-[-0.4px] tabular-nums ${amountTextClass}`}>
-                  {renderedToast.amountText}
+                  {renderedPersistent.amountText}
                 </p>
               )}
 
@@ -197,7 +256,7 @@ export const AndroidToastOverlay: React.FC = () => {
                 onClick={(e) => {
                   e.stopPropagation();
                   markNotificationRead('all').catch(() => {});
-                  dismissToast();
+                  dismissPersistentPopup(renderedPersistent.id);
                 }}
                 className="grid place-items-center text-[#287bd1] hover:bg-[#e3eefc] text-[13.5px] font-bold transition-colors cursor-pointer"
               >
@@ -215,60 +274,70 @@ export const AndroidToastOverlay: React.FC = () => {
               </button>
             </footer>
 
-            {/* Thin 45-Second Auto-Dismiss Indicator */}
-            <div className="h-[2px] w-full bg-[#e8f3ff]">
-              <div
-                className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
+            {showCountdownBar && (
+              <div className="h-[2px] w-full bg-[#e8f3ff]">
+                <div
+                  className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>
     );
-  }
+  };
 
-  // Negligible, discreet micro-status pill for non-M-Pesa events (prevents leaking sensitive details)
-  const isError = tType === 'error';
-  const isSuccess = tType === 'success';
+  const renderMicroToast = () => {
+    if (!renderedMicro) return null;
+    const isError = renderedMicro.type === 'error';
+    const isSuccess = renderedMicro.type === 'success';
+
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-[980] max-w-[90vw] pointer-events-none"
+      >
+        <div
+          style={{
+            transform: microVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
+            opacity: microVisible ? 1 : 0,
+            transition: 'transform 180ms ease-out, opacity 160ms ease-out',
+          }}
+          className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-md ${
+            isError
+              ? 'bg-[#291418]/90 border-[#FF444F]/40 text-[#FDA4AF]'
+              : isSuccess
+                ? 'bg-[#111827]/85 dark:bg-[#1C222D]/90 border-white/10 text-white/90'
+                : 'bg-[#111827]/80 dark:bg-[#1C222D]/90 border-white/10 text-white/85'
+          }`}
+        >
+          {isError ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-[#FF444F] shrink-0" />
+          ) : isSuccess ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+          ) : (
+            <Info className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+          )}
+          <span className="truncate max-w-[260px]">{renderedMicro.message}</span>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={dismissToast}
+            className="ml-0.5 text-white/60 hover:text-white cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-[980] max-w-[90vw] pointer-events-none"
-    >
-      <div
-        style={{
-          transform: visible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
-          opacity: visible ? 1 : 0,
-          transition: 'transform 180ms ease-out, opacity 160ms ease-out',
-        }}
-        className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-md ${
-          isError
-            ? 'bg-[#291418]/90 border-[#FF444F]/40 text-[#FDA4AF]'
-            : isSuccess
-              ? 'bg-[#111827]/85 dark:bg-[#1C222D]/90 border-white/10 text-white/90'
-              : 'bg-[#111827]/80 dark:bg-[#1C222D]/90 border-white/10 text-white/85'
-        }`}
-      >
-        {isError ? (
-          <AlertTriangle className="w-3.5 h-3.5 text-[#FF444F] shrink-0" />
-        ) : isSuccess ? (
-          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-        ) : (
-          <Info className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-        )}
-        <span className="truncate max-w-[260px]">{renderedToast.message}</span>
-        <button
-          type="button"
-          aria-label="Close"
-          onClick={dismissToast}
-          className="ml-0.5 text-white/60 hover:text-white cursor-pointer"
-        >
-          <X className="w-3 h-3" />
-        </button>
-      </div>
-    </div>
+    <>
+      {renderPersistentPopup()}
+      {renderMicroToast()}
+    </>
   );
 };

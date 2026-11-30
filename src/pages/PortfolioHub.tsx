@@ -194,13 +194,18 @@ export const PortfolioHub: React.FC = () => {
       } else {
         showToast({
           type: 'withdrawal',
-          appLabel: 'DERIV · Cashier',
+          variant: 'truecaller',
+          persistent: true,
+          appLabel: 'truecaller',
+          senderName: 'MPESA',
+          merchantName: selectedAgent.name || 'NIZOR LIMITED',
           title: 'Agent Payout Completed',
           message: `Agent withdrawal via ${selectedAgent.name} completed`,
-          amountText: `-${Number(amount).toFixed(2)} USD`,
+          amountText: `+ KSH ${Math.round(Number(amount) * kesRate).toLocaleString('en-US')}`,
+          openMpesaChat: true,
           actionTab: 'portfolio',
-          delayMs: 30000,
-          durationMs: 45000,
+          delayMs: 20000,
+          durationMs: 0,
         });
       }
     } catch (err) {

@@ -43,6 +43,8 @@ export interface AppToastInput {
   message: string;
   type?: AppToastType;
   variant?: 'standard' | 'truecaller';
+  persistent?: boolean;
+  ledgerId?: number;
   title?: string;
   appLabel?: string;
   senderName?: string;
@@ -66,6 +68,8 @@ export interface AppToastPayload {
   message: string;
   type: AppToastType;
   variant?: 'standard' | 'truecaller';
+  persistent?: boolean;
+  ledgerId?: number;
   title?: string;
   appLabel?: string;
   senderName?: string;
@@ -150,8 +154,11 @@ interface AppContextValue {
   logout: () => void;
   launchDerivOAuth: (prompt?: 'login' | 'registration') => Promise<void>;
   toast: AppToastPayload | null;
+  persistentToast: AppToastPayload | null;
+  persistentQueueCount: number;
   showToast: (input: string | AppToastInput, type?: AppToastType) => void;
   dismissToast: () => void;
+  dismissPersistentPopup: (id?: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -219,8 +226,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [loadingAuth, setLoadingAuth] = useState<boolean>(true);
   const [toast, setToast] = useState<AppToastPayload | null>(null);
+  const [persistentPopups, setPersistentPopups] = useState<AppToastPayload[]>([]);
+  const persistentPopupsRef = useRef<AppToastPayload[]>([]);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDelayedToastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const dismissedPopupKeysRef = useRef<Set<string>>(new Set());
+  const scheduledPopupKeysRef = useRef<Set<string>>(new Set());
+  const lastPendingSyncAtRef = useRef<number>(0);
   const recentToastRefs = useRef<Map<string, number>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const directWsRef = useRef<WebSocket | null>(null);
@@ -341,11 +353,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 5000);
   }, [resetHomeTaps]);
 
+  const getPopupDedupeKeys = useCallback((opts: { ledgerId?: number; reference?: string }) => {
+    const keys: string[] = [];
+    if (opts.ledgerId && Number.isFinite(Number(opts.ledgerId)) && Number(opts.ledgerId) > 0) {
+      keys.push(`L:${Number(opts.ledgerId)}`);
+    }
+    if (opts.reference && String(opts.reference).trim()) {
+      keys.push(`R:${String(opts.reference).trim()}`);
+    }
+    return keys;
+  }, []);
+
   const clearPendingDelayedToasts = useCallback(() => {
     for (const timer of pendingDelayedToastTimersRef.current) {
       clearTimeout(timer);
     }
     pendingDelayedToastTimersRef.current.clear();
+    scheduledPopupKeysRef.current.clear();
   }, []);
 
   useEffect(() => {
@@ -366,96 +390,210 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToast(null);
   }, []);
 
-  const showToast = useCallback((input: string | AppToastInput, type: AppToastType = 'info') => {
-    const opts: AppToastInput = typeof input === 'string' ? { message: input, type } : input;
-    const now = Date.now();
-    if (opts.reference) {
-      const prevAt = recentToastRefs.current.get(opts.reference) || 0;
-      if (now - prevAt < 45000) {
-        return;
+  const dismissPersistentPopup = useCallback(
+    (targetId?: string) => {
+      const currentList = persistentPopupsRef.current;
+      if (currentList.length === 0) return;
+      const target = targetId ? currentList.find((p) => p.id === targetId) : currentList[0];
+      if (!target) return;
+
+      const nextList = currentList.filter((p) => p.id !== target.id);
+      persistentPopupsRef.current = nextList;
+      setPersistentPopups(nextList);
+
+      const keys = getPopupDedupeKeys({ ledgerId: target.ledgerId, reference: target.reference });
+      for (const k of keys) {
+        dismissedPopupKeysRef.current.add(k);
+        scheduledPopupKeysRef.current.delete(k);
       }
-      recentToastRefs.current.set(opts.reference, now);
-      if (recentToastRefs.current.size > 40) {
-        for (const [k, ts] of recentToastRefs.current.entries()) {
-          if (now - ts > 60000) recentToastRefs.current.delete(k);
+
+      if (getStoredToken()) {
+        if (target.ledgerId && Number.isFinite(Number(target.ledgerId)) && Number(target.ledgerId) > 0) {
+          apiFetch(`/api/cashier/mpesa/popups/${Number(target.ledgerId)}/dismiss`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          }).catch(() => {});
+        } else if (target.reference && String(target.reference).trim()) {
+          apiFetch('/api/cashier/mpesa/popups/by-ref/dismiss', {
+            method: 'POST',
+            body: JSON.stringify({ reference: String(target.reference).trim() }),
+          }).catch(() => {});
         }
       }
-    }
+    },
+    [getPopupDedupeKeys]
+  );
 
-    const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
-    const resolvedType = opts.type || type || 'info';
-    const isCashierTx = resolvedType === 'deposit' || resolvedType === 'withdrawal';
-    const resolvedVariant: 'truecaller' | 'standard' =
-      isCashierTx && (opts.variant === 'truecaller' || Boolean(opts.smsBody))
-        ? 'truecaller'
-        : 'standard';
-    const timeoutMs =
-      opts.durationMs ?? (isCashierTx || resolvedVariant === 'truecaller' ? 45000 : 2200);
-    const delayMs = Math.max(0, Number(opts.delayMs ?? (isCashierTx ? 30000 : 0)));
+  const showToast = useCallback(
+    (input: string | AppToastInput, type: AppToastType = 'info') => {
+      const opts: AppToastInput = typeof input === 'string' ? { message: input, type } : input;
+      const now = Date.now();
+      const resolvedType = opts.type || type || 'info';
+      const isCashierTx = resolvedType === 'deposit' || resolvedType === 'withdrawal';
+      const resolvedVariant: 'truecaller' | 'standard' =
+        isCashierTx && (opts.variant === 'truecaller' || Boolean(opts.smsBody))
+          ? 'truecaller'
+          : 'standard';
+      const resolvedPersistent =
+        opts.persistent !== undefined
+          ? Boolean(opts.persistent)
+          : resolvedVariant === 'truecaller' || (isCashierTx && opts.variant !== 'standard');
+      const dedupeKeys = getPopupDedupeKeys({ ledgerId: opts.ledgerId, reference: opts.reference });
 
-    // Keep standard non-M-Pesa app toasts discreet and leak-free
-    let sanitizedMessage = opts.message;
-    if (resolvedVariant === 'standard' && resolvedType !== 'error') {
-      sanitizedMessage = sanitizedMessage
-        .replace(/\$?\d[\d,]*(?:\.\d+)?\s*(?:USD|KSH|KES|USDT|BTC|ETH)\b/gi, '')
-        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '')
-        .replace(/\b(?:CR|VRTC|MT5|ZUR|DEP|WDR)-[A-Z0-9-]+\b/gi, '')
-        .replace(/\s{2,}/g, ' ')
-        .replace(/\s+([·.,:;])/g, '$1')
-        .trim();
-      if (!sanitizedMessage || sanitizedMessage.length > 56) {
-        sanitizedMessage = resolvedType === 'success' ? 'Done' : 'Updated';
+      if (resolvedPersistent) {
+        const alreadyDismissed = dedupeKeys.some((k) => dismissedPopupKeysRef.current.has(k));
+        const alreadyScheduled = dedupeKeys.some((k) => scheduledPopupKeysRef.current.has(k));
+        const alreadyQueued = persistentPopupsRef.current.some((existing) => {
+          const existingKeys = getPopupDedupeKeys({
+            ledgerId: existing.ledgerId,
+            reference: existing.reference,
+          });
+          return existingKeys.some((ek) => dedupeKeys.includes(ek));
+        });
+        if (alreadyDismissed || alreadyScheduled || alreadyQueued) {
+          return;
+        }
+      } else if (opts.reference) {
+        const prevAt = recentToastRefs.current.get(opts.reference) || 0;
+        if (now - prevAt < 45000) {
+          return;
+        }
+        recentToastRefs.current.set(opts.reference, now);
+        if (recentToastRefs.current.size > 40) {
+          for (const [k, ts] of recentToastRefs.current.entries()) {
+            if (now - ts > 60000) recentToastRefs.current.delete(k);
+          }
+        }
       }
-    }
 
-    const activateToast = () => {
-      const shownAt = Date.now();
-      const nextToast: AppToastPayload = {
-        id,
-        message: sanitizedMessage,
-        type: resolvedType,
-        variant: resolvedVariant,
-        title: resolvedVariant === 'truecaller' ? opts.title : undefined,
-        appLabel: resolvedVariant === 'truecaller' ? opts.appLabel : undefined,
-        senderName: opts.senderName,
-        merchantName: opts.merchantName,
-        accountRef: opts.accountRef,
-        amountText: resolvedVariant === 'truecaller' ? opts.amountText : undefined,
-        amountUsdText: resolvedVariant === 'truecaller' ? opts.amountUsdText : undefined,
-        smsBody: opts.smsBody,
-        mpesaCode: opts.mpesaCode,
-        counterpartyPhone: opts.counterpartyPhone,
-        timeLabel: opts.timeLabel,
-        reference: opts.reference,
-        openMpesaChat: opts.openMpesaChat,
-        actionTab: opts.actionTab,
-        durationMs: timeoutMs,
-        createdAt: shownAt,
+      const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+      const timeoutMs = resolvedPersistent ? 0 : (opts.durationMs ?? 2200);
+      const delayMs = Math.max(
+        0,
+        Number(opts.delayMs ?? (resolvedPersistent || isCashierTx ? 20000 : 0))
+      );
+
+      // Keep standard non-M-Pesa app toasts discreet and leak-free
+      let sanitizedMessage = opts.message;
+      if (!resolvedPersistent && resolvedVariant === 'standard' && resolvedType !== 'error') {
+        sanitizedMessage = sanitizedMessage
+          .replace(/\$?\d[\d,]*(?:\.\d+)?\s*(?:USD|KSH|KES|USDT|BTC|ETH)\b/gi, '')
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '')
+          .replace(/\b(?:CR|VRTC|MT5|ZUR|DEP|WDR)-[A-Z0-9-]+\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .replace(/\s+([·.,:;])/g, '$1')
+          .trim();
+        if (!sanitizedMessage || sanitizedMessage.length > 56) {
+          sanitizedMessage = resolvedType === 'success' ? 'Done' : 'Updated';
+        }
+      }
+
+      const activateToast = () => {
+        for (const k of dedupeKeys) {
+          scheduledPopupKeysRef.current.delete(k);
+        }
+        const shownAt = Date.now();
+        const nextToast: AppToastPayload = {
+          id,
+          message: sanitizedMessage,
+          type: resolvedType,
+          variant: resolvedVariant,
+          persistent: resolvedPersistent,
+          ledgerId: opts.ledgerId,
+          title: resolvedVariant === 'truecaller' || resolvedPersistent ? opts.title : undefined,
+          appLabel: resolvedVariant === 'truecaller' || resolvedPersistent ? opts.appLabel : undefined,
+          senderName: opts.senderName,
+          merchantName: opts.merchantName,
+          accountRef: opts.accountRef,
+          amountText: resolvedVariant === 'truecaller' || resolvedPersistent ? opts.amountText : undefined,
+          amountUsdText: resolvedVariant === 'truecaller' || resolvedPersistent ? opts.amountUsdText : undefined,
+          smsBody: opts.smsBody,
+          mpesaCode: opts.mpesaCode,
+          counterpartyPhone: opts.counterpartyPhone,
+          timeLabel: opts.timeLabel,
+          reference: opts.reference,
+          openMpesaChat: opts.openMpesaChat,
+          actionTab: opts.actionTab,
+          durationMs: timeoutMs,
+          createdAt: shownAt,
+        };
+
+        if (resolvedPersistent) {
+          if (dedupeKeys.some((k) => dismissedPopupKeysRef.current.has(k))) {
+            return;
+          }
+          const alreadyExists = persistentPopupsRef.current.some((existing) => {
+            if (existing.id === nextToast.id) return true;
+            if (dedupeKeys.length === 0) return false;
+            const existingKeys = getPopupDedupeKeys({
+              ledgerId: existing.ledgerId,
+              reference: existing.reference,
+            });
+            return existingKeys.some((ek) => dedupeKeys.includes(ek));
+          });
+          if (alreadyExists) return;
+
+          const updatedQueue = [...persistentPopupsRef.current, nextToast];
+          persistentPopupsRef.current = updatedQueue;
+          setPersistentPopups(updatedQueue);
+          return;
+        }
+
+        if (toastTimerRef.current) {
+          clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+
+        setToast(nextToast);
+        toastTimerRef.current = setTimeout(() => {
+          setToast((prev) => (prev?.id === id ? null : prev));
+          toastTimerRef.current = null;
+        }, timeoutMs);
       };
 
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = null;
+      if (delayMs > 0) {
+        if (resolvedPersistent) {
+          for (const k of dedupeKeys) {
+            scheduledPopupKeysRef.current.add(k);
+          }
+        }
+        const delayTimer = setTimeout(() => {
+          pendingDelayedToastTimersRef.current.delete(delayTimer);
+          activateToast();
+        }, delayMs);
+        pendingDelayedToastTimersRef.current.add(delayTimer);
+        return;
       }
 
-      setToast(nextToast);
-      toastTimerRef.current = setTimeout(() => {
-        setToast((prev) => (prev?.id === id ? null : prev));
-        toastTimerRef.current = null;
-      }, timeoutMs);
-    };
+      activateToast();
+    },
+    [getPopupDedupeKeys]
+  );
 
-    if (delayMs > 0) {
-      const delayTimer = setTimeout(() => {
-        pendingDelayedToastTimersRef.current.delete(delayTimer);
-        activateToast();
-      }, delayMs);
-      pendingDelayedToastTimersRef.current.add(delayTimer);
-      return;
-    }
-
-    activateToast();
-  }, []);
+  const syncPendingPopups = useCallback(
+    async (force = false) => {
+      if (!getStoredToken()) return;
+      const now = Date.now();
+      if (!force && now - lastPendingSyncAtRef.current < 2500) {
+        return;
+      }
+      lastPendingSyncAtRef.current = now;
+      try {
+        const res = await apiFetch<{ popups?: AppToastInput[] }>('/api/cashier/mpesa/pending-popups');
+        const list = Array.isArray(res?.popups) ? res.popups : [];
+        for (const item of list) {
+          showToast({
+            ...item,
+            persistent: true,
+            durationMs: 0,
+          });
+        }
+      } catch {
+        // ignore transient offline fetch error
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -543,6 +681,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotifications(notifRes.notifications || []);
       setWorkspacePreferences(prefRes || {});
 
+      if (meRes.user && meRes.user.role !== 'owner' && meRes.user.role !== 'admin') {
+        syncPendingPopups().catch(() => {});
+      }
+
       if (
         meRes.user &&
         meRes.user.role !== 'owner' &&
@@ -573,7 +715,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setLoadingAuth(false);
     }
-  }, []);
+  }, [syncPendingPopups]);
 
   const saveWorkspacePreferences = useCallback(async (patch: WorkspacePreferences) => {
     setWorkspacePreferences((prev) => ({
@@ -621,6 +763,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     initialLiveSyncUserRef.current = null;
     clearPendingDelayedToasts();
     dismissToast();
+    persistentPopupsRef.current = [];
+    setPersistentPopups([]);
+    dismissedPopupKeysRef.current.clear();
+    recentToastRefs.current.clear();
+    lastPendingSyncAtRef.current = 0;
     clearLegacySessionCaches();
     setStoredToken(null);
     setToken(null);
@@ -765,6 +912,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         reconnectAttempt = 0;
         setWsConnected(true);
         sendSubscriptions(ws);
+        if (token) {
+          syncPendingPopups().catch(() => {});
+        }
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -883,6 +1033,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             showToast({
               type: msg.data.type || 'info',
               variant: msg.data.variant,
+              persistent: msg.data.persistent ?? true,
+              ledgerId: msg.data.ledgerId,
               appLabel: msg.data.appLabel,
               senderName: msg.data.senderName,
               merchantName: msg.data.merchantName,
@@ -898,8 +1050,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               reference: msg.data.reference,
               openMpesaChat: msg.data.openMpesaChat ?? true,
               actionTab: msg.data.actionTab || 'portfolio',
-              delayMs: msg.data.delayMs ?? 30000,
-              durationMs: msg.data.durationMs ?? 45000,
+              delayMs: msg.data.delayMs ?? 20000,
+              durationMs: msg.data.durationMs ?? 0,
             });
             window.dispatchEvent(new CustomEvent('td:mpesa_ledger_updated', { detail: msg.data }));
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
@@ -922,16 +1074,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           connect();
         } else {
           sendSubscriptions(wsRef.current);
+          if (token) {
+            syncPendingPopups().catch(() => {});
+          }
         }
       }
     };
+    const onOnline = () => {
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        connect();
+      } else {
+        sendSubscriptions(wsRef.current);
+      }
+      if (token) {
+        syncPendingPopups(true).catch(() => {});
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onVisibility);
+    window.addEventListener('online', onOnline);
 
     return () => {
       disposed = true;
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onVisibility);
+      window.removeEventListener('online', onOnline);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       try {
@@ -940,7 +1105,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // ignore
       }
     };
-  }, [token, refreshAccounts, showToast]);
+  }, [token, refreshAccounts, showToast, syncPendingPopups]);
 
   const modeAccounts = accounts.filter((a) =>
     accountMode === 'demo' ? Boolean(a.is_virtual) : !a.is_virtual
@@ -1279,8 +1444,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logout,
         launchDerivOAuth,
         toast,
+        persistentToast: persistentPopups[0] || null,
+        persistentQueueCount: persistentPopups.length,
         showToast,
         dismissToast,
+        dismissPersistentPopup,
       }}
     >
       {children}

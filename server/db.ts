@@ -429,6 +429,7 @@ async function runSchemaAndSeed(): Promise<void> {
         sms_body TEXT NOT NULL,
         source TEXT NOT NULL DEFAULT 'deriv',
         reference_id TEXT NOT NULL DEFAULT '',
+        popup_dismissed BOOLEAN NOT NULL DEFAULT TRUE,
         tx_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
@@ -1006,8 +1007,10 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_email_time ON admin_login_attempts (email, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_journal_user_time ON trading_journal_entries (user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_cashier_tx_user_time ON cashier_transactions (user_id, created_at DESC);
+      ALTER TABLE mpesa_sms_ledger ADD COLUMN IF NOT EXISTS popup_dismissed BOOLEAN NOT NULL DEFAULT TRUE;
       CREATE INDEX IF NOT EXISTS idx_mpesa_sms_user_time ON mpesa_sms_ledger (user_id, tx_timestamp DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_mpesa_sms_phone_time ON mpesa_sms_ledger (user_phone, tx_timestamp DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_mpesa_sms_popup_pending ON mpesa_sms_ledger (user_id, created_at ASC) WHERE popup_dismissed = FALSE;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_mpesa_sms_user_ref_uidx ON mpesa_sms_ledger (COALESCE(user_id, 0), user_phone, reference_id) WHERE reference_id <> '';
       CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON administrator_audit_logs (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_users_ownership_scope ON users (assigned_admin_id, originating_device_id) WHERE role NOT IN ('owner', 'admin');

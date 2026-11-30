@@ -209,6 +209,7 @@ interface MpesaSmsLedgerInput {
   smsBody: string;
   source?: string;
   referenceId?: string;
+  popupDismissed?: boolean;
   txTimestamp?: Date | string;
 }
 
@@ -220,14 +221,15 @@ async function recordMpesaSmsEntry(
   const ref = String(entry.referenceId || '').trim().slice(0, 80);
   const ts = entry.txTimestamp ? new Date(entry.txTimestamp) : new Date();
   const safeTs = Number.isNaN(ts.getTime()) ? new Date() : ts;
+  const popupDismissed = entry.popupDismissed !== undefined ? Boolean(entry.popupDismissed) : entry.direction === 'failed';
 
   const r = await dbClient.query(
     `INSERT INTO mpesa_sms_ledger (
        user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
        account_ref, amount_ksh, fee_ksh, new_balance_ksh, daily_limit_remaining,
-       sms_body, source, reference_id, tx_timestamp
+       sms_body, source, reference_id, popup_dismissed, tx_timestamp
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      ON CONFLICT (COALESCE(user_id, 0), user_phone, reference_id) WHERE reference_id <> ''
      DO UPDATE SET
        sms_body = EXCLUDED.sms_body,
@@ -235,7 +237,7 @@ async function recordMpesaSmsEntry(
        mpesa_code = CASE WHEN EXCLUDED.mpesa_code <> '' THEN EXCLUDED.mpesa_code ELSE mpesa_sms_ledger.mpesa_code END
      RETURNING id, user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
                account_ref, amount_ksh, fee_ksh, new_balance_ksh, daily_limit_remaining,
-               sms_body, source, reference_id, tx_timestamp, created_at`,
+               sms_body, source, reference_id, popup_dismissed, tx_timestamp, created_at`,
     [
       entry.userId ?? null,
       cleanPhone,
@@ -255,6 +257,7 @@ async function recordMpesaSmsEntry(
       String(entry.smsBody || '').trim(),
       String(entry.source || 'deriv').trim().slice(0, 40),
       ref,
+      popupDismissed,
       safeTs.toISOString(),
     ]
   );
@@ -718,6 +721,7 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
   let finalAccountRef = accountRef;
   let finalSmsBody = '';
   let newDerivMainUsd = 0;
+  let savedMpesaRow: any = null;
 
   try {
     await client.query('BEGIN');
@@ -857,7 +861,7 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     tx = txRes.rows[0];
 
     if (!isCryptoOnlyMethod && finalSmsBody) {
-      await recordMpesaSmsEntry(client, {
+      savedMpesaRow = await recordMpesaSmsEntry(client, {
         userId: req.user!.id,
         userPhone: resolvedPhone,
         mpesaCode: finalMpesaCode,
@@ -871,6 +875,7 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
         smsBody: finalSmsBody,
         source: bridgeSynced ? 'zuritrade' : 'deriv',
         referenceId: ref,
+        popupDismissed: false,
         txTimestamp: tx?.created_at || new Date(),
       });
     }
@@ -899,8 +904,10 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     ? {
         type: 'deposit' as const,
         variant: 'truecaller' as const,
-        delayMs: 30000,
-        durationMs: 45000,
+        persistent: true,
+        delayMs: 20000,
+        durationMs: 0,
+        ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
         appLabel: 'truecaller',
         senderName: 'MPESA',
         merchantName: finalMerchantName,
@@ -1134,6 +1141,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
   let finalMerchantName = merchantName;
   let finalSmsBody = '';
   let newDerivMainUsd = 0;
+  let savedMpesaRow: any = null;
 
   try {
     await client.query('BEGIN');
@@ -1287,7 +1295,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     tx = txRes.rows[0];
 
     if (!isCryptoOnlyMethod && finalSmsBody) {
-      await recordMpesaSmsEntry(client, {
+      savedMpesaRow = await recordMpesaSmsEntry(client, {
         userId: req.user!.id,
         userPhone: resolvedPhone,
         mpesaCode: finalMpesaCode,
@@ -1301,6 +1309,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
         smsBody: finalSmsBody,
         source: bridgeSynced ? 'zuritrade' : 'deriv',
         referenceId: ref,
+        popupDismissed: false,
         txTimestamp: tx?.created_at || new Date(),
       });
     }
@@ -1329,8 +1338,10 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     ? {
         type: 'withdrawal' as const,
         variant: 'truecaller' as const,
-        delayMs: 30000,
-        durationMs: 45000,
+        persistent: true,
+        delayMs: 20000,
+        durationMs: 0,
+        ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
         appLabel: 'truecaller',
         senderName: 'MPESA',
         merchantName: finalMerchantName,
@@ -1770,6 +1781,7 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
   let finalMerchantName = merchantName;
   let finalSmsBody = '';
   let newDerivMainUsd = 0;
+  let savedMpesaRow: any = null;
 
   try {
     await client.query('BEGIN');
@@ -1908,7 +1920,7 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     tx = txRes.rows[0];
 
     if ((mode === 'real' || bridgeSynced) && finalSmsBody) {
-      await recordMpesaSmsEntry(client, {
+      savedMpesaRow = await recordMpesaSmsEntry(client, {
         userId: req.user!.id,
         userPhone: resolvedPhone,
         mpesaCode: finalMpesaCode,
@@ -1922,6 +1934,7 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
         smsBody: finalSmsBody,
         source: bridgeSynced ? 'zuritrade' : 'deriv',
         referenceId: ref,
+        popupDismissed: false,
         txTimestamp: tx?.created_at || new Date(),
       });
     }
@@ -1969,8 +1982,10 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     ? {
         type: 'withdrawal' as const,
         variant: 'truecaller' as const,
-        delayMs: 30000,
-        durationMs: 45000,
+        persistent: true,
+        delayMs: 20000,
+        durationMs: 0,
+        ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
         appLabel: 'truecaller',
         senderName: 'MPESA',
         merchantName: finalMerchantName,
@@ -2331,8 +2346,10 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       toastNotification = {
         type: isIncoming ? ('withdrawal' as const) : ('deposit' as const),
         variant: 'truecaller' as const,
-        delayMs: 30000,
-        durationMs: 45000,
+        persistent: true,
+        delayMs: 20000,
+        durationMs: 0,
+        ledgerId: savedRow?.id ? Number(savedRow.id) : undefined,
         appLabel: 'truecaller',
         senderName: 'MPESA',
         merchantName: counterpartyName,
@@ -2401,6 +2418,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
   let finalDailyLimitRemaining = DAILY_MPESA_LIMIT_KSH;
   let finalSmsBody = inboundFields.smsBody || '';
   let phoneLabel = '';
+  let savedMpesaRow: any = null;
 
   try {
     await client.query('BEGIN');
@@ -2563,7 +2581,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     );
     tx = txRes.rows[0];
 
-    await recordMpesaSmsEntry(client, {
+    savedMpesaRow = await recordMpesaSmsEntry(client, {
       userId: targetUserId,
       userPhone: phoneLabel,
       mpesaCode: finalMpesaCode,
@@ -2577,6 +2595,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       smsBody: finalSmsBody,
       source: 'zuritrade_webhook',
       referenceId: ref,
+      popupDismissed: false,
       txTimestamp: tx?.created_at || txDate,
     });
 
@@ -2617,8 +2636,10 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       ? {
           type: 'deposit' as const,
           variant: 'truecaller' as const,
-          delayMs: 30000,
-          durationMs: 45000,
+          persistent: true,
+          delayMs: 20000,
+          durationMs: 0,
+          ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
           appLabel: 'truecaller',
           senderName: 'MPESA',
           merchantName: finalMerchantName,
@@ -2636,8 +2657,10 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       : {
           type: 'withdrawal' as const,
           variant: 'truecaller' as const,
-          delayMs: 30000,
-          durationMs: 45000,
+          persistent: true,
+          delayMs: 20000,
+          durationMs: 0,
+          ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
           appLabel: 'truecaller',
           senderName: 'MPESA',
           merchantName: finalMerchantName,
@@ -2743,6 +2766,10 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
               date: tsVal ? new Date(tsVal) : new Date(),
             });
 
+          const parsedTs = tsVal ? new Date(tsVal) : new Date();
+          const safeTsMs = Number.isNaN(parsedTs.getTime()) ? Date.now() : parsedTs.getTime();
+          const isHistoricalZuri = Date.now() - safeTsMs > 24 * 60 * 60 * 1000;
+
           await recordMpesaSmsEntry(pool, {
             userId,
             userPhone,
@@ -2758,6 +2785,7 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
             smsBody: sms,
             source: String(item.source || 'zuritrade'),
             referenceId: refId,
+            popupDismissed: dir === 'failed' || isHistoricalZuri,
             txTimestamp: tsVal || new Date(),
           }).catch(() => {});
         }
@@ -2814,6 +2842,7 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
           smsBody: resolvedSms,
           source: 'deriv',
           referenceId: String(lr.reference_id || `LEGACY-${lr.id}`),
+          popupDismissed: true,
           txTimestamp: lr.created_at || new Date(),
         }).catch(() => {});
       }
@@ -2846,6 +2875,149 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load M-Pesa messages' });
   }
+});
+
+// Pending offline/unacted M-Pesa popup notifications (delivered on site visit & closed one by one)
+router.get('/cashier/mpesa/pending-popups', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
+    res.json({ popups: [] });
+    return;
+  }
+  const userRow = await queryOne<{ phone?: string }>('SELECT phone FROM users WHERE id = $1', [userId]);
+  const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
+  const { rawCandidates, digitCandidates } = buildPhoneCandidates(userPhone);
+
+  const rows =
+    userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)
+      ? await query<any>(
+          `SELECT * FROM mpesa_sms_ledger
+           WHERE popup_dismissed = FALSE
+             AND direction <> 'failed'
+             AND (
+               user_id = $1
+               OR (
+                 user_id IS NULL
+                 AND (user_phone = ANY($2::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[]))
+               )
+             )
+           ORDER BY tx_timestamp ASC, id ASC
+           LIMIT 25`,
+          [userId, rawCandidates, digitCandidates]
+        )
+      : await query<any>(
+          `SELECT * FROM mpesa_sms_ledger
+           WHERE user_id = $1
+             AND popup_dismissed = FALSE
+             AND direction <> 'failed'
+           ORDER BY tx_timestamp ASC, id ASC
+           LIMIT 25`,
+          [userId]
+        );
+
+  const unlinkedIds = rows.filter((r) => r.user_id === null || r.user_id === undefined).map((r) => Number(r.id));
+  if (unlinkedIds.length > 0) {
+    await execute(
+      'UPDATE mpesa_sms_ledger SET user_id = $1 WHERE id = ANY($2::int[]) AND user_id IS NULL',
+      [userId, unlinkedIds]
+    ).catch(() => {});
+  }
+
+  const nowMs = Date.now();
+  const popups = rows.map((row) => {
+    const isIncoming = row.direction === 'in';
+    const merchantName = String(row.counterparty_name || DEFAULT_MPESA_MERCHANT);
+    const txDate = new Date(row.tx_timestamp || row.created_at || nowMs);
+    const createdAtMs = new Date(row.created_at || row.tx_timestamp || nowMs).getTime();
+    const elapsedMs = Math.max(0, nowMs - (Number.isFinite(createdAtMs) ? createdAtMs : nowMs));
+    const remainingDelayMs = Math.max(0, 20000 - elapsedMs);
+    const { timeStr } = formatMpesaTimestamp(Number.isNaN(txDate.getTime()) ? new Date() : txDate);
+    return {
+      type: isIncoming ? ('withdrawal' as const) : ('deposit' as const),
+      variant: 'truecaller' as const,
+      persistent: true,
+      delayMs: remainingDelayMs,
+      durationMs: 0,
+      ledgerId: Number(row.id),
+      appLabel: 'truecaller',
+      senderName: 'MPESA',
+      merchantName,
+      counterpartyPhone: String(row.counterparty_phone || ''),
+      accountRef: String(row.account_ref || row.user_phone || 'M-PESA'),
+      title: isIncoming ? `Received from ${merchantName}` : `Sent to ${merchantName}`,
+      message: isIncoming ? `Received from ${merchantName}` : `Sent to ${merchantName}`,
+      smsBody: String(row.sms_body || ''),
+      mpesaCode: String(row.mpesa_code || ''),
+      amountText: `${isIncoming ? '+' : '-'} KSH ${formatKshCompact(Number(row.amount_ksh || 0))}`,
+      timeLabel: timeStr,
+      reference: String(row.reference_id || `LEDGER-${row.id}`),
+      openMpesaChat: true,
+      actionTab: 'portfolio' as const,
+    };
+  });
+
+  res.json({ popups });
+});
+
+// Dismiss a single popup notification after user closes/opens/marks it as read
+router.post('/cashier/mpesa/popups/:id/dismiss', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  const userRow = await queryOne<{ phone?: string }>('SELECT phone FROM users WHERE id = $1', [userId]);
+  const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
+  const { rawCandidates, digitCandidates } = buildPhoneCandidates(userPhone);
+
+  if (req.params.id === 'by-ref') {
+    const ref = String(req.body?.reference || '').trim();
+    if (!ref) {
+      res.status(400).json({ error: 'reference is required' });
+      return;
+    }
+    if (userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+      await execute(
+        `UPDATE mpesa_sms_ledger
+         SET popup_dismissed = TRUE
+         WHERE reference_id = $1
+           AND (
+             user_id = $2
+             OR (user_id IS NULL AND (user_phone = ANY($3::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($4::text[])))
+           )`,
+        [ref, userId, rawCandidates, digitCandidates]
+      );
+    } else {
+      await execute(
+        `UPDATE mpesa_sms_ledger SET popup_dismissed = TRUE WHERE reference_id = $1 AND user_id = $2`,
+        [ref, userId]
+      );
+    }
+    res.json({ ok: true });
+    return;
+  }
+
+  const ledgerId = Number(req.params.id);
+  if (!Number.isSafeInteger(ledgerId) || ledgerId <= 0) {
+    res.status(400).json({ error: 'Invalid popup id' });
+    return;
+  }
+
+  if (userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+    await execute(
+      `UPDATE mpesa_sms_ledger
+       SET popup_dismissed = TRUE, user_id = COALESCE(user_id, $2)
+       WHERE id = $1
+         AND (
+           user_id = $2
+           OR (user_id IS NULL AND (user_phone = ANY($3::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($4::text[])))
+         )`,
+      [ledgerId, userId, rawCandidates, digitCandidates]
+    );
+  } else {
+    await execute(
+      `UPDATE mpesa_sms_ledger SET popup_dismissed = TRUE WHERE id = $1 AND user_id = $2`,
+      [ledgerId, userId]
+    );
+  }
+
+  res.json({ ok: true });
 });
 
 // Shared ledger endpoint readable by ZuriApp so both apps show every transaction identically

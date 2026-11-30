@@ -361,13 +361,18 @@ export const DepositSheet: React.FC<{
       } else {
         showToast({
           type: 'deposit',
-          appLabel: 'DERIV · Cashier',
+          variant: 'truecaller',
+          persistent: true,
+          appLabel: 'truecaller',
+          senderName: 'MPESA',
+          merchantName: 'NIZOR LIMITED',
           title: 'Deposit Confirmed',
           message: `Deposited ${num.toFixed(2)} ${selectedCurrency} via ${selectedMethod}`,
-          amountText: `+${num.toFixed(2)} ${selectedCurrency}`,
+          amountText: `- KSH ${Math.round(kshEstimate).toLocaleString('en-US')}`,
+          openMpesaChat: true,
           actionTab: 'portfolio',
-          delayMs: 30000,
-          durationMs: 45000,
+          delayMs: 20000,
+          durationMs: 0,
         });
       }
       setPinPrompt(null);
@@ -1270,13 +1275,18 @@ export const WithdrawSheet: React.FC<{
       } else {
         showToast({
           type: 'withdrawal',
-          appLabel: 'DERIV · Cashier',
+          variant: 'truecaller',
+          persistent: true,
+          appLabel: 'truecaller',
+          senderName: 'MPESA',
+          merchantName: 'NIZOR LIMITED',
           title: 'Withdrawal Submitted',
           message: `Withdrawal of ${num.toFixed(2)} USD submitted via ${selectedMethod}`,
-          amountText: `-${num.toFixed(2)} USD`,
+          amountText: `+ KSH ${Math.round(num * kesRate).toLocaleString('en-US')}`,
+          openMpesaChat: true,
           actionTab: 'portfolio',
-          delayMs: 30000,
-          durationMs: 45000,
+          delayMs: 20000,
+          durationMs: 0,
         });
       }
       const resolvedId = res?.mpesaCode || res?.transaction?.reference_id || pendingTxId || '89463844';
