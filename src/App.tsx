@@ -23,6 +23,7 @@ import {
 import { AdminMISPage } from './pages/AdminMISPage';
 import { DerivCircleLoader } from './components/DerivLoadingModal';
 import { AskAmyModal } from './components/AskAmyModal';
+import { MpesaMessagesModal } from './components/MpesaMessagesModal';
 import { AndroidToastOverlay } from './components/AndroidToastOverlay';
 import { apiFetch, sanitizeUiError } from './lib/api';
 
@@ -334,6 +335,7 @@ const MainRouter: React.FC = () => {
       {minisiteLoading && <DerivCircleLoader />}
       <AppShell>{renderTab()}</AppShell>
       <AskAmyModal />
+      <MpesaMessagesModal />
     </>
   );
 };

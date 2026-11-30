@@ -1,16 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  Bell,
-  CheckCircle2,
-  AlertTriangle,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useApp, type AppToastPayload } from '../context/AppContext';
 
 export const AndroidToastOverlay: React.FC = () => {
-  const { toast, dismissToast, setActiveTab, markNotificationRead } = useApp();
+  const { toast, dismissToast, markNotificationRead, setMpesaChatOpen, setActiveTab } = useApp();
   const [renderedToast, setRenderedToast] = useState<AppToastPayload | null>(null);
   const [visible, setVisible] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -32,13 +25,14 @@ export const AndroidToastOverlay: React.FC = () => {
     const t = setTimeout(() => {
       setRenderedToast(null);
       setDragY(0);
-    }, 260);
+    }, 240);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Smooth 25s (or custom durationMs) countdown bar for Truecaller SMS popups
+  // Smooth 25s countdown bar for Truecaller SMS popups
   useEffect(() => {
     if (!renderedToast || !toast) return;
+    if (renderedToast.variant !== 'truecaller') return;
     const totalMs = Math.max(1000, renderedToast.durationMs || 25000);
     const startAt = renderedToast.createdAt || Date.now();
     const tick = setInterval(() => {
@@ -73,7 +67,7 @@ export const AndroidToastOverlay: React.FC = () => {
   };
 
   const handlePointerUp = () => {
-    if (dragY < -32) {
+    if (dragY < -30) {
       dismissToast();
     } else {
       setDragY(0);
@@ -85,34 +79,37 @@ export const AndroidToastOverlay: React.FC = () => {
   };
 
   if (isTruecaller && (isDeposit || isWithdrawal)) {
-    // Truecaller popup: GREEN amount/accent for Withdrawals, BRIGHT BROWN for Deposits
+    // Truecaller popup: GREEN for Received/Withdrawals, BRIGHT BROWN for Sent/Deposits
     const amountTextClass = isWithdrawal ? 'text-[#15965b]' : 'text-[#C25E00]';
-    const linkColorClass = isWithdrawal ? 'text-[#15965b]' : 'text-[#C25E00]';
     const progressBarClass = isWithdrawal ? 'bg-[#15965b]' : 'bg-[#C25E00]';
-
     const senderName = renderedToast.senderName || 'MPESA';
     const merchantName = renderedToast.merchantName || 'NIZOR LIMITED';
-    const accountRef = renderedToast.accountRef || (isDeposit ? 'NIO-S001FMFI' : 'Account');
     const timeLabel =
       renderedToast.timeLabel ||
-      new Date(renderedToast.createdAt).toLocaleTimeString('en-US', {
-        hour: 'numeric',
+      new Date(renderedToast.createdAt).toLocaleTimeString('en-GB', {
+        hour: '2-digit',
         minute: '2-digit',
-        hour12: true,
+        hour12: false,
       });
-    const smsText = renderedToast.smsBody || renderedToast.message;
 
-    // Highlight saf.cx link inside the M-Pesa SMS message cleanly without dangerouslySetInnerHTML
-    const linkToken = 'https://saf.cx/kWQpy';
-    const linkIdx = smsText.indexOf(linkToken);
+    const openChatFromPopup = () => {
+      if (draggingRef.current) return;
+      dismissToast();
+      if (renderedToast.openMpesaChat !== false) {
+        setMpesaChatOpen(true);
+      } else {
+        setActiveTab(renderedToast.actionTab || 'portfolio');
+      }
+    };
 
     return (
       <div
         role="status"
         aria-live="polite"
-        className="fixed left-1/2 -translate-x-1/2 z-[999] w-[calc(100%-20px)] max-w-[440px] pointer-events-none"
-        style={{ top: 'max(10px, env(safe-area-inset-top))' }}
+        className="fixed left-1/2 -translate-x-1/2 z-[999] w-[calc(100%-10px)] max-w-[540px] pointer-events-none"
+        style={{ top: 'max(8px, env(safe-area-inset-top))' }}
       >
+        {/* Outer Truecaller Bright Blue Frame */}
         <div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -121,24 +118,21 @@ export const AndroidToastOverlay: React.FC = () => {
           style={{
             transform: visible
               ? `translate3d(0, ${dragY}px, 0) scale(1)`
-              : 'translate3d(0, -120%, 0) scale(0.97)',
+              : 'translate3d(0, -120%, 0) scale(0.98)',
             opacity: visible ? Math.max(0, 1 + dragY / 100) : 0,
             transition:
               dragStartYRef.current !== null && dragY < 0
                 ? 'none'
-                : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease-out',
+                : 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease-out',
           }}
-          className="pointer-events-auto select-none overflow-hidden rounded-[17px] bg-white border border-[#dce2ea] shadow-[0_12px_30px_rgba(0,0,0,0.28)] text-[#30343b]"
+          className="pointer-events-auto select-none rounded-[16px] bg-[#0a6be5] p-[6px] pt-0 shadow-[0_14px_34px_rgba(0,0,0,0.42)]"
         >
-          {/* Exact Truecaller Topbar */}
-          <header
-            className="min-h-[54px] px-[17px] flex items-center justify-between text-white"
-            style={{ background: 'linear-gradient(180deg, #1680f5 0%, #0862dc 100%)' }}
-          >
-            <span className="text-[19px] font-extrabold italic tracking-[-0.6px] leading-none">
+          {/* Compact Truecaller Blue Topbar */}
+          <header className="min-h-[38px] px-3 flex items-center justify-between text-white">
+            <span className="text-[17px] font-extrabold italic tracking-[-0.5px] leading-none">
               truecaller
             </span>
-            <span className="text-[15px] font-medium opacity-95">
+            <span className="text-[13px] font-medium opacity-95">
               SMS &bull; {timeLabel}
             </span>
             <button
@@ -148,248 +142,132 @@ export const AndroidToastOverlay: React.FC = () => {
                 e.stopPropagation();
                 dismissToast();
               }}
-              className="w-8 h-8 -mr-1.5 rounded-full flex items-center justify-center text-white/90 hover:bg-white/15 text-[26px] leading-none font-light cursor-pointer"
+              className="w-7 h-7 -mr-1 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 text-[22px] leading-none font-light cursor-pointer"
             >
               &times;
             </button>
           </header>
 
-          {/* White Truecaller Content Area */}
-          <div className="px-5 pt-[18px] pb-[14px] bg-white">
-            {/* Sender Row */}
-            <div className="flex items-center justify-between gap-2 min-h-[34px] mb-[14px]">
-              <div className="flex items-center gap-[13px] min-w-0">
+          {/* Compact White Inner Card (hides full SMS until tapped) */}
+          <div className="rounded-[11px] overflow-hidden bg-white text-[#30343b]">
+            <div
+              onClick={openChatFromPopup}
+              className="px-3.5 pt-2.5 pb-2 bg-white cursor-pointer active:bg-slate-50 transition-colors"
+            >
+              {/* Compact M-PESA Sender Line */}
+              <div className="flex items-center gap-2 mb-1">
                 <span
                   aria-hidden="true"
-                  className="w-7 h-[30px] grid place-items-center text-[#8a969f] text-[21px] font-bold shrink-0"
+                  className="inline-flex items-center font-extrabold tracking-[-0.04em] leading-none text-[#15965b] text-[10px] shrink-0"
                 >
-                  &#9826;
+                  <span>M-</span>
+                  <span className="inline-block w-[3px] h-[6px] rounded-[1px] bg-[#ef4444] mx-[0.5px] -rotate-12" />
+                  <span>PESA</span>
                 </span>
-                <span className="text-[19px] font-medium text-[#4a4d52] truncate">
+                <span className="text-[14px] font-medium text-[#52565c] tracking-tight truncate">
                   {senderName}
                 </span>
               </div>
-              {renderedToast.amountUsdText && (
-                <span className="text-[11px] font-semibold tabular-nums text-[#6b7280] shrink-0">
-                  {renderedToast.amountUsdText}
-                </span>
+
+              {/* Bold Amount (+ KSH ... Green / - KSH ... Bright Brown) */}
+              {renderedToast.amountText && (
+                <p className={`text-[23px] leading-[1.15] font-extrabold tracking-[-0.4px] tabular-nums ${amountTextClass}`}>
+                  {renderedToast.amountText}
+                </p>
               )}
-            </div>
 
-            {/* Large Bold Green (Withdraw) / Bright Brown (Deposit) Amount */}
-            {renderedToast.amountText && (
-              <p className={`mb-[8px] text-[28px] leading-[1.18] font-extrabold tracking-[-0.6px] tabular-nums ${amountTextClass}`}>
-                {renderedToast.amountText}
-              </p>
-            )}
-
-            {/* Sent to / Received from Summary */}
-            <p className="text-[16px] leading-[1.28] font-semibold text-[#555a61]">
-              {isWithdrawal ? (
-                <>
-                  Received from {merchantName} to {accountRef}
-                </>
-              ) : (
-                <>
-                  Sent to {merchantName} for account {accountRef}
-                </>
-              )}
-            </p>
-
-            {/* Full Live Safaricom M-Pesa SMS Details */}
-            {smsText && (
-              <p className="mt-2.5 text-[12px] leading-relaxed text-[#555a61] bg-[#f8fafc] border border-[#e5ebf2] rounded-lg px-3 py-2 select-text break-words">
-                {linkIdx >= 0 ? (
+              {/* Concise 1-Line Counterparty Action */}
+              <p className="mt-0.5 text-[13.5px] leading-[1.28] font-medium text-[#4a4f57] truncate">
+                {isWithdrawal ? (
                   <>
-                    <span>{smsText.slice(0, linkIdx)}</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveTab(renderedToast.actionTab || 'portfolio');
-                        dismissToast();
-                      }}
-                      className={`underline font-semibold cursor-pointer ${linkColorClass}`}
-                    >
-                      {linkToken}
-                    </button>
-                    <span>{smsText.slice(linkIdx + linkToken.length)}</span>
+                    Received from <span className="font-semibold text-[#30343b]">{merchantName}</span>
                   </>
                 ) : (
-                  <span>{smsText}</span>
+                  <>
+                    Sent to <span className="font-semibold text-[#30343b]">{merchantName}</span>
+                  </>
                 )}
               </p>
-            )}
-          </div>
+            </div>
 
-          {/* Exact Truecaller Bottom Actions Footer */}
-          <footer className="grid grid-cols-2 min-h-[52px] bg-[#e8f3ff] border-t border-[#e0ebf6]">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                markNotificationRead('all').catch(() => {});
-                dismissToast();
-              }}
-              className="grid place-items-center text-[#287bd1] hover:bg-[#dcebff] text-[15.5px] font-bold transition-colors cursor-pointer"
-            >
-              Mark as read
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveTab(renderedToast.actionTab || 'portfolio');
-                dismissToast();
-              }}
-              className="grid place-items-center border-l border-[#d5e4f3] text-[#287bd1] hover:bg-[#dcebff] text-[15.5px] font-bold transition-colors cursor-pointer"
-            >
-              View profile
-            </button>
-          </footer>
+            {/* Compact Truecaller Action Footer */}
+            <footer className="grid grid-cols-2 min-h-[38px] bg-[#f1f6fc] border-t border-[#e5ecf5]">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  markNotificationRead('all').catch(() => {});
+                  dismissToast();
+                }}
+                className="grid place-items-center text-[#287bd1] hover:bg-[#e3eefc] text-[13.5px] font-bold transition-colors cursor-pointer"
+              >
+                Mark as read
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openChatFromPopup();
+                }}
+                className="grid place-items-center border-l border-[#dce7f4] text-[#287bd1] hover:bg-[#e3eefc] text-[13.5px] font-bold transition-colors cursor-pointer"
+              >
+                View profile
+              </button>
+            </footer>
 
-          {/* 25-Second Auto-Dismiss Progress Bar */}
-          <div className="h-[3px] w-full bg-[#e8f3ff]">
-            <div
-              className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
-              style={{ width: `${progressPct}%` }}
-            />
+            {/* Thin 25-Second Auto-Dismiss Indicator */}
+            <div className="h-[2px] w-full bg-[#e8f3ff]">
+              <div
+                className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
-  // Standard compact Android heads-up notification for non-M-Pesa alerts
-  const isSuccess = tType === 'success' || isDeposit;
+  // Negligible, discreet micro-status pill for non-M-Pesa events (prevents leaking sensitive details)
   const isError = tType === 'error';
-
-  const surfaceClass = isWithdrawal
-    ? 'bg-[#F3FBF7]/95 dark:bg-[#13221D]/95 border-[#00A878]/40 dark:border-[#00A878]/35'
-    : isDeposit
-      ? 'bg-[#FDF4EC]/95 dark:bg-[#241B14]/95 border-[#D9822B]/40 dark:border-[#D9822B]/35'
-      : isSuccess
-        ? 'bg-[#F3FBF7]/95 dark:bg-[#13221D]/95 border-[#00A878]/40 dark:border-[#00A878]/35'
-        : isError
-          ? 'bg-[#FFF3F4]/95 dark:bg-[#291418]/95 border-[#FF444F]/45 dark:border-[#FF444F]/40'
-          : 'bg-white/95 dark:bg-[#191E28]/95 border-slate-200 dark:border-white/12';
-
-  const iconWrapClass = isWithdrawal
-    ? 'bg-[#00A878] text-white'
-    : isDeposit
-      ? 'bg-[#C25E00] text-white'
-      : isSuccess
-        ? 'bg-[#00A878] text-white'
-        : isError
-          ? 'bg-[#FF444F] text-white'
-          : 'bg-[#2563EB] text-white';
-
-  const amountClass = isWithdrawal
-    ? 'text-[#00875A] dark:text-[#34D399]'
-    : isDeposit
-      ? 'text-[#B45309] dark:text-[#FBBF24]'
-      : isSuccess
-        ? 'text-[#00875A] dark:text-[#34D399]'
-        : isError
-          ? 'text-[#DC2626] dark:text-[#FB7185]'
-          : 'text-slate-700 dark:text-slate-200';
-
-  const defaultLabel = isWithdrawal || isDeposit ? 'DERIV · Cashier' : isError ? 'DERIV Alert' : 'DERIV Messages';
-  const appLabel = renderedToast.appLabel || defaultLabel;
-  const heading =
-    renderedToast.title ||
-    (isWithdrawal
-      ? 'Withdrawal Update'
-      : isDeposit
-        ? 'Deposit Credited'
-        : isError
-          ? 'Action Required'
-          : isSuccess
-            ? 'Confirmed'
-            : 'Notification');
-
-  const handleTapBanner = () => {
-    if (draggingRef.current) return;
-    if (renderedToast.actionTab) {
-      setActiveTab(renderedToast.actionTab);
-    }
-    dismissToast();
-  };
+  const isSuccess = tType === 'success';
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed left-1/2 -translate-x-1/2 z-[999] w-[calc(100%-20px)] max-w-[420px] pointer-events-none"
-      style={{ top: 'max(10px, env(safe-area-inset-top))' }}
+      className="fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-[980] max-w-[90vw] pointer-events-none"
     >
       <div
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onClick={handleTapBanner}
         style={{
-          transform: visible
-            ? `translate3d(0, ${dragY}px, 0) scale(1)`
-            : 'translate3d(0, -120%, 0) scale(0.97)',
-          opacity: visible ? Math.max(0, 1 + dragY / 100) : 0,
-          transition:
-            dragStartYRef.current !== null && dragY < 0
-              ? 'none'
-              : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease-out',
+          transform: visible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
+          opacity: visible ? 1 : 0,
+          transition: 'transform 180ms ease-out, opacity 160ms ease-out',
         }}
-        className={`android-toast-card pointer-events-auto cursor-pointer select-none touch-pan-x rounded-[22px] border backdrop-blur-xl shadow-[0_14px_38px_-10px_rgba(0,0,0,0.42)] px-3.5 py-3 text-slate-900 dark:text-white ${surfaceClass}`}
+        className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-medium shadow-md border backdrop-blur-md ${
+          isError
+            ? 'bg-[#291418]/90 border-[#FF444F]/40 text-[#FDA4AF]'
+            : isSuccess
+              ? 'bg-[#111827]/85 dark:bg-[#1C222D]/90 border-white/10 text-white/90'
+              : 'bg-[#111827]/80 dark:bg-[#1C222D]/90 border-white/10 text-white/85'
+        }`}
       >
-        <div className="flex items-start gap-3">
-          <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 shadow-xs ${iconWrapClass}`}>
-            {isDeposit ? (
-              <ArrowDownLeft className="w-[18px] h-[18px]" />
-            ) : isWithdrawal ? (
-              <ArrowUpRight className="w-[18px] h-[18px]" />
-            ) : isError ? (
-              <AlertTriangle className="w-[17px] h-[17px]" />
-            ) : isSuccess ? (
-              <CheckCircle2 className="w-[17px] h-[17px]" />
-            ) : (
-              <Bell className="w-[17px] h-[17px]" />
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2 text-[11px] leading-tight text-slate-500 dark:text-slate-400">
-              <span className="truncate font-medium">
-                {appLabel} &middot; now
-              </span>
-              {renderedToast.amountText && (
-                <span className={`font-bold tabular-nums shrink-0 ${amountClass}`}>
-                  {renderedToast.amountText}
-                </span>
-              )}
-            </div>
-
-            <p className="mt-0.5 text-[13.5px] font-bold leading-snug text-slate-950 dark:text-white truncate">
-              {heading}
-            </p>
-            <p className="mt-0.5 text-[12px] leading-snug text-slate-600 dark:text-slate-300 line-clamp-2">
-              {renderedToast.message}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            aria-label="Dismiss notification"
-            onClick={(e) => {
-              e.stopPropagation();
-              dismissToast();
-            }}
-            className="w-8 h-8 -mr-1 -mt-0.5 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="mt-2 mx-auto w-9 h-[3px] rounded-full bg-slate-400/35 dark:bg-white/20" />
+        {isError ? (
+          <AlertTriangle className="w-3.5 h-3.5 text-[#FF444F] shrink-0" />
+        ) : isSuccess ? (
+          <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+        ) : (
+          <Info className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+        )}
+        <span className="truncate max-w-[260px]">{renderedToast.message}</span>
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={dismissToast}
+          className="ml-0.5 text-white/60 hover:text-white cursor-pointer"
+        >
+          <X className="w-3 h-3" />
+        </button>
       </div>
     </div>
   );

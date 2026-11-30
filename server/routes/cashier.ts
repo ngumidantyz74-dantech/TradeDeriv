@@ -12,7 +12,9 @@ import {
   DAILY_MPESA_LIMIT_KSH,
   DEFAULT_MPESA_MERCHANT,
   deriveAccountMpesaRef,
+  fetchZuritradeTransactions,
   fetchZuritradeUserPreview,
+  formatKshCompact,
   formatKshPlain,
   formatMpesaSmsMessage,
   formatMpesaTimestamp,
@@ -189,6 +191,97 @@ function extractZuriResponseFields(raw: any): {
     merchantName,
     accountRef,
     smsBody,
+  };
+}
+
+interface MpesaSmsLedgerInput {
+  userId?: number | null;
+  userPhone?: string;
+  mpesaCode?: string;
+  direction: 'in' | 'out' | 'failed';
+  counterpartyName: string;
+  counterpartyPhone?: string;
+  accountRef?: string;
+  amountKsh: number;
+  feeKsh?: number;
+  newBalanceKsh?: number | null;
+  dailyLimitRemaining?: number | null;
+  smsBody: string;
+  source?: string;
+  referenceId?: string;
+  txTimestamp?: Date | string;
+}
+
+async function recordMpesaSmsEntry(
+  dbClient: { query: (sql: string, params?: any[]) => Promise<any> },
+  entry: MpesaSmsLedgerInput
+): Promise<any | null> {
+  const cleanPhone = normalizeKenyaPhone(entry.userPhone || '') || String(entry.userPhone || '').trim();
+  const ref = String(entry.referenceId || '').trim().slice(0, 80);
+  const ts = entry.txTimestamp ? new Date(entry.txTimestamp) : new Date();
+  const safeTs = Number.isNaN(ts.getTime()) ? new Date() : ts;
+
+  const r = await dbClient.query(
+    `INSERT INTO mpesa_sms_ledger (
+       user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
+       account_ref, amount_ksh, fee_ksh, new_balance_ksh, daily_limit_remaining,
+       sms_body, source, reference_id, tx_timestamp
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+     ON CONFLICT (COALESCE(user_id, 0), user_phone, reference_id) WHERE reference_id <> ''
+     DO UPDATE SET
+       sms_body = EXCLUDED.sms_body,
+       new_balance_ksh = COALESCE(EXCLUDED.new_balance_ksh, mpesa_sms_ledger.new_balance_ksh),
+       mpesa_code = CASE WHEN EXCLUDED.mpesa_code <> '' THEN EXCLUDED.mpesa_code ELSE mpesa_sms_ledger.mpesa_code END
+     RETURNING id, user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
+               account_ref, amount_ksh, fee_ksh, new_balance_ksh, daily_limit_remaining,
+               sms_body, source, reference_id, tx_timestamp, created_at`,
+    [
+      entry.userId ?? null,
+      cleanPhone,
+      String(entry.mpesaCode || '').trim(),
+      entry.direction,
+      String(entry.counterpartyName || DEFAULT_MPESA_MERCHANT).trim().slice(0, 120),
+      String(entry.counterpartyPhone || '').trim().slice(0, 40),
+      String(entry.accountRef || '').trim().slice(0, 80),
+      Number(Number(entry.amountKsh || 0).toFixed(2)),
+      Number(Number(entry.feeKsh || 0).toFixed(2)),
+      entry.newBalanceKsh !== undefined && entry.newBalanceKsh !== null && Number.isFinite(Number(entry.newBalanceKsh))
+        ? Number(Number(entry.newBalanceKsh).toFixed(2))
+        : null,
+      entry.dailyLimitRemaining !== undefined && entry.dailyLimitRemaining !== null && Number.isFinite(Number(entry.dailyLimitRemaining))
+        ? Number(Number(entry.dailyLimitRemaining).toFixed(2))
+        : null,
+      String(entry.smsBody || '').trim(),
+      String(entry.source || 'deriv').trim().slice(0, 40),
+      ref,
+      safeTs.toISOString(),
+    ]
+  );
+  return r.rows?.[0] || null;
+}
+
+function serializeMpesaSmsRow(row: any) {
+  return {
+    id: Number(row.id),
+    userId: row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null,
+    userPhone: String(row.user_phone || ''),
+    mpesaCode: String(row.mpesa_code || ''),
+    direction: row.direction === 'in' || row.direction === 'failed' ? row.direction : 'out',
+    counterpartyName: String(row.counterparty_name || DEFAULT_MPESA_MERCHANT),
+    counterpartyPhone: String(row.counterparty_phone || ''),
+    accountRef: String(row.account_ref || ''),
+    amountKsh: Number(row.amount_ksh || 0),
+    feeKsh: Number(row.fee_ksh || 0),
+    newBalanceKsh: row.new_balance_ksh !== null && row.new_balance_ksh !== undefined ? Number(row.new_balance_ksh) : null,
+    dailyLimitRemaining:
+      row.daily_limit_remaining !== null && row.daily_limit_remaining !== undefined
+        ? Number(row.daily_limit_remaining)
+        : null,
+    smsBody: String(row.sms_body || ''),
+    source: String(row.source || 'deriv'),
+    referenceId: String(row.reference_id || ''),
+    txTimestamp: row.tx_timestamp ? new Date(row.tx_timestamp).toISOString() : new Date().toISOString(),
   };
 }
 
@@ -762,6 +855,26 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
       ]
     );
     tx = txRes.rows[0];
+
+    if (!isCryptoOnlyMethod && finalSmsBody) {
+      await recordMpesaSmsEntry(client, {
+        userId: req.user!.id,
+        userPhone: resolvedPhone,
+        mpesaCode: finalMpesaCode,
+        direction: 'out',
+        counterpartyName: finalMerchantName,
+        accountRef: finalAccountRef,
+        amountKsh,
+        feeKsh: finalTxCostKsh,
+        newBalanceKsh: finalMpesaBalKsh,
+        dailyLimitRemaining: finalDailyLimitRemaining,
+        smsBody: finalSmsBody,
+        source: bridgeSynced ? 'zuritrade' : 'deriv',
+        referenceId: ref,
+        txTimestamp: tx?.created_at || new Date(),
+      });
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -792,23 +905,21 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
         merchantName: finalMerchantName,
         accountRef: finalAccountRef,
         title: `Sent to ${finalMerchantName}`,
-        message: finalSmsBody,
+        message: `Sent to ${finalMerchantName}`,
         smsBody: finalSmsBody,
         mpesaCode: finalMpesaCode,
-        amountText: `- Ksh${formatKshPlain(amountKsh)}`,
-        amountUsdText: `+$${amt.toFixed(2)} USD (Bal $${newDerivMainUsd.toFixed(2)})`,
+        amountText: `- KSH ${formatKshCompact(amountKsh)}`,
         timeLabel: timeStr,
         reference: ref,
+        openMpesaChat: true,
         actionTab: 'portfolio' as const,
       }
     : {
         type: 'deposit' as const,
         variant: 'standard' as const,
-        durationMs: 6500,
-        appLabel: 'DERIV Cashier',
-        title: 'Deposit Confirmed',
-        message: `${amt.toFixed(2)} ${currency} credited to USD Wallet via ${method} · Ref ${ref}`,
-        amountText: `+${amt.toFixed(2)} ${currency}`,
+        durationMs: 2200,
+        title: 'Deposit completed',
+        message: 'Wallet updated',
         reference: ref,
         actionTab: 'portfolio' as const,
       };
@@ -1173,6 +1284,26 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       ]
     );
     tx = txRes.rows[0];
+
+    if (!isCryptoOnlyMethod && finalSmsBody) {
+      await recordMpesaSmsEntry(client, {
+        userId: req.user!.id,
+        userPhone: resolvedPhone,
+        mpesaCode: finalMpesaCode,
+        direction: 'in',
+        counterpartyName: finalMerchantName,
+        accountRef: resolvedPhone || accountRef,
+        amountKsh,
+        feeKsh: 0,
+        newBalanceKsh: finalMpesaBalKsh,
+        dailyLimitRemaining: finalDailyLimitRemaining,
+        smsBody: finalSmsBody,
+        source: bridgeSynced ? 'zuritrade' : 'deriv',
+        referenceId: ref,
+        txTimestamp: tx?.created_at || new Date(),
+      });
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -1203,23 +1334,21 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
         merchantName: finalMerchantName,
         accountRef: resolvedPhone || 'M-PESA',
         title: `Received from ${finalMerchantName}`,
-        message: finalSmsBody,
+        message: `Received from ${finalMerchantName}`,
         smsBody: finalSmsBody,
         mpesaCode: finalMpesaCode,
-        amountText: `+ Ksh${formatKshPlain(amountKsh)}`,
-        amountUsdText: `-$${amt.toFixed(2)} USD (Bal $${newDerivMainUsd.toFixed(2)})`,
+        amountText: `+ KSH ${formatKshCompact(amountKsh)}`,
         timeLabel: timeStr,
         reference: ref,
+        openMpesaChat: true,
         actionTab: 'portfolio' as const,
       }
     : {
         type: 'withdrawal' as const,
         variant: 'standard' as const,
-        durationMs: 6500,
-        appLabel: 'DERIV Cashier',
-        title: 'Withdrawal Submitted',
-        message: `${amt.toFixed(2)} ${currency} withdrawn from USD Wallet via ${method} · Ref ${ref}`,
-        amountText: `-${amt.toFixed(2)} ${currency}`,
+        durationMs: 2200,
+        title: 'Withdrawal submitted',
+        message: 'Payout submitted',
         reference: ref,
         actionTab: 'portfolio' as const,
       };
@@ -1775,6 +1904,26 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
       ]
     );
     tx = txRes.rows[0];
+
+    if ((mode === 'real' || bridgeSynced) && finalSmsBody) {
+      await recordMpesaSmsEntry(client, {
+        userId: req.user!.id,
+        userPhone: resolvedPhone,
+        mpesaCode: finalMpesaCode,
+        direction: 'in',
+        counterpartyName: finalMerchantName,
+        accountRef: resolvedPhone || paymentagent_loginid,
+        amountKsh,
+        feeKsh: 0,
+        newBalanceKsh: finalMpesaBalKsh,
+        dailyLimitRemaining: finalDailyLimitRemaining,
+        smsBody: finalSmsBody,
+        source: bridgeSynced ? 'zuritrade' : 'deriv',
+        referenceId: ref,
+        txTimestamp: tx?.created_at || new Date(),
+      });
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -1824,23 +1973,21 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
         merchantName: finalMerchantName,
         accountRef: resolvedPhone || paymentagent_loginid,
         title: `Received from ${finalMerchantName}`,
-        message: finalSmsBody,
+        message: `Received from ${finalMerchantName}`,
         smsBody: finalSmsBody,
         mpesaCode: finalMpesaCode,
-        amountText: `+ Ksh${formatKshPlain(amountKsh)}`,
-        amountUsdText: `-$${amt.toFixed(2)} USD (Bal $${newDerivMainUsd.toFixed(2)})`,
+        amountText: `+ KSH ${formatKshCompact(amountKsh)}`,
         timeLabel: timeStr,
         reference: ref,
+        openMpesaChat: true,
         actionTab: 'portfolio' as const,
       }
     : {
         type: 'withdrawal' as const,
         variant: 'standard' as const,
-        durationMs: 6500,
-        appLabel: 'DERIV Cashier',
-        title: 'Agent Payout Completed',
-        message: `${amt.toFixed(2)} ${currency} withdrawn via Agent ${paymentagent_loginid} · Ref ${ref}`,
-        amountText: `-${amt.toFixed(2)} ${currency}`,
+        durationMs: 2200,
+        title: 'Payout submitted',
+        message: 'Agent payout submitted',
         reference: ref,
         actionTab: 'portfolio' as const,
       };
@@ -1999,15 +2146,27 @@ async function requireWebhookSecret(req: AuthRequest, res: any, next: any) {
 async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
   const rawBody = req.body || {};
   const rawEvent = String(rawBody.event || rawBody.type || '').trim().toLowerCase();
-  const normalizedEvent: 'deposit' | 'withdraw' | null =
+
+  const isP2pOrSmsEvent =
+    rawEvent === 'p2p_sent' ||
+    rawEvent === 'p2p_received' ||
+    rawEvent === 'other_sent' ||
+    rawEvent === 'other_received' ||
+    rawEvent === 'mpesa_sms' ||
+    rawEvent === 'failed';
+
+  const normalizedDerivEvent: 'deposit' | 'withdraw' | null =
     rawEvent === 'deposit'
       ? 'deposit'
       : rawEvent === 'withdraw' || rawEvent === 'withdrawal'
         ? 'withdraw'
         : null;
 
-  if (!normalizedEvent) {
-    res.status(400).json({ error: 'Invalid event type. Expected "deposit" or "withdraw".' });
+  if (!normalizedDerivEvent && !isP2pOrSmsEvent) {
+    res.status(400).json({
+      error:
+        'Invalid event type. Expected "deposit", "withdraw", "p2p_sent", "p2p_received", "other_sent", "other_received", "mpesa_sms", or "failed".',
+    });
     return;
   }
 
@@ -2017,9 +2176,191 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
   }
 
   const kesRate = await getLiveKesRate();
-
   const rawUsd = Number(rawBody.amountUsd ?? rawBody.amount_usd ?? rawBody.amount ?? 0);
   const rawKsh = Number(rawBody.amountKsh ?? rawBody.amount_ksh ?? 0);
+  const incomingPhone = String(rawBody.userPhone ?? rawBody.phone ?? '').trim();
+  const normalizedPhone = normalizeKenyaPhone(incomingPhone) || incomingPhone;
+  const incomingEmail = String(rawBody.userEmail ?? rawBody.email ?? '').trim().toLowerCase();
+  const incomingUserId = Number(rawBody.userId ?? rawBody.user_id ?? 0);
+  const customRef = String(rawBody.reference || rawBody.referenceId || '').trim().slice(0, 80);
+
+  const bridgeCfg = await getEffectiveBridgeConfig();
+  const inboundFields = extractZuriResponseFields(rawBody);
+  const counterpartyName =
+    String(rawBody.counterpartyName || rawBody.counterparty_name || '').trim() ||
+    inboundFields.merchantName ||
+    bridgeCfg.merchantName ||
+    DEFAULT_MPESA_MERCHANT;
+  const counterpartyPhone =
+    normalizeKenyaPhone(String(rawBody.counterpartyPhone || rawBody.counterparty_phone || '').trim()) ||
+    String(rawBody.counterpartyPhone || rawBody.counterparty_phone || '').trim();
+  const finalMpesaCode = inboundFields.mpesaCode || generateMpesaCode();
+  const txTimestampRaw = rawBody.txTimestamp || rawBody.timestamp || rawBody.createdAt;
+  const txDate = txTimestampRaw && !Number.isNaN(new Date(txTimestampRaw).getTime()) ? new Date(txTimestampRaw) : new Date();
+
+  // Standalone P2P / other M-Pesa events: record in mpesa_sms_ledger & emit Truecaller popup ONLY (never alter TradeDeriv Real USD wallet)
+  if (isP2pOrSmsEvent) {
+    const resolvedKsh =
+      Number.isFinite(rawKsh) && rawKsh > 0
+        ? Number(rawKsh.toFixed(2))
+        : Number.isFinite(rawUsd) && rawUsd > 0
+          ? Number((rawUsd * kesRate).toFixed(2))
+          : 0;
+    const rawDir = String(rawBody.direction || '').trim().toLowerCase();
+    const direction: 'in' | 'out' | 'failed' =
+      rawEvent === 'failed' || rawDir === 'failed'
+        ? 'failed'
+        : rawEvent === 'p2p_received' || rawEvent === 'other_received' || rawDir === 'in'
+          ? 'in'
+          : 'out';
+
+    if (direction !== 'failed' && (!Number.isFinite(resolvedKsh) || resolvedKsh <= 0)) {
+      res.status(400).json({ error: 'Valid positive amountKsh is required for M-Pesa SMS ledger events.' });
+      return;
+    }
+    if (!normalizedPhone && !incomingUserId && !incomingEmail) {
+      res.status(400).json({ error: 'userPhone, userEmail, or userId is required.' });
+      return;
+    }
+
+    const ref = customRef || `ZUR-SMS-${finalMpesaCode}-${randomId(3).toUpperCase()}`;
+    const feeKsh =
+      inboundFields.transactionCostKsh !== null
+        ? inboundFields.transactionCostKsh
+        : direction === 'out'
+          ? calculateMpesaFeeKsh(resolvedKsh)
+          : 0;
+
+    const client = await pool.connect();
+    let targetUserId: number | null = null;
+    let savedRow: any = null;
+    let finalMpesaBalKsh = inboundFields.mpesaBalanceKsh;
+    let finalDailyLimitRemaining = inboundFields.dailyLimitRemaining ?? DAILY_MPESA_LIMIT_KSH;
+    let finalSmsBody = inboundFields.smsBody || '';
+
+    try {
+      await client.query('BEGIN');
+      let userRow: any = null;
+      if (Number.isSafeInteger(incomingUserId) && incomingUserId > 0) {
+        const r = await client.query<any>(
+          `SELECT id, phone, status FROM users WHERE id = $1 AND role NOT IN ('admin', 'owner') LIMIT 1`,
+          [incomingUserId]
+        );
+        userRow = r.rows[0] || null;
+      } else if (normalizedPhone) {
+        const { rawCandidates, digitCandidates } = buildPhoneCandidates(normalizedPhone);
+        const r = await client.query<any>(
+          `SELECT id, phone, status FROM users
+           WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
+             AND role NOT IN ('admin', 'owner')
+           ORDER BY id ASC LIMIT 1`,
+          [rawCandidates, digitCandidates]
+        );
+        userRow = r.rows[0] || null;
+      } else if (incomingEmail) {
+        const r = await client.query<any>(
+          `SELECT id, phone, status FROM users WHERE LOWER(email) = $1 AND role NOT IN ('admin', 'owner') LIMIT 1`,
+          [incomingEmail]
+        );
+        userRow = r.rows[0] || null;
+      }
+
+      targetUserId = userRow ? Number(userRow.id) : null;
+      const phoneKey = normalizedPhone || String(userRow?.phone || '');
+      if (finalMpesaBalKsh === null && targetUserId) {
+        const lastKnown = await getUserLastKnownMpesaBalanceKsh(client, targetUserId);
+        if (lastKnown !== null) {
+          finalMpesaBalKsh =
+            direction === 'in'
+              ? Number((lastKnown + resolvedKsh).toFixed(2))
+              : direction === 'out'
+                ? Number(Math.max(0, lastKnown - resolvedKsh - feeKsh).toFixed(2))
+                : lastKnown;
+        }
+      }
+
+      if (!finalSmsBody) {
+        finalSmsBody = formatMpesaSmsMessage({
+          kind: direction === 'failed' ? 'failed' : direction === 'in' ? 'p2p_received' : 'p2p_sent',
+          code: finalMpesaCode,
+          amountKsh: resolvedKsh,
+          merchantName: counterpartyName,
+          counterpartyPhone: counterpartyPhone || undefined,
+          accountRef: inboundFields.accountRef || undefined,
+          newMpesaBalanceKsh: finalMpesaBalKsh ?? 0,
+          transactionCostKsh: feeKsh,
+          dailyLimitRemaining: finalDailyLimitRemaining,
+          date: txDate,
+        });
+      }
+
+      savedRow = await recordMpesaSmsEntry(client, {
+        userId: targetUserId,
+        userPhone: phoneKey,
+        mpesaCode: finalMpesaCode,
+        direction,
+        counterpartyName,
+        counterpartyPhone,
+        accountRef: inboundFields.accountRef || (counterpartyPhone ? counterpartyPhone : ''),
+        amountKsh: resolvedKsh,
+        feeKsh,
+        newBalanceKsh: finalMpesaBalKsh,
+        dailyLimitRemaining: finalDailyLimitRemaining,
+        smsBody: finalSmsBody,
+        source: 'zuri_p2p',
+        referenceId: ref,
+        txTimestamp: txDate,
+      });
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to store M-Pesa ledger SMS' });
+      return;
+    } finally {
+      client.release();
+    }
+
+    const { timeStr } = formatMpesaTimestamp(txDate);
+    let toastNotification: any = null;
+    if (targetUserId && direction !== 'failed') {
+      const isIncoming = direction === 'in';
+      toastNotification = {
+        type: isIncoming ? ('withdrawal' as const) : ('deposit' as const),
+        variant: 'truecaller' as const,
+        durationMs: 25000,
+        appLabel: 'truecaller',
+        senderName: 'MPESA',
+        merchantName: counterpartyName,
+        counterpartyPhone,
+        accountRef: counterpartyPhone || inboundFields.accountRef || 'M-PESA',
+        title: isIncoming ? `Received from ${counterpartyName}` : `Sent to ${counterpartyName}`,
+        message: isIncoming ? `Received from ${counterpartyName}` : `Sent to ${counterpartyName}`,
+        smsBody: finalSmsBody,
+        mpesaCode: finalMpesaCode,
+        amountText: `${isIncoming ? '+' : '-'} KSH ${formatKshCompact(resolvedKsh)}`,
+        timeLabel: timeStr,
+        reference: ref,
+        openMpesaChat: true,
+        actionTab: 'portfolio' as const,
+      };
+      derivWs.emitUserEvent(targetUserId, 'cashier_notification', toastNotification);
+    }
+
+    res.json({
+      ok: true,
+      event: rawEvent,
+      ledgerOnly: true,
+      reference: ref,
+      mpesaCode: finalMpesaCode,
+      entry: savedRow ? serializeMpesaSmsRow(savedRow) : null,
+      toastNotification,
+    });
+    return;
+  }
+
+  // Deriv Deposit / Withdrawal webhook
+  const normalizedEvent = normalizedDerivEvent!;
   const amtUsd =
     Number.isFinite(rawUsd) && rawUsd > 0
       ? Number(rawUsd.toFixed(2))
@@ -2037,18 +2378,9 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       ? Number(rawKsh.toFixed(2))
       : Number((amtUsd * kesRate).toFixed(2));
 
-  const incomingPhone = String(rawBody.userPhone ?? rawBody.phone ?? '').trim();
-  const normalizedPhone = normalizeKenyaPhone(incomingPhone);
-  const incomingEmail = String(rawBody.userEmail ?? rawBody.email ?? '').trim().toLowerCase();
-  const incomingUserId = Number(rawBody.userId ?? rawBody.user_id ?? 0);
-  const customRef = String(rawBody.reference || '').trim().slice(0, 80);
   const ref = customRef || `ZUR-${normalizedEvent === 'deposit' ? 'DEP' : 'WDR'}-${randomId(4).toUpperCase()}`;
-
-  const bridgeCfg = await getEffectiveBridgeConfig();
-  const inboundFields = extractZuriResponseFields(rawBody);
-  const finalMerchantName = inboundFields.merchantName || bridgeCfg.merchantName || DEFAULT_MPESA_MERCHANT;
+  const finalMerchantName = counterpartyName;
   let finalAccountRef = inboundFields.accountRef || bridgeCfg.accountNumber;
-  const finalMpesaCode = inboundFields.mpesaCode || generateMpesaCode();
   const finalTxCostKsh =
     inboundFields.transactionCostKsh !== null
       ? inboundFields.transactionCostKsh
@@ -2191,6 +2523,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
         newMpesaBalanceKsh: finalMpesaBalKsh,
         transactionCostKsh: finalTxCostKsh,
         dailyLimitRemaining: finalDailyLimitRemaining,
+        date: txDate,
       });
     }
 
@@ -2225,6 +2558,24 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       ]
     );
     tx = txRes.rows[0];
+
+    await recordMpesaSmsEntry(client, {
+      userId: targetUserId,
+      userPhone: phoneLabel,
+      mpesaCode: finalMpesaCode,
+      direction: normalizedEvent === 'deposit' ? 'out' : 'in',
+      counterpartyName: finalMerchantName,
+      accountRef: normalizedEvent === 'deposit' ? finalAccountRef : phoneLabel,
+      amountKsh: resolvedKsh,
+      feeKsh: finalTxCostKsh,
+      newBalanceKsh: finalMpesaBalKsh,
+      dailyLimitRemaining: finalDailyLimitRemaining,
+      smsBody: finalSmsBody,
+      source: 'zuritrade_webhook',
+      referenceId: ref,
+      txTimestamp: tx?.created_at || txDate,
+    });
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -2255,7 +2606,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     }),
   });
 
-  const { timeStr } = formatMpesaTimestamp();
+  const { timeStr } = formatMpesaTimestamp(txDate);
   const phoneDisplay = normalizedPhone || incomingPhone || phoneLabel || 'M-Pesa';
   const toastNotification =
     normalizedEvent === 'deposit'
@@ -2268,13 +2619,13 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
           merchantName: finalMerchantName,
           accountRef: finalAccountRef,
           title: `Sent to ${finalMerchantName}`,
-          message: finalSmsBody,
+          message: `Sent to ${finalMerchantName}`,
           smsBody: finalSmsBody,
           mpesaCode: finalMpesaCode,
-          amountText: `- Ksh${formatKshPlain(resolvedKsh)}`,
-          amountUsdText: `+$${amtUsd.toFixed(2)} USD (Bal $${nextMainUsd.toFixed(2)})`,
+          amountText: `- KSH ${formatKshCompact(resolvedKsh)}`,
           timeLabel: timeStr,
           reference: ref,
+          openMpesaChat: true,
           actionTab: 'portfolio' as const,
         }
       : {
@@ -2286,13 +2637,13 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
           merchantName: finalMerchantName,
           accountRef: phoneDisplay,
           title: `Received from ${finalMerchantName}`,
-          message: finalSmsBody,
+          message: `Received from ${finalMerchantName}`,
           smsBody: finalSmsBody,
           mpesaCode: finalMpesaCode,
-          amountText: `+ Ksh${formatKshPlain(resolvedKsh)}`,
-          amountUsdText: `-$${amtUsd.toFixed(2)} USD (Bal $${nextMainUsd.toFixed(2)})`,
+          amountText: `+ KSH ${formatKshCompact(resolvedKsh)}`,
           timeLabel: timeStr,
           reference: ref,
+          openMpesaChat: true,
           actionTab: 'portfolio' as const,
         };
 
@@ -2327,5 +2678,195 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
 
 router.post('/deriv/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
 router.post('/cashier/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
+
+// Shared M-Pesa Smart SMS Chat View feed for the authenticated trader (merges TradeDeriv + ZuriApp P2P)
+router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  const userRow = await queryOne<{ phone?: string; email?: string }>('SELECT phone, email FROM users WHERE id = $1', [userId]);
+  const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
+  const { rawCandidates, digitCandidates } = buildPhoneCandidates(userPhone);
+
+  try {
+    // 1. Associate any unlinked P2P/webhook messages sent to this phone before profile sync
+    if (userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+      await execute(
+        `UPDATE mpesa_sms_ledger
+         SET user_id = $1
+         WHERE user_id IS NULL
+           AND (user_phone = ANY($2::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[]))`,
+        [userId, rawCandidates, digitCandidates]
+      ).catch(() => {});
+    }
+
+    // 2. Pull any external ZuriApp P2P / wallet transactions for this user's phone
+    if (userPhone) {
+      const zuriTxs = await fetchZuritradeTransactions({ userPhone });
+      if (zuriTxs.length > 0 && pool) {
+        for (const item of zuriTxs.slice(0, 60)) {
+          if (!item || typeof item !== 'object') continue;
+          const rawSms = String(item.smsBody || item.mpesaMessage || item.message || '').trim();
+          const amtKsh = Number(item.amountKsh ?? item.amount_ksh ?? item.amount ?? 0);
+          if (!rawSms && (!Number.isFinite(amtKsh) || amtKsh <= 0)) continue;
+          const rawEv = String(item.event || item.type || item.direction || '').trim().toLowerCase();
+          const dir: 'in' | 'out' | 'failed' =
+            rawEv === 'failed'
+              ? 'failed'
+              : rawEv === 'in' || rawEv === 'withdraw' || rawEv === 'withdrawal' || rawEv === 'p2p_received' || rawEv === 'other_received' || rawEv === 'receive'
+                ? 'in'
+                : 'out';
+          const cName = String(item.counterpartyName || item.merchantName || DEFAULT_MPESA_MERCHANT).trim();
+          const cPhone = String(item.counterpartyPhone || '').trim();
+          const mCode = String(item.mpesaCode || item.receiptCode || '').trim() || generateMpesaCode();
+          const refId = String(item.reference || item.referenceId || item.id || `ZTX-${mCode}`).trim().slice(0, 80);
+          const fee = Number(item.feeKsh ?? item.transactionCostKsh ?? 0) || 0;
+          const newBal = item.newBalanceKsh ?? item.newMpesaBalanceKsh ?? item.mpesaBalanceKsh;
+          const lim = item.dailyLimitRemaining;
+          const tsVal = item.txTimestamp || item.createdAt || item.timestamp;
+          const sms =
+            rawSms ||
+            formatMpesaSmsMessage({
+              kind: dir === 'failed' ? 'failed' : dir === 'in' ? 'p2p_received' : 'p2p_sent',
+              code: mCode,
+              amountKsh: amtKsh,
+              merchantName: cName,
+              counterpartyPhone: cPhone || undefined,
+              accountRef: typeof item.accountRef === 'string' ? item.accountRef : undefined,
+              newMpesaBalanceKsh: Number.isFinite(Number(newBal)) ? Number(newBal) : 0,
+              transactionCostKsh: fee,
+              dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : DAILY_MPESA_LIMIT_KSH,
+              date: tsVal ? new Date(tsVal) : new Date(),
+            });
+
+          await recordMpesaSmsEntry(pool, {
+            userId,
+            userPhone,
+            mpesaCode: mCode,
+            direction: dir,
+            counterpartyName: cName,
+            counterpartyPhone: cPhone,
+            accountRef: typeof item.accountRef === 'string' ? item.accountRef : cPhone,
+            amountKsh: Number.isFinite(amtKsh) ? amtKsh : 0,
+            feeKsh: fee,
+            newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
+            dailyLimitRemaining: lim !== undefined && lim !== null && Number.isFinite(Number(lim)) ? Number(lim) : null,
+            smsBody: sms,
+            source: String(item.source || 'zuritrade'),
+            referenceId: refId,
+            txTimestamp: tsVal || new Date(),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    // 3. Backfill any historical TradeDeriv cashier M-Pesa transactions not yet in mpesa_sms_ledger
+    const legacyRows = await query<any>(
+      `SELECT id, tx_type, method, reference_id, amount, metadata_json, created_at
+       FROM cashier_transactions
+       WHERE user_id = $1 AND status = 'completed'
+         AND (provider = 'zuritrade' OR LOWER(COALESCE(method, '')) LIKE '%m-pesa%')
+       ORDER BY id ASC LIMIT 60`,
+      [userId]
+    );
+    const bridgeCfg = await getEffectiveBridgeConfig();
+    for (const lr of legacyRows) {
+      const meta = parseJsonObj<Record<string, any>>(lr.metadata_json, {});
+      const smsBody = String(meta.smsBody || '').trim();
+      const amountKsh = Number(meta.amountKsh ?? Number(lr.amount || 0) * 130);
+      if (!smsBody && (!Number.isFinite(amountKsh) || amountKsh <= 0)) continue;
+      const dir: 'in' | 'out' = lr.tx_type === 'withdrawal' ? 'in' : 'out';
+      const merchantName = String(meta.merchantName || bridgeCfg.merchantName || DEFAULT_MPESA_MERCHANT);
+      const mCode = String(meta.mpesaCode || generateMpesaCode());
+      const acctRef = String(meta.accountRef || (dir === 'out' ? deriveAccountMpesaRef(userId, bridgeCfg.accountNumber) : meta.userPhone || userPhone));
+      const newBal = meta.newMpesaBalanceKsh ?? meta.mpesaBalanceKsh;
+      const fee = Number(meta.transactionCostKsh ?? 0) || 0;
+      const lim = meta.dailyLimitRemaining ?? DAILY_MPESA_LIMIT_KSH;
+      const resolvedSms =
+        smsBody ||
+        formatMpesaSmsMessage({
+          kind: dir === 'out' ? 'deposit' : 'withdraw',
+          code: mCode,
+          amountKsh,
+          merchantName,
+          accountRef: acctRef,
+          newMpesaBalanceKsh: Number.isFinite(Number(newBal)) ? Number(newBal) : 0,
+          transactionCostKsh: fee,
+          dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : DAILY_MPESA_LIMIT_KSH,
+          date: lr.created_at ? new Date(lr.created_at) : new Date(),
+        });
+      if (pool) {
+        await recordMpesaSmsEntry(pool, {
+          userId,
+          userPhone: String(meta.userPhone || userPhone || ''),
+          mpesaCode: mCode,
+          direction: dir,
+          counterpartyName: merchantName,
+          accountRef: acctRef,
+          amountKsh,
+          feeKsh: fee,
+          newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
+          dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : null,
+          smsBody: resolvedSms,
+          source: 'deriv',
+          referenceId: String(lr.reference_id || `LEGACY-${lr.id}`),
+          txTimestamp: lr.created_at || new Date(),
+        }).catch(() => {});
+      }
+    }
+
+    // 4. Read full chronological M-Pesa message stream (oldest top -> newest bottom)
+    const rows =
+      userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)
+        ? await query<any>(
+            `SELECT * FROM mpesa_sms_ledger
+             WHERE user_id = $1
+                OR user_phone = ANY($2::text[])
+                OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[])
+             ORDER BY tx_timestamp ASC, id ASC
+             LIMIT 120`,
+            [userId, rawCandidates, digitCandidates]
+          )
+        : await query<any>(
+            `SELECT * FROM mpesa_sms_ledger WHERE user_id = $1 ORDER BY tx_timestamp ASC, id ASC LIMIT 120`,
+            [userId]
+          );
+
+    const messages = rows.map(serializeMpesaSmsRow);
+    const latestWithBal = [...messages].reverse().find((m) => m.newBalanceKsh !== null);
+    res.json({
+      messages,
+      userPhone,
+      mpesaBalanceKsh: latestWithBal ? latestWithBal.newBalanceKsh : null,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load M-Pesa messages' });
+  }
+});
+
+// Shared ledger endpoint readable by ZuriApp so both apps show every transaction identically
+async function handleOutboundSharedMpesaLedger(req: AuthRequest, res: any) {
+  const userPhoneRaw = String(req.query.userPhone || req.query.phone || '').trim();
+  const normalizedPhone = normalizeKenyaPhone(userPhoneRaw) || userPhoneRaw;
+  if (!normalizedPhone) {
+    res.status(400).json({ error: 'userPhone query parameter is required.' });
+    return;
+  }
+  const { rawCandidates, digitCandidates } = buildPhoneCandidates(normalizedPhone);
+  const rows = await query<any>(
+    `SELECT * FROM mpesa_sms_ledger
+     WHERE user_phone = ANY($1::text[])
+        OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($2::text[])
+     ORDER BY tx_timestamp ASC, id ASC
+     LIMIT 150`,
+    [rawCandidates, digitCandidates]
+  );
+  res.json({
+    ok: true,
+    userPhone: normalizedPhone,
+    messages: rows.map(serializeMpesaSmsRow),
+  });
+}
+
+router.get('/deriv/mpesa-ledger', requireWebhookSecret, requireDb, handleOutboundSharedMpesaLedger);
+router.get('/cashier/mpesa-ledger', requireWebhookSecret, requireDb, handleOutboundSharedMpesaLedger);
 
 export default router;

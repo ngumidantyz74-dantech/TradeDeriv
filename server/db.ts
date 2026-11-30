@@ -413,6 +413,26 @@ async function runSchemaAndSeed(): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS mpesa_sms_ledger (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        user_phone TEXT NOT NULL DEFAULT '',
+        mpesa_code TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL DEFAULT 'in',
+        counterparty_name TEXT NOT NULL DEFAULT 'NIZOR LIMITED',
+        counterparty_phone TEXT DEFAULT '',
+        account_ref TEXT DEFAULT '',
+        amount_ksh DOUBLE PRECISION NOT NULL DEFAULT 0,
+        fee_ksh DOUBLE PRECISION NOT NULL DEFAULT 0,
+        new_balance_ksh DOUBLE PRECISION,
+        daily_limit_remaining DOUBLE PRECISION,
+        sms_body TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'deriv',
+        reference_id TEXT NOT NULL DEFAULT '',
+        tx_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
       CREATE TABLE IF NOT EXISTS watchlists (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -986,6 +1006,9 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_email_time ON admin_login_attempts (email, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_journal_user_time ON trading_journal_entries (user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_cashier_tx_user_time ON cashier_transactions (user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mpesa_sms_user_time ON mpesa_sms_ledger (user_id, tx_timestamp DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_mpesa_sms_phone_time ON mpesa_sms_ledger (user_phone, tx_timestamp DESC, id DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_mpesa_sms_user_ref_uidx ON mpesa_sms_ledger (COALESCE(user_id, 0), user_phone, reference_id) WHERE reference_id <> '';
       CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON administrator_audit_logs (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_users_ownership_scope ON users (assigned_admin_id, originating_device_id) WHERE role NOT IN ('owner', 'admin');
       CREATE INDEX IF NOT EXISTS idx_admin_devices_active ON admin_devices (admin_user_id, device_id) WHERE is_active = TRUE AND revoked_at IS NULL;

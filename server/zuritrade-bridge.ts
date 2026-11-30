@@ -66,6 +66,16 @@ export function formatKshPlain(amount: number): string {
   });
 }
 
+export function formatKshCompact(amount: number): string {
+  const num = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const rounded = Math.round(num * 100) / 100;
+  const isWhole = Math.abs(rounded - Math.round(rounded)) < 1e-6;
+  return rounded.toLocaleString('en-US', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 /**
  * Standard Safaricom M-Pesa Paybill / Send Money tariff fee calculation (KSH).
  * For Ksh 650.00 -> Ksh 10.00 (matches Safaricom 501–1,000 tier).
@@ -130,10 +140,11 @@ export function formatMpesaTimestamp(date: Date = new Date()): { dateStr: string
 }
 
 export function formatMpesaSmsMessage(params: {
-  kind: 'deposit' | 'withdraw';
+  kind: 'deposit' | 'withdraw' | 'p2p_sent' | 'p2p_received' | 'failed';
   code: string;
   amountKsh: number;
   merchantName?: string;
+  counterpartyPhone?: string;
   accountRef?: string;
   newMpesaBalanceKsh: number;
   transactionCostKsh: number;
@@ -143,6 +154,7 @@ export function formatMpesaSmsMessage(params: {
   const { dateStr, timeStr } = formatMpesaTimestamp(params.date || new Date());
   const merchant = (params.merchantName || DEFAULT_MPESA_MERCHANT).trim();
   const accountRef = (params.accountRef || DEFAULT_MPESA_ACCOUNT_REF).trim();
+  const cPhone = String(params.counterpartyPhone || '').trim();
   const amtStr = formatKshPlain(params.amountKsh);
   const balStr = formatKshPlain(params.newMpesaBalanceKsh);
   const costStr = formatKshPlain(params.transactionCostKsh);
@@ -150,6 +162,15 @@ export function formatMpesaSmsMessage(params: {
 
   if (params.kind === 'deposit') {
     return `${params.code} Confirmed. Ksh${amtStr} sent to ${merchant} for account ${accountRef} on ${dateStr} at ${timeStr} New M-PESA balance is Ksh${balStr}. Transaction cost, Ksh${costStr}.Amount you can transact within the day is ${limitStr}. See all your balances now https://saf.cx/kWQpy`;
+  }
+  if (params.kind === 'p2p_sent') {
+    return `${params.code} Confirmed. Ksh${amtStr} sent to ${merchant}${cPhone ? ` ${cPhone}` : ''} on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh${balStr}. Transaction cost, Ksh${costStr}. Amount you can transact within the day is ${limitStr}. See all your balances now https://saf.cx/iqlzU`;
+  }
+  if (params.kind === 'p2p_received') {
+    return `${params.code} Confirmed.You have received Ksh${amtStr} from ${merchant}${cPhone ? ` ${cPhone}` : ''} on ${dateStr} at ${timeStr} New M-PESA balance is Ksh${balStr}. Invest & earn daily interest with ZIIDI on https://saf.cx/cF6ir`;
+  }
+  if (params.kind === 'failed') {
+    return `Failed. Insufficient funds in your M-PESA account as well as Fuliza M-PESA to send KSH${amtStr}. Your M-PESA balance KSH${balStr}. See all your balances now https://saf.cx/IPkcC.`;
   }
   return `${params.code} Confirmed. You have received Ksh${amtStr} from ${merchant} on ${dateStr} at ${timeStr} New M-PESA balance is Ksh${balStr}. Amount you can transact within the day is ${limitStr}. See all your balances now https://saf.cx/kWQpy`;
 }
@@ -412,6 +433,42 @@ export async function fetchZuritradeUserPreview(params: {
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function fetchZuritradeTransactions(params: {
+  userPhone: string;
+}): Promise<any[]> {
+  const cfg = await getEffectiveBridgeConfig();
+  if (!cfg.enabled || !cfg.secret) return [];
+  const normalizedPhone = normalizeKenyaPhone(params.userPhone);
+  if (!normalizedPhone) return [];
+  const check = validateBridgeBaseUrl(cfg.baseUrl);
+  if (!check.valid || !check.origin) return [];
+
+  const targetUrl = `${check.origin}/api/deriv/transactions?userPhone=${encodeURIComponent(normalizedPhone)}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3200);
+  try {
+    const resp = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        'x-deriv-secret': cfg.secret,
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return [];
+    const data: any = await resp.json().catch(() => null);
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.transactions)) return data.transactions;
+    if (Array.isArray(data.messages)) return data.messages;
+    if (Array.isArray(data.items)) return data.items;
+    return [];
+  } catch {
+    return [];
   } finally {
     clearTimeout(timeoutId);
   }

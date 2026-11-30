@@ -52,8 +52,10 @@ export interface AppToastInput {
   amountUsdText?: string;
   smsBody?: string;
   mpesaCode?: string;
+  counterpartyPhone?: string;
   timeLabel?: string;
   reference?: string;
+  openMpesaChat?: boolean;
   actionTab?: NavTab;
   durationMs?: number;
 }
@@ -72,8 +74,10 @@ export interface AppToastPayload {
   amountUsdText?: string;
   smsBody?: string;
   mpesaCode?: string;
+  counterpartyPhone?: string;
   timeLabel?: string;
   reference?: string;
+  openMpesaChat?: boolean;
   actionTab?: NavTab;
   durationMs: number;
   createdAt: number;
@@ -130,6 +134,9 @@ interface AppContextValue {
   amyOpen: boolean;
   setAmyOpen: (v: boolean) => void;
   openAskAmy: () => void;
+  mpesaChatOpen: boolean;
+  setMpesaChatOpen: (v: boolean) => void;
+  openMpesaMessages: () => void;
   registerLogoTap: () => void;
   registerHomeTap: () => void;
   formatMoney: (usdAmount: number, opts?: { hideable?: boolean; currencyOverride?: string }) => string;
@@ -188,6 +195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminGateOpen, setAdminGateOpen] = useState<boolean>(false);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [amyOpen, setAmyOpen] = useState<boolean>(false);
+  const [mpesaChatOpen, setMpesaChatOpen] = useState<boolean>(false);
   const initialLiveSyncUserRef = useRef<number | null>(null);
   const [publicSettings, setPublicSettings] = useState<PublicSettings>({
     branding: {
@@ -291,6 +299,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAmyOpen(true);
   }, []);
 
+  const openMpesaMessages = useCallback(() => {
+    setMpesaChatOpen(true);
+  }, []);
+
   // 30-tap logo gesture within 2.5s rolling timeout to open Administrator Console
   const registerLogoTap = useCallback(() => {
     if (tapTimerRef.current) {
@@ -359,24 +371,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? 'truecaller'
         : 'standard';
     const timeoutMs =
-      opts.durationMs ?? (resolvedVariant === 'truecaller' ? 25000 : 4200);
+      opts.durationMs ?? (resolvedVariant === 'truecaller' ? 25000 : 2200);
+
+    // Keep standard non-M-Pesa app toasts discreet and leak-free
+    let sanitizedMessage = opts.message;
+    if (resolvedVariant === 'standard' && resolvedType !== 'error') {
+      sanitizedMessage = sanitizedMessage
+        .replace(/\$?\d[\d,]*(?:\.\d+)?\s*(?:USD|KSH|KES|USDT|BTC|ETH)\b/gi, '')
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '')
+        .replace(/\b(?:CR|VRTC|MT5|ZUR|DEP|WDR)-[A-Z0-9-]+\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+([·.,:;])/g, '$1')
+        .trim();
+      if (!sanitizedMessage || sanitizedMessage.length > 56) {
+        sanitizedMessage = resolvedType === 'success' ? 'Done' : 'Updated';
+      }
+    }
 
     const nextToast: AppToastPayload = {
       id,
-      message: opts.message,
+      message: sanitizedMessage,
       type: resolvedType,
       variant: resolvedVariant,
-      title: opts.title,
-      appLabel: opts.appLabel,
+      title: resolvedVariant === 'truecaller' ? opts.title : undefined,
+      appLabel: resolvedVariant === 'truecaller' ? opts.appLabel : undefined,
       senderName: opts.senderName,
       merchantName: opts.merchantName,
       accountRef: opts.accountRef,
-      amountText: opts.amountText,
-      amountUsdText: opts.amountUsdText,
+      amountText: resolvedVariant === 'truecaller' ? opts.amountText : undefined,
+      amountUsdText: resolvedVariant === 'truecaller' ? opts.amountUsdText : undefined,
       smsBody: opts.smsBody,
       mpesaCode: opts.mpesaCode,
+      counterpartyPhone: opts.counterpartyPhone,
       timeLabel: opts.timeLabel,
       reference: opts.reference,
+      openMpesaChat: opts.openMpesaChat,
       actionTab: opts.actionTab,
       durationMs: timeoutMs,
       createdAt: now,
@@ -826,13 +855,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               message: msg.data.message,
               smsBody: msg.data.smsBody,
               mpesaCode: msg.data.mpesaCode,
+              counterpartyPhone: msg.data.counterpartyPhone,
               amountText: msg.data.amountText,
               amountUsdText: msg.data.amountUsdText,
               timeLabel: msg.data.timeLabel,
               reference: msg.data.reference,
+              openMpesaChat: msg.data.openMpesaChat ?? true,
               actionTab: msg.data.actionTab || 'portfolio',
               durationMs: msg.data.durationMs ?? 25000,
             });
+            window.dispatchEvent(new CustomEvent('td:mpesa_ledger_updated', { detail: msg.data }));
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});
@@ -1195,6 +1227,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         amyOpen,
         setAmyOpen,
         openAskAmy,
+        mpesaChatOpen,
+        setMpesaChatOpen,
+        openMpesaMessages,
         registerLogoTap,
         registerHomeTap,
         formatMoney,
