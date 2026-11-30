@@ -55,9 +55,8 @@ export const AndroidToastOverlay: React.FC = () => {
   const isWithdrawal = tType === 'withdrawal';
   const isDeposit = tType === 'deposit';
   const isTruecaller =
-    renderedToast.variant === 'truecaller' ||
-    Boolean(renderedToast.smsBody) ||
-    ((isDeposit || isWithdrawal) && renderedToast.appLabel === 'truecaller');
+    (isDeposit || isWithdrawal) &&
+    (renderedToast.variant === 'truecaller' || Boolean(renderedToast.smsBody));
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragStartYRef.current = e.clientY;
@@ -86,14 +85,10 @@ export const AndroidToastOverlay: React.FC = () => {
   };
 
   if (isTruecaller && (isDeposit || isWithdrawal)) {
-    // Truecaller popup: GREEN for Withdrawals, BRIGHT BROWN for Deposits
-    const frameBgClass = isWithdrawal
-      ? 'bg-[#0F9D58] border-[#0A7E45]'
-      : 'bg-[#C25E00] border-[#9A4700]';
-    const amountTextClass = isWithdrawal ? 'text-[#0F9D58]' : 'text-[#B45309]';
-    const actionBtnTextClass = isWithdrawal
-      ? 'text-[#0F9D58] hover:bg-emerald-50/80'
-      : 'text-[#B45309] hover:bg-amber-50/80';
+    // Truecaller popup: GREEN amount/accent for Withdrawals, BRIGHT BROWN for Deposits
+    const amountTextClass = isWithdrawal ? 'text-[#15965b]' : 'text-[#C25E00]';
+    const linkColorClass = isWithdrawal ? 'text-[#15965b]' : 'text-[#C25E00]';
+    const progressBarClass = isWithdrawal ? 'bg-[#15965b]' : 'bg-[#C25E00]';
 
     const senderName = renderedToast.senderName || 'MPESA';
     const merchantName = renderedToast.merchantName || 'NIZOR LIMITED';
@@ -115,7 +110,7 @@ export const AndroidToastOverlay: React.FC = () => {
       <div
         role="status"
         aria-live="polite"
-        className="fixed left-1/2 -translate-x-1/2 z-[999] w-[calc(100%-20px)] max-w-[404px] pointer-events-none"
+        className="fixed left-1/2 -translate-x-1/2 z-[999] w-[calc(100%-20px)] max-w-[440px] pointer-events-none"
         style={{ top: 'max(10px, env(safe-area-inset-top))' }}
       >
         <div
@@ -133,14 +128,17 @@ export const AndroidToastOverlay: React.FC = () => {
                 ? 'none'
                 : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease-out',
           }}
-          className={`pointer-events-auto select-none rounded-[20px] border-[1.5px] p-[5px] shadow-[0_20px_50px_-10px_rgba(0,0,0,0.62)] ${frameBgClass}`}
+          className="pointer-events-auto select-none overflow-hidden rounded-[17px] bg-white border border-[#dce2ea] shadow-[0_12px_30px_rgba(0,0,0,0.28)] text-[#30343b]"
         >
-          {/* Exact Truecaller Header Strip: wordmark left, SMS • time center, X right */}
-          <div className="px-3 pt-1 pb-2 flex items-center justify-between text-white">
-            <span className="text-[15px] font-extrabold lowercase tracking-tight leading-none">
+          {/* Exact Truecaller Topbar */}
+          <header
+            className="min-h-[54px] px-[17px] flex items-center justify-between text-white"
+            style={{ background: 'linear-gradient(180deg, #1680f5 0%, #0862dc 100%)' }}
+          >
+            <span className="text-[19px] font-extrabold italic tracking-[-0.6px] leading-none">
               truecaller
             </span>
-            <span className="text-[12px] font-medium text-white/95 tracking-tight">
+            <span className="text-[15px] font-medium opacity-95">
               SMS &bull; {timeLabel}
             </span>
             <button
@@ -150,64 +148,57 @@ export const AndroidToastOverlay: React.FC = () => {
                 e.stopPropagation();
                 dismissToast();
               }}
-              className="w-7 h-7 -mr-1 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 cursor-pointer"
+              className="w-8 h-8 -mr-1.5 rounded-full flex items-center justify-center text-white/90 hover:bg-white/15 text-[26px] leading-none font-light cursor-pointer"
             >
-              <X className="w-[17px] h-[17px] stroke-[2.4]" />
+              &times;
             </button>
-          </div>
+          </header>
 
-          {/* Crisp White Truecaller Inner Card */}
-          <div className="bg-white text-[#111827] rounded-[15px] overflow-hidden shadow-xs">
-            <div className="px-4 pt-3.5 pb-3">
-              {/* Sender Header Row */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-white font-black text-[13px] shrink-0 ${
-                      isWithdrawal ? 'bg-[#0F9D58]' : 'bg-[#C25E00]'
-                    }`}
-                  >
-                    M
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-semibold text-[#111827] truncate leading-tight">
-                      {senderName}
-                    </p>
-                  </div>
-                </div>
-                {renderedToast.amountUsdText && (
-                  <span className="text-[11px] font-semibold tabular-nums text-slate-500 shrink-0">
-                    {renderedToast.amountUsdText}
-                  </span>
-                )}
+          {/* White Truecaller Content Area */}
+          <div className="px-5 pt-[18px] pb-[14px] bg-white">
+            {/* Sender Row */}
+            <div className="flex items-center justify-between gap-2 min-h-[34px] mb-[14px]">
+              <div className="flex items-center gap-[13px] min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-[30px] grid place-items-center text-[#8a969f] text-[21px] font-bold shrink-0"
+                >
+                  &#9826;
+                </span>
+                <span className="text-[19px] font-medium text-[#4a4d52] truncate">
+                  {senderName}
+                </span>
               </div>
-
-              {/* Large Colored Amount */}
-              {renderedToast.amountText && (
-                <p className={`mt-2.5 text-[24px] font-extrabold tabular-nums tracking-tight leading-none ${amountTextClass}`}>
-                  {renderedToast.amountText}
-                </p>
+              {renderedToast.amountUsdText && (
+                <span className="text-[11px] font-semibold tabular-nums text-[#6b7280] shrink-0">
+                  {renderedToast.amountUsdText}
+                </span>
               )}
+            </div>
 
-              {/* Exact Truecaller Bold Action Summary */}
-              <p className="mt-1.5 text-[13.5px] leading-snug text-[#1F2937]">
-                {isWithdrawal ? (
-                  <>
-                    <span className="font-bold">Received</span> from{' '}
-                    <span className="font-bold">{merchantName}</span> to{' '}
-                    <span className="font-bold">{accountRef}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="font-bold">Sent</span> to{' '}
-                    <span className="font-bold">{merchantName}</span> for account{' '}
-                    <span className="font-bold">{accountRef}</span>
-                  </>
-                )}
+            {/* Large Bold Green (Withdraw) / Bright Brown (Deposit) Amount */}
+            {renderedToast.amountText && (
+              <p className={`mb-[8px] text-[28px] leading-[1.18] font-extrabold tracking-[-0.6px] tabular-nums ${amountTextClass}`}>
+                {renderedToast.amountText}
               </p>
+            )}
 
-              {/* Full Safaricom M-Pesa SMS Message Body */}
-              <div className="mt-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200/90 px-3 py-2 text-[11.5px] leading-relaxed text-[#334155] select-text break-words">
+            {/* Sent to / Received from Summary */}
+            <p className="text-[16px] leading-[1.28] font-semibold text-[#555a61]">
+              {isWithdrawal ? (
+                <>
+                  Received from {merchantName} to {accountRef}
+                </>
+              ) : (
+                <>
+                  Sent to {merchantName} for account {accountRef}
+                </>
+              )}
+            </p>
+
+            {/* Full Live Safaricom M-Pesa SMS Details */}
+            {smsText && (
+              <p className="mt-2.5 text-[12px] leading-relaxed text-[#555a61] bg-[#f8fafc] border border-[#e5ebf2] rounded-lg px-3 py-2 select-text break-words">
                 {linkIdx >= 0 ? (
                   <>
                     <span>{smsText.slice(0, linkIdx)}</span>
@@ -218,9 +209,7 @@ export const AndroidToastOverlay: React.FC = () => {
                         setActiveTab(renderedToast.actionTab || 'portfolio');
                         dismissToast();
                       }}
-                      className={`underline font-semibold cursor-pointer ${
-                        isWithdrawal ? 'text-[#0F9D58]' : 'text-[#B45309]'
-                      }`}
+                      className={`underline font-semibold cursor-pointer ${linkColorClass}`}
                     >
                       {linkToken}
                     </button>
@@ -229,40 +218,40 @@ export const AndroidToastOverlay: React.FC = () => {
                 ) : (
                   <span>{smsText}</span>
                 )}
-              </div>
-            </div>
-
-            {/* Exact Truecaller Split Bottom Action Bar */}
-            <div className="grid grid-cols-2 border-t border-slate-200 divide-x divide-slate-200 bg-white">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  markNotificationRead('all').catch(() => {});
-                  dismissToast();
-                }}
-                className={`min-h-[44px] py-2.5 text-[13.5px] font-semibold transition-colors cursor-pointer ${actionBtnTextClass}`}
-              >
-                Mark as read
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab(renderedToast.actionTab || 'portfolio');
-                  dismissToast();
-                }}
-                className={`min-h-[44px] py-2.5 text-[13.5px] font-semibold transition-colors cursor-pointer ${actionBtnTextClass}`}
-              >
-                View profile
-              </button>
-            </div>
+              </p>
+            )}
           </div>
 
-          {/* 25-Second Auto-Dismiss Countdown Bar */}
-          <div className="mt-[4px] mx-1.5 h-[3px] rounded-full bg-white/25 overflow-hidden">
+          {/* Exact Truecaller Bottom Actions Footer */}
+          <footer className="grid grid-cols-2 min-h-[52px] bg-[#e8f3ff] border-t border-[#e0ebf6]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                markNotificationRead('all').catch(() => {});
+                dismissToast();
+              }}
+              className="grid place-items-center text-[#287bd1] hover:bg-[#dcebff] text-[15.5px] font-bold transition-colors cursor-pointer"
+            >
+              Mark as read
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveTab(renderedToast.actionTab || 'portfolio');
+                dismissToast();
+              }}
+              className="grid place-items-center border-l border-[#d5e4f3] text-[#287bd1] hover:bg-[#dcebff] text-[15.5px] font-bold transition-colors cursor-pointer"
+            >
+              View profile
+            </button>
+          </footer>
+
+          {/* 25-Second Auto-Dismiss Progress Bar */}
+          <div className="h-[3px] w-full bg-[#e8f3ff]">
             <div
-              className="h-full bg-white/95 rounded-full transition-[width] duration-200 ease-linear"
+              className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
               style={{ width: `${progressPct}%` }}
             />
           </div>

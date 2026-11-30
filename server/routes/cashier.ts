@@ -70,7 +70,7 @@ async function verifyWithdrawOtpCode(
     return { ok: false, error: 'Enter the 6-digit email verification code.' };
   }
   const latest = await dbClient.query(
-    `SELECT id, code_hash, expires_at, used_at
+    `SELECT id, code_hash, expires_at, verified_at, COALESCE(attempts, 0) AS attempts
      FROM email_verification_codes
      WHERE email = $1 AND purpose = 'withdraw'
      ORDER BY created_at DESC LIMIT 1`,
@@ -80,18 +80,22 @@ async function verifyWithdrawOtpCode(
   if (!row) {
     return { ok: false, error: 'Request a 6-digit verification code first.' };
   }
-  if (row.used_at) {
+  if (row.verified_at) {
     return { ok: false, error: 'This verification code has already been used. Request a new code.' };
+  }
+  if (Number(row.attempts || 0) >= 5) {
+    return { ok: false, error: 'Too many invalid attempts. Please request a new code.' };
   }
   if (new Date(row.expires_at).getTime() <= Date.now()) {
     return { ok: false, error: 'Verification code expired. Please resend a new code.' };
   }
   const expectedHash = hashWithdrawOtp(cleanEmail, cleanCode);
   if (!safeEqualHex(String(row.code_hash || ''), expectedHash)) {
+    await dbClient.query('UPDATE email_verification_codes SET attempts = COALESCE(attempts, 0) + 1 WHERE id = $1', [row.id]).catch(() => {});
     return { ok: false, error: 'Invalid 6-digit verification code.' };
   }
   if (consume) {
-    await dbClient.query('UPDATE email_verification_codes SET used_at = NOW() WHERE id = $1', [row.id]);
+    await dbClient.query('UPDATE email_verification_codes SET verified_at = NOW() WHERE id = $1', [row.id]);
   }
   return { ok: true };
 }
@@ -834,109 +838,117 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
 });
 
 router.post('/cashier/withdraw/request-code', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const user = await queryOne<{ email: string; full_name: string }>('SELECT email, full_name FROM users WHERE id = $1', [req.user!.id]);
-  if (!user?.email) {
-    res.status(404).json({ error: 'User email not found' });
-    return;
-  }
-  const cleanEmail = String(user.email).trim().toLowerCase();
-
-  // Check short cooldown if user requested very recently (<20s)
-  const recent = await queryOne<{ id: number; created_at: string }>(
-    `SELECT id, created_at FROM email_verification_codes
-     WHERE email = $1 AND purpose = 'withdraw'
-     ORDER BY created_at DESC LIMIT 1`,
-    [cleanEmail]
-  );
-  if (recent) {
-    const elapsedSec = Math.floor((Date.now() - new Date(recent.created_at).getTime()) / 1000);
-    if (elapsedSec < 20) {
-      const waitSec = Math.max(1, 20 - elapsedSec);
-      res.status(429).json({
-        error: `Please wait ${waitSec}s before requesting a new code.`,
-        retryAfterSeconds: waitSec,
-      });
+  try {
+    const user = await queryOne<{ email: string; full_name: string }>('SELECT email, full_name FROM users WHERE id = $1', [req.user!.id]);
+    if (!user?.email) {
+      res.status(404).json({ error: 'User email not found' });
       return;
     }
-  }
+    const cleanEmail = String(user.email).trim().toLowerCase();
 
-  const token = await getUserAuthToken(req.user!.id);
-  const type = req.body?.type || 'payment_withdraw';
-  if (token) {
-    try {
-      if (token.startsWith('ory_at_')) {
-        await derivRestRequest('/payment-agents/v1/withdraw/verification_code', token, { method: 'POST' });
-      } else {
-        await derivWs.requestWithToken(token, { verify_email: cleanEmail, type }, 4500);
+    // Check short cooldown if user requested very recently (<20s)
+    const recent = await queryOne<{ id: number; created_at: string }>(
+      `SELECT id, created_at FROM email_verification_codes
+       WHERE email = $1 AND purpose = 'withdraw'
+       ORDER BY created_at DESC LIMIT 1`,
+      [cleanEmail]
+    );
+    if (recent) {
+      const elapsedSec = Math.floor((Date.now() - new Date(recent.created_at).getTime()) / 1000);
+      if (elapsedSec < 20) {
+        const waitSec = Math.max(1, 20 - elapsedSec);
+        res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting a new code.`,
+          retryAfterSeconds: waitSec,
+        });
+        return;
       }
-    } catch {
-      // fallback to local Brevo OTP
     }
-  }
 
-  const code = String(crypto.randomInt(100000, 1000000));
-  const codeHash = hashWithdrawOtp(cleanEmail, code);
-  await execute(
-    `INSERT INTO email_verification_codes (email, code_hash, purpose, expires_at)
-     VALUES ($1, $2, 'withdraw', NOW() + INTERVAL '15 minutes')`,
-    [cleanEmail, codeHash]
-  );
+    const token = await getUserAuthToken(req.user!.id).catch(() => null);
+    const type = req.body?.type || 'payment_withdraw';
+    if (token) {
+      try {
+        if (token.startsWith('ory_at_')) {
+          await derivRestRequest('/payment-agents/v1/withdraw/verification_code', token, { method: 'POST' });
+        } else {
+          await derivWs.requestWithToken(token, { verify_email: cleanEmail, type }, 4500);
+        }
+      } catch {
+        // fallback to local Brevo OTP
+      }
+    }
 
-  const htmlContent = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 32px 24px; background: #14161D; color: #FFFFFF; border-radius: 12px;">
-      <div style="text-align: center; font-size: 28px; font-weight: 800; font-style: italic; color: #FF444F; letter-spacing: -0.03em; margin-bottom: 24px;">deriv</div>
-      <h2 style="margin: 0 0 14px; font-size: 22px; font-weight: 700; text-align: center; color: #FFFFFF;">Your verification code is here</h2>
-      <p style="margin: 0 0 18px; font-size: 14px; color: #D1D5DB;">Use this code to verify your identity for your withdrawal request:</p>
-      <div style="background: #20232C; border-radius: 10px; padding: 18px; text-align: center; font-size: 26px; font-weight: 800; letter-spacing: 4px; color: #FFFFFF; margin-bottom: 20px;">
-        ${escapeHtml(code)}
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = hashWithdrawOtp(cleanEmail, code);
+    await execute(
+      `INSERT INTO email_verification_codes (email, code_hash, purpose, expires_at)
+       VALUES ($1, $2, 'withdraw', NOW() + INTERVAL '15 minutes')`,
+      [cleanEmail, codeHash]
+    );
+
+    const htmlContent = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 32px 24px; background: #14161D; color: #FFFFFF; border-radius: 12px;">
+        <div style="text-align: center; font-size: 28px; font-weight: 800; font-style: italic; color: #FF444F; letter-spacing: -0.03em; margin-bottom: 24px;">deriv</div>
+        <h2 style="margin: 0 0 14px; font-size: 22px; font-weight: 700; text-align: center; color: #FFFFFF;">Your verification code is here</h2>
+        <p style="margin: 0 0 18px; font-size: 14px; color: #D1D5DB;">Use this code to verify your identity for your withdrawal request:</p>
+        <div style="background: #20232C; border-radius: 10px; padding: 18px; text-align: center; font-size: 26px; font-weight: 800; letter-spacing: 4px; color: #FFFFFF; margin-bottom: 20px;">
+          ${escapeHtml(code)}
+        </div>
+        <p style="margin: 0 0 6px; font-size: 13px; color: #9CA3AF;">This code is valid for 15 minutes.</p>
+        <p style="margin: 0; font-size: 13px; color: #9CA3AF;">For security purposes, never share it with anyone.</p>
       </div>
-      <p style="margin: 0 0 6px; font-size: 13px; color: #9CA3AF;">This code is valid for 15 minutes.</p>
-      <p style="margin: 0; font-size: 13px; color: #9CA3AF;">For security purposes, never share it with anyone.</p>
-    </div>
-  `;
+    `;
 
-  const mailRes = await sendTransactionalEmail({
-    to: cleanEmail,
-    toName: user.full_name || cleanEmail.split('@')[0],
-    template: 'welcome_verification',
-    subject: `Your one-time code for your account is ${code}`,
-    htmlContent,
-  });
+    const mailRes = await sendTransactionalEmail({
+      to: cleanEmail,
+      toName: user.full_name || cleanEmail.split('@')[0],
+      template: 'welcome_verification',
+      subject: `Your one-time code for your account is ${code}`,
+      htmlContent,
+    });
 
-  await addNotification(
-    req.user!.id,
-    'Withdrawal Verification Code',
-    `Use verification code ${code} to authorize your withdrawal.`,
-    'security'
-  );
+    await addNotification(
+      req.user!.id,
+      'Withdrawal Verification Code',
+      `Use verification code ${code} to authorize your withdrawal.`,
+      'security'
+    ).catch(() => {});
 
-  res.json({
-    ok: true,
-    emailDelivered: mailRes.delivered,
-    cooldownSeconds: 60,
-    message: mailRes.delivered
-      ? `Verification code sent to ${cleanEmail}`
-      : 'Verification code dispatched to your notifications',
-    ...(mailRes.delivered ? {} : { hintCode: code }),
-  });
+    res.json({
+      ok: true,
+      emailDelivered: mailRes.delivered,
+      cooldownSeconds: 60,
+      message: mailRes.delivered
+        ? `Verification code sent to ${cleanEmail}`
+        : 'Verification code dispatched to your notifications',
+      ...(mailRes.delivered ? {} : { hintCode: code }),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to generate verification code' });
+  }
 });
 
 router.post('/cashier/withdraw/verify-code', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (!pool) {
-    res.status(503).json({ error: 'Database unavailable' });
-    return;
+  try {
+    if (!pool) {
+      res.status(503).json({ error: 'Database unavailable' });
+      return;
+    }
+    const user = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [req.user!.id]);
+    if (!user?.email) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const check = await verifyWithdrawOtpCode(pool, user.email, String(req.body?.code || ''), false);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error || 'Invalid verification code' });
+      return;
+    }
+    res.json({ ok: true, verified: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Verification check failed' });
   }
-  const user = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [req.user!.id]);
-  if (!user?.email) {
-    res.status(404).json({ error: 'User not found' });
-    return;
-  }
-  const check = await verifyWithdrawOtpCode(pool, user.email, String(req.body?.code || ''), false);
-  if (!check.ok) {
-    res.status(400).json({ error: check.error || 'Invalid verification code' });
-    return;
-  }
-  res.json({ ok: true, verified: true });
 });
 
 router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest, res) => {

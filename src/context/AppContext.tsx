@@ -353,14 +353,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
     const resolvedType = opts.type || type || 'info';
-    const resolvedVariant =
-      opts.variant ??
-      (resolvedType === 'deposit' || resolvedType === 'withdrawal' ? 'truecaller' : 'standard');
+    const isCashierTx = resolvedType === 'deposit' || resolvedType === 'withdrawal';
+    const resolvedVariant: 'truecaller' | 'standard' =
+      isCashierTx && (opts.variant === 'truecaller' || Boolean(opts.smsBody))
+        ? 'truecaller'
+        : 'standard';
     const timeoutMs =
-      opts.durationMs ??
-      (resolvedVariant === 'truecaller' || resolvedType === 'deposit' || resolvedType === 'withdrawal'
-        ? 25000
-        : 4200);
+      opts.durationMs ?? (resolvedVariant === 'truecaller' ? 25000 : 4200);
 
     const nextToast: AppToastPayload = {
       id,
