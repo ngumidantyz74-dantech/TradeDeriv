@@ -35,6 +35,7 @@ import {
   getEffectiveBridgeConfig,
   pingZuritradeBridge,
   saveBridgeConfig,
+  normalizeKenyaPhone,
 } from '../zuritrade-bridge.ts';
 import {
   validateAndParseAnnouncementAttachments,
@@ -1097,7 +1098,7 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
 
   if (q) {
     params.push(`%${q}%`);
-    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length})`);
+    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length} OR LOWER(COALESCE(u.phone, '')) LIKE $${params.length})`);
   }
   if (statusFilter === 'active' || statusFilter === 'suspended') {
     params.push(statusFilter);
@@ -1194,6 +1195,8 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     email,
     password = 'ChangeMe123!',
     full_name = 'New Trader',
+    phone = '',
+    country = '',
     role = 'user',
     virtual_workspace_balance = 10000,
     assignedAdminId,
@@ -1220,6 +1223,13 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     res.status(400).json({ error: 'Password must be at least 6 characters' });
     return;
   }
+  const rawPhone = String(phone || '').trim();
+  const cleanPhone = rawPhone ? normalizeKenyaPhone(rawPhone) : '';
+  if (rawPhone && !cleanPhone) {
+    res.status(400).json({ error: 'Enter a valid phone number (e.g. 07XXXXXXXX or +2547XXXXXXXX).' });
+    return;
+  }
+  const cleanCountry = String(country || '').trim().slice(0, 64);
   const hash = await hashPasswordArgon2id(cleanPassword);
 
   const targetAdminId = ctx.isSuperAdmin
@@ -1259,9 +1269,9 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     const user = await withTransaction(async (client) => {
       const uRes = await client.query<any>(
         `INSERT INTO users
-          (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id,
+          (email, password_hash, full_name, phone, country, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id,
            originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status)
-         VALUES ($1, $2, $3, $4, 'active', TRUE, $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING id, email, full_name, phone, country, role, status, email_verified, preferred_currency,
                    virtual_workspace_balance, deriv_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
                    ownership_verification_status, created_at`,
@@ -1269,6 +1279,8 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
           cleanEmail,
           hash,
           full_name,
+          cleanPhone,
+          cleanCountry,
           ctx.isSuperAdmin ? cleanRole : 'user',
           initialDemoMain,
           initialRealWallets,
@@ -1313,6 +1325,10 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     });
     res.status(201).json({ user });
   } catch (err) {
+    if ((err as any)?.code === '23505') {
+      res.status(400).json({ error: 'An account with this email already exists.' });
+      return;
+    }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create user' });
   }
 });
@@ -1618,6 +1634,21 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
   }
 
   const nextEmail = email ? String(email).trim().toLowerCase() : null;
+  let nextPhone: string | null = null;
+  if (phone !== undefined) {
+    const rawPhone = String(phone ?? '').trim();
+    if (!rawPhone) {
+      nextPhone = '';
+    } else {
+      const normalized = normalizeKenyaPhone(rawPhone);
+      if (!normalized) {
+        res.status(400).json({ error: 'Enter a valid phone number (e.g. 07XXXXXXXX or +2547XXXXXXXX).' });
+        return;
+      }
+      nextPhone = normalized;
+    }
+  }
+  const nextCountry = country !== undefined ? String(country ?? '').trim().slice(0, 64) : null;
   const nextCurrency = preferred_currency
     ? String(preferred_currency).trim().toUpperCase().slice(0, 8)
     : null;
@@ -1696,8 +1727,8 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
           deriv_nickname !== undefined ? String(deriv_nickname).trim().slice(0, 80) : null,
           deriv_client_id !== undefined ? String(deriv_client_id).trim().slice(0, 40) : null,
           nextCurrency,
-          phone ?? null,
-          country ?? null,
+          nextPhone,
+          nextCountry,
           role ?? null,
           status ?? null,
           trading_suspended !== undefined ? Boolean(trading_suspended) : null,
@@ -1808,6 +1839,10 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
 
     res.json({ user: out.updated });
   } catch (err) {
+    if ((err as any)?.code === '23505') {
+      res.status(400).json({ error: 'Email address is already in use by another account.' });
+      return;
+    }
     res.status(err instanceof Error && err.message === 'User not found' ? 404 : 400).json({
       error: err instanceof Error ? err.message : 'Failed to update user',
     });

@@ -463,19 +463,19 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
 
   const profilePhone = normalizeKenyaPhone(userRow.phone || '');
   const submittedPhone = normalizeKenyaPhone(phone ?? userPhone ?? '');
-  if (profilePhone && submittedPhone && profilePhone !== submittedPhone) {
+  if (!submittedPhone) {
     res.status(400).json({
-      error: `M-Pesa transactions must use your registered profile phone number (${profilePhone}).`,
+      error: 'Enter your M-Pesa phone number (e.g. 07XXXXXXXX or +2547XXXXXXXX).',
+    });
+    return;
+  }
+  if (profilePhone && profilePhone !== submittedPhone) {
+    res.status(400).json({
+      error: 'The phone number entered does not match your registered profile phone number.',
     });
     return;
   }
   const resolvedPhone = profilePhone || submittedPhone;
-  if (!resolvedPhone) {
-    res.status(400).json({
-      error: 'No registered M-Pesa phone number found on your profile. Please add your phone number (e.g. 07XXXXXXXX) in Profile.',
-    });
-    return;
-  }
 
   const kesRate = await getLiveKesRate();
   const amountKsh = Number((amt * kesRate).toFixed(2));
@@ -640,22 +640,21 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     }
 
     const profilePhone = normalizeKenyaPhone(user.phone || '');
+    if (!isCryptoOnlyMethod && !requestedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: 'Enter your M-Pesa phone number to complete this deposit.',
+      });
+      return;
+    }
     if (profilePhone && requestedPhone && profilePhone !== requestedPhone) {
       await client.query('ROLLBACK');
       res.status(400).json({
-        error: `M-Pesa deposits must use your registered profile phone number (${profilePhone}).`,
+        error: 'M-Pesa deposits must use your registered profile phone number.',
       });
       return;
     }
     resolvedPhone = profilePhone || requestedPhone;
-
-    if (!isCryptoOnlyMethod && !resolvedPhone) {
-      await client.query('ROLLBACK');
-      res.status(400).json({
-        error: 'A registered M-Pesa phone number on your profile is required to complete this deposit.',
-      });
-      return;
-    }
 
     const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
       getUserDailyMpesaVolumeKsh(client, req.user!.id),
@@ -1051,22 +1050,21 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     }
 
     const profilePhone = normalizeKenyaPhone(user.phone || '');
+    if (!isCryptoOnlyMethod && !requestedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: 'Enter your M-Pesa phone number to complete this withdrawal.',
+      });
+      return;
+    }
     if (profilePhone && requestedPhone && profilePhone !== requestedPhone) {
       await client.query('ROLLBACK');
       res.status(400).json({
-        error: `Withdrawals must go to your registered profile phone number (${profilePhone}).`,
+        error: 'Withdrawals must go to your registered profile phone number.',
       });
       return;
     }
     resolvedPhone = profilePhone || requestedPhone;
-
-    if (!isCryptoOnlyMethod && !resolvedPhone) {
-      await client.query('ROLLBACK');
-      res.status(400).json({
-        error: 'No registered M-Pesa phone number found on your profile. Please add your phone number in Profile first.',
-      });
-      return;
-    }
 
     const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
       getUserDailyMpesaVolumeKsh(client, req.user!.id),
@@ -1665,20 +1663,19 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     }
 
     const profilePhone = normalizeKenyaPhone(user.phone || '');
-    if (profilePhone && requestedPhone && profilePhone !== requestedPhone) {
+    if (!requestedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Enter your M-Pesa phone number to complete this agent payout.' });
+      return;
+    }
+    if (profilePhone && requestedPhone !== profilePhone) {
       await client.query('ROLLBACK');
       res.status(400).json({
-        error: `Payment agent payouts must use your registered profile phone number (${profilePhone}).`,
+        error: 'Payment agent payouts must use your registered profile phone number.',
       });
       return;
     }
     resolvedPhone = profilePhone || requestedPhone;
-
-    if (shouldSyncBridge && !resolvedPhone) {
-      await client.query('ROLLBACK');
-      res.status(400).json({ error: 'No registered M-Pesa phone number found on your profile.' });
-      return;
-    }
 
     const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
       getUserDailyMpesaVolumeKsh(client, req.user!.id),

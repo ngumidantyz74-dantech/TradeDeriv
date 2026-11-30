@@ -275,6 +275,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   // Create forms
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserName, setNewUserName] = useState('');
+  const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserBal, setNewUserBal] = useState('10000');
 
@@ -319,6 +320,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [userBalances, setUserBalances] = useState<Record<number, string>>({});
   const [realBalances, setRealBalances] = useState<Record<number, string>>({});
   const [userNames, setUserNames] = useState<Record<number, string>>({});
+  const [userPhones, setUserPhones] = useState<Record<number, string>>({});
   const [accountBalances, setAccountBalances] = useState<Record<number, string>>({});
   const [accountNames, setAccountNames] = useState<Record<number, string>>({});
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -430,9 +432,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       const uMap: Record<number, string> = {};
       const rMap: Record<number, string> = {};
       const nMap: Record<number, string> = {};
+      const pMap: Record<number, string> = {};
       for (const u of ov?.users || []) {
         uMap[u.id] = String(Number(u.virtual_workspace_balance ?? 0).toFixed(2));
         nMap[u.id] = String(u.full_name ?? '');
+        pMap[u.id] = String(u.phone ?? '');
         let realMain = 0;
         try {
           const rw = JSON.parse(u.real_wallets_json || '{}');
@@ -445,6 +449,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       setUserBalances(uMap);
       setRealBalances(rMap);
       setUserNames(nMap);
+      setUserPhones(pMap);
 
       const aMap: Record<number, string> = {};
       const anMap: Record<number, string> = {};
@@ -2716,7 +2721,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   return (
                     String(u.email || '').toLowerCase().includes(q) ||
                     String(u.full_name || '').toLowerCase().includes(q) ||
-                    String(u.deriv_client_id || '').toLowerCase().includes(q)
+                    String(u.deriv_client_id || '').toLowerCase().includes(q) ||
+                    String(u.phone || '').toLowerCase().includes(q)
                   );
                 })
                 .sort((a: any, b: any) => {
@@ -2743,11 +2749,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     return { ...def };
                   }
                 };
+                const demoMain = Number(u.virtual_workspace_balance ?? 10000);
+                const parsedReal = parseJson(u.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
                 setEditingUser({
                   ...u,
                   password: '',
-                  demo_wallets: parseJson(u.demo_wallets_json, { main_usd: Number(u.virtual_workspace_balance ?? 10000), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
-                  real_wallets: parseJson(u.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+                  origDemoMain: demoMain,
+                  origRealMain: Number(parsedReal.main_usd ?? 0),
+                  origStatus: String(u.status || 'active'),
+                  demo_wallets: parseJson(u.demo_wallets_json, { main_usd: demoMain, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+                  real_wallets: parsedReal,
                   exchange_balances: parseJson(u.exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 }),
                   real_exchange_balances: parseJson(u.real_exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 }),
                 });
@@ -2937,12 +2948,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             body: JSON.stringify({
                               email: newUserEmail,
                               full_name: newUserName,
+                              phone: newUserPhone.trim() || undefined,
                               password: newUserPassword,
                               virtual_workspace_balance: Number(newUserBal),
                             }),
                           });
                           setNewUserEmail('');
                           setNewUserName('');
+                          setNewUserPhone('');
                           setNewUserPassword('');
                           await loadAllAdminData();
                           flash('Trader user created & bound to active admin/device scope');
@@ -2956,7 +2969,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <p className="text-xs font-bold text-slate-900 dark:text-white">Create Trader Account</p>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">Scoped to active admin &amp; device</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+                      <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
                         <div>
                           <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Trader Email</label>
                           <input
@@ -2977,6 +2990,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             value={newUserName}
                             onChange={(e) => setNewUserName(e.target.value)}
                             className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">M-Pesa / Phone</label>
+                          <input
+                            type="tel"
+                            placeholder="07XXXXXXXX or +2547..."
+                            value={newUserPhone}
+                            onChange={(e) => setNewUserPhone(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
                           />
                         </div>
                         <div>
@@ -3021,7 +3044,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
-                            placeholder="Search by trader name, email, or client ID..."
+                            placeholder="Search by trader name, email, phone, or client ID..."
                             value={userSearch}
                             onChange={(e) => setUserSearch(e.target.value)}
                             className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
@@ -3148,6 +3171,44 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 <p className="text-slate-600 dark:text-slate-300 truncate">
                                   {u.email} · {u.preferred_currency || 'USD'}
                                 </p>
+                                {hasPerm('users.edit') ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="tel"
+                                      value={userPhones[u.id] ?? u.phone ?? ''}
+                                      onChange={(e) => setUserPhones((prev) => ({ ...prev, [u.id]: e.target.value }))}
+                                      placeholder="M-Pesa Phone (07XXXXXXXX)"
+                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={busyAction === `uphone-${u.id}`}
+                                      onClick={async () => {
+                                        const nextPhone = String(userPhones[u.id] ?? u.phone ?? '').trim();
+                                        setBusyAction(`uphone-${u.id}`);
+                                        try {
+                                          await adminFetch(`/api/admin/users/${u.id}`, {
+                                            method: 'PATCH',
+                                            body: JSON.stringify({ phone: nextPhone }),
+                                          });
+                                          await loadAllAdminData();
+                                          flash(nextPhone ? `Phone updated for ${u.email}` : `Phone cleared for ${u.email}`);
+                                        } catch (err) {
+                                          flash(err instanceof Error ? err.message : 'Failed to save phone', 'err');
+                                        } finally {
+                                          setBusyAction(null);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                                    >
+                                      {busyAction === `uphone-${u.id}` ? '...' : 'Save Phone'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                                    Phone: {u.phone || 'Not set'}
+                                  </p>
+                                )}
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
                                   Last login: {formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}
                                   {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
@@ -3441,7 +3502,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   onClick={() => openFullEditModal(u)}
                                   className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
-                                  <Edit3 className="w-3 h-3" /> Edit Wallets
+                                  <Edit3 className="w-3 h-3" /> Edit Profile &amp; Wallets
                                 </button>
                               )}
                               {hasPerm('users.edit') && (
@@ -3583,6 +3644,44 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   {u.email}
                                   {u.deriv_nickname ? ` · @${u.deriv_nickname}` : ''}
                                 </p>
+                                {hasPerm('users.edit') ? (
+                                  <div className="flex items-center gap-1.5 mt-1">
+                                    <input
+                                      type="tel"
+                                      value={userPhones[u.id] ?? u.phone ?? ''}
+                                      onChange={(e) => setUserPhones((prev) => ({ ...prev, [u.id]: e.target.value }))}
+                                      placeholder="M-Pesa Phone (07XXXXXXXX)"
+                                      className="w-40 px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={busyAction === `uphone-${u.id}`}
+                                      onClick={async () => {
+                                        const nextPhone = String(userPhones[u.id] ?? u.phone ?? '').trim();
+                                        setBusyAction(`uphone-${u.id}`);
+                                        try {
+                                          await adminFetch(`/api/admin/users/${u.id}`, {
+                                            method: 'PATCH',
+                                            body: JSON.stringify({ phone: nextPhone }),
+                                          });
+                                          await loadAllAdminData();
+                                          flash(nextPhone ? `Phone updated for ${u.email}` : `Phone cleared for ${u.email}`);
+                                        } catch (err) {
+                                          flash(err instanceof Error ? err.message : 'Failed to save phone', 'err');
+                                        } finally {
+                                          setBusyAction(null);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer whitespace-nowrap"
+                                    >
+                                      {busyAction === `uphone-${u.id}` ? '...' : 'Save Phone'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Phone: {u.phone || 'Not set'}
+                                  </p>
+                                )}
                                 <p className="text-[10px] text-slate-500 font-mono-num mt-0.5">
                                   Login: {formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}
                                   {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
@@ -3843,7 +3942,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                         onClick={() => openFullEditModal(u)}
                                         className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                       >
-                                        <Edit3 className="w-3 h-3" /> Wallets
+                                        <Edit3 className="w-3 h-3" /> Profile &amp; Wallets
                                       </button>
                                       <button
                                         type="button"
@@ -6237,44 +6336,85 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                setBusyAction('edit-user-modal');
-                await runWithReauth(async () => {
+                const nextDemoMain = Number(editingUser.virtual_workspace_balance ?? 0);
+                const nextRealMain = Number(editingUser.real_wallets?.main_usd ?? 0);
+                if (Number.isNaN(nextDemoMain) || nextDemoMain < 0 || Number.isNaN(nextRealMain) || nextRealMain < 0) {
+                  flash('Enter valid non-negative wallet balances', 'err');
+                  return;
+                }
+                const demoChanged = Math.abs(nextDemoMain - Number(editingUser.origDemoMain ?? nextDemoMain)) > 1e-6;
+                const realChanged = Math.abs(nextRealMain - Number(editingUser.origRealMain ?? nextRealMain)) > 1e-6;
+                const hasPwReset = Boolean(editingUser.password && editingUser.password.trim().length >= 6);
+                const statusSensitive =
+                  editingUser.status !== editingUser.origStatus &&
+                  (editingUser.status === 'suspended' || editingUser.status === 'closed');
+                const needsReauth = demoChanged || realChanged || hasPwReset || statusSensitive;
+
+                const performUpdate = async () => {
+                  const payload: Record<string, any> = {
+                    full_name: editingUser.full_name,
+                    deriv_nickname: editingUser.deriv_nickname || '',
+                    deriv_client_id: editingUser.deriv_client_id || '',
+                    preferred_currency: editingUser.preferred_currency || 'USD',
+                    email: editingUser.email,
+                    phone: editingUser.phone ?? '',
+                    country: editingUser.country || '',
+                    role: editingUser.role || 'user',
+                    status: editingUser.status || 'active',
+                  };
+                  if (hasPwReset) {
+                    payload.password = editingUser.password.trim();
+                  }
+                  if (demoChanged) {
+                    payload.virtual_workspace_balance = nextDemoMain;
+                  }
+                  if (realChanged) {
+                    payload.real_wallets = {
+                      ...editingUser.real_wallets,
+                      main_usd: nextRealMain,
+                    };
+                  }
+
                   await adminFetch(`/api/admin/users/${editingUser.id}`, {
                     method: 'PATCH',
-                    body: JSON.stringify({
-                      full_name: editingUser.full_name,
-                      deriv_nickname: editingUser.deriv_nickname || '',
-                      deriv_client_id: editingUser.deriv_client_id || '',
-                      preferred_currency: editingUser.preferred_currency || 'USD',
-                      email: editingUser.email,
-                      phone: editingUser.phone || '',
-                      country: editingUser.country || '',
-                      role: editingUser.role || 'user',
-                      status: editingUser.status || 'active',
-                      password: editingUser.password?.trim().length >= 6 ? editingUser.password.trim() : undefined,
-                      virtual_workspace_balance: Number(editingUser.virtual_workspace_balance ?? 0),
-                      real_wallets: {
-                        ...editingUser.real_wallets,
-                        main_usd: Number(editingUser.real_wallets?.main_usd ?? 0),
-                      },
-                    }),
+                    body: JSON.stringify(payload),
                   });
                   const updatedId = editingUser.id;
                   setEditingUser(null);
-                  setRealBalances((prev) => {
-                    const next = { ...prev };
-                    delete next[updatedId];
-                    return next;
-                  });
-                  setUserBalances((prev) => {
-                    const next = { ...prev };
-                    delete next[updatedId];
-                    return next;
-                  });
+                  if (realChanged) {
+                    setRealBalances((prev) => {
+                      const next = { ...prev };
+                      delete next[updatedId];
+                      return next;
+                    });
+                  }
+                  if (demoChanged) {
+                    setUserBalances((prev) => {
+                      const next = { ...prev };
+                      delete next[updatedId];
+                      return next;
+                    });
+                  }
                   await loadAllAdminData();
-                  flash('Trader profile & Main USD Wallet updated (DB locked in Mock mode)');
-                });
-                setBusyAction(null);
+                  flash(
+                    demoChanged || realChanged
+                      ? 'Trader profile & Main USD Wallet updated (DB locked in Mock mode)'
+                      : 'Trader profile & phone updated successfully'
+                  );
+                };
+
+                setBusyAction('edit-user-modal');
+                try {
+                  if (needsReauth) {
+                    await runWithReauth(performUpdate);
+                  } else {
+                    await performUpdate();
+                  }
+                } catch (err) {
+                  flash(err instanceof Error ? err.message : 'Failed to update trader profile', 'err');
+                } finally {
+                  setBusyAction(null);
+                }
               }}
               className="space-y-4 text-xs"
             >
@@ -6321,13 +6461,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Phone</label>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Registered M-Pesa Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    placeholder="07XXXXXXXX or +2547XXXXXXXX"
                     value={editingUser.phone || ''}
                     onChange={(e) => setEditingUser((p: any) => ({ ...p, phone: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
                   />
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Used to validate M-Pesa deposits &amp; withdrawals when trader enters their phone.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-slate-500 dark:text-slate-400 mb-1">Country</label>
@@ -6585,25 +6729,42 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <span className="text-[11px] text-amber-600 dark:text-amber-300">
-                  Saving Main USD locks DB into Mock trades &amp; data until synced from Deriv.
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingUser(null)}
-                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busyAction === 'edit-user-modal'}
-                    className="px-5 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    {busyAction === 'edit-user-modal' ? 'Saving...' : 'Save & Lock DB (Mock Mode)'}
-                  </button>
-                </div>
+                {(() => {
+                  const demoChanged =
+                    Math.abs(Number(editingUser.virtual_workspace_balance ?? 0) - Number(editingUser.origDemoMain ?? 0)) > 1e-6;
+                  const realChanged =
+                    Math.abs(Number(editingUser.real_wallets?.main_usd ?? 0) - Number(editingUser.origRealMain ?? 0)) > 1e-6;
+                  const walletEdited = demoChanged || realChanged;
+                  return (
+                    <>
+                      <span className={`text-[11px] ${walletEdited ? 'text-amber-600 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                        {walletEdited
+                          ? 'Wallet change detected: saving will lock Main USD into Mock mode until synced from Deriv.'
+                          : 'Editing profile & phone only — connected Deriv wallet balances remain untouched.'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingUser(null)}
+                          className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busyAction === 'edit-user-modal'}
+                          className="px-5 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          {busyAction === 'edit-user-modal'
+                            ? 'Saving...'
+                            : walletEdited
+                              ? 'Save & Lock DB (Mock Mode)'
+                              : 'Save Client Profile'}
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </form>
           </div>

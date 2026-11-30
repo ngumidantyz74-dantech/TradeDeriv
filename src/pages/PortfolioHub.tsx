@@ -91,12 +91,6 @@ export const PortfolioHub: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
 
-  useEffect(() => {
-    if (user?.phone && !agentPhone) {
-      setAgentPhone(user.phone);
-    }
-  }, [user?.phone, agentPhone]);
-
   // Portfolio hub always operates strictly on Real accounts (completely separated from Demo)
   const loadPortfolioData = useCallback(async () => {
     try {
@@ -550,6 +544,7 @@ export const PortfolioHub: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSelectedAgent(ag);
+                        setAgentPhone('');
                         setModal('agent-withdraw');
                       }}
                       className="mt-3 w-full py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-semibold cursor-pointer"

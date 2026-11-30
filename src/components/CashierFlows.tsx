@@ -68,16 +68,6 @@ function estimateMpesaFeeKsh(amountKsh: number): number {
   return 108;
 }
 
-function formatKenyaIntlDisplay(raw?: string | null): string {
-  const cleaned = String(raw || '').trim().replace(/[\s\-()]/g, '');
-  if (!cleaned) return '';
-  if (/^\+254[17]\d{8}$/.test(cleaned)) return cleaned;
-  if (/^254[17]\d{8}$/.test(cleaned)) return `+${cleaned}`;
-  if (/^0[17]\d{8}$/.test(cleaned)) return `+254${cleaned.slice(1)}`;
-  if (/^[17]\d{8}$/.test(cleaned)) return `+254${cleaned}`;
-  return cleaned;
-}
-
 const KenyaFlagChip: React.FC = () => (
   <svg viewBox="0 0 24 16" className="w-6 h-4 rounded-[2px] border border-slate-300/60 shrink-0" aria-hidden="true">
     <rect width="24" height="16" fill="#FFFFFF" />
@@ -118,8 +108,7 @@ export const DepositSheet: React.FC<{
   } | null>(null);
 
   const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
-  const profilePhone = String(user?.phone || '').trim();
-  const hasProfilePhone = Boolean(profilePhone);
+  const hasProfilePhone = Boolean(String(user?.phone || '').trim());
 
   useEffect(() => {
     setLiveKesRate(kesRate);
@@ -127,7 +116,7 @@ export const DepositSheet: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setPhone(user?.phone || '');
+      setPhone('');
       const initialUsd = 5;
       setAmountUsd(String(initialUsd));
       setAmountKesInput((initialUsd * effectiveRate).toFixed(0));
@@ -142,6 +131,7 @@ export const DepositSheet: React.FC<{
         })
         .catch(() => {});
     } else {
+      setPhone('');
       setPinPrompt(null);
       setPinInput('');
       setPinError(null);
@@ -149,13 +139,14 @@ export const DepositSheet: React.FC<{
       setCompletedInfo(null);
       setStep('select');
     }
-  }, [open, user?.phone]);
+  }, [open]);
 
   if (!open) return null;
 
   const openForm = (methodName: string, curr = 'USD') => {
     setSelectedMethod(methodName);
     setSelectedCurrency(curr);
+    setPhone('');
     setPinPrompt(null);
     setPinInput('');
     setPinError(null);
@@ -210,7 +201,7 @@ export const DepositSheet: React.FC<{
           amount: num,
           currency: selectedCurrency,
           method: selectedMethod,
-          phone: !isCryptoDeposit ? (profilePhone || phone.trim()) : undefined,
+          phone: !isCryptoDeposit ? phone.trim() : undefined,
           pin: pin || undefined,
           accountRef: accountRef || undefined,
           accountMode: 'real',
@@ -263,9 +254,9 @@ export const DepositSheet: React.FC<{
       return;
     }
 
-    const activePhone = (profilePhone || phone).trim();
+    const activePhone = phone.trim();
     if (!activePhone) {
-      showToast('Add your registered M-Pesa phone number in Profile first.', 'error');
+      showToast('Enter your registered M-Pesa phone number to continue.', 'error');
       return;
     }
 
@@ -486,29 +477,23 @@ export const DepositSheet: React.FC<{
                       </div>
                     </div>
 
-                    {/* Registered Profile Mobile Phone */}
+                    {/* Mobile Phone Input (always manually entered as per Deriv) */}
                     <div className="max-w-[300px] mx-auto space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                         <span>Mobile Phone:</span>
                         {hasProfilePhone && (
-                          <span className="text-[#0F9D58] font-semibold">Profile Verified</span>
+                          <span className="text-[10.5px] text-slate-400 dark:text-slate-500">Enter registered number</span>
                         )}
                       </div>
                       <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-300 dark:border-white/20">
-                        {hasProfilePhone ? (
-                          <span className="font-mono-num text-[15px] font-semibold tracking-wide">
-                            {formatKenyaIntlDisplay(profilePhone)}
-                          </span>
-                        ) : (
-                          <input
-                            type="tel"
-                            required
-                            placeholder="+2547XXXXXXXX"
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            className="w-full bg-transparent font-mono-num text-[15px] font-semibold focus:outline-none"
-                          />
-                        )}
+                        <input
+                          type="tel"
+                          required
+                          placeholder="+2547XXXXXXXX"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          className="w-full bg-transparent font-mono-num text-[15px] font-semibold tracking-wide focus:outline-none"
+                        />
                         <div className="flex items-center gap-1.5 shrink-0">
                           <KenyaFlagChip />
                           <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -913,8 +898,6 @@ export const WithdrawSheet: React.FC<{
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
-  const profilePhone = String(user?.phone || '').trim();
-  const hasProfilePhone = Boolean(profilePhone);
   const realBalances = getCanonicalBalances(user, accounts, 'real', null, 'options', 'mt5_standard', []);
   const realMainUsd = realBalances.mainUsdBal;
 
@@ -924,7 +907,7 @@ export const WithdrawSheet: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setPhone(user?.phone || '');
+      setPhone('');
       apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
         .then((res) => {
           const r = Number(res?.global?.kesRate);
@@ -932,13 +915,14 @@ export const WithdrawSheet: React.FC<{
         })
         .catch(() => {});
     } else {
+      setPhone('');
       setStep('select');
       setOtpDigits(['', '', '', '', '', '']);
       setHintCode('');
       setVerifyingOtp(false);
       setAmount('');
     }
-  }, [open, user?.phone]);
+  }, [open]);
 
   useEffect(() => {
     if (step !== 'verify' || resendSec <= 0) return;
@@ -1037,9 +1021,9 @@ export const WithdrawSheet: React.FC<{
       showToast(`Insufficient Real Main USD balance ($${realMainUsd.toFixed(2)} available)`, 'error');
       return;
     }
-    const activePhone = (profilePhone || phone).trim();
+    const activePhone = phone.trim();
     if (!isCryptoWithdraw && !activePhone) {
-      showToast('No registered M-Pesa phone number found on your profile.', 'error');
+      showToast('Enter your registered M-Pesa phone number to withdraw.', 'error');
       return;
     }
     setSubmitting(true);
@@ -1219,23 +1203,25 @@ export const WithdrawSheet: React.FC<{
                       className="w-40 text-center bg-transparent border-b border-slate-300 dark:border-white/25 py-1.5 font-mono-num text-[16px] font-semibold focus:outline-none focus:border-[#FF444F]"
                     />
                     {!isCryptoWithdraw && (
-                      <div className="flex items-center gap-2 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        <KenyaFlagChip />
-                        <span>
-                          {hasProfilePhone ? formatKenyaIntlDisplay(profilePhone) : (
-                            <input
-                              type="tel"
-                              placeholder="07XXXXXXXX"
-                              value={phone}
-                              onChange={(e) => setPhone(e.target.value)}
-                              className="bg-transparent border-b border-slate-300 dark:border-white/20 px-1 py-0.5 text-xs focus:outline-none"
-                            />
-                          )}
-                        </span>
-                        <span>&middot;</span>
-                        <span className="font-semibold text-[#0F9D58]">
-                          ≈ KSh {Number.isFinite(kshPayoutEstimate) ? kshPayoutEstimate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
-                        </span>
+                      <div className="space-y-1.5 pt-1">
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          M-Pesa Phone Number:
+                        </label>
+                        <div className="flex items-center gap-2 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <KenyaFlagChip />
+                          <input
+                            type="tel"
+                            required
+                            placeholder="+2547XXXXXXXX"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            className="w-40 bg-transparent border-b border-slate-300 dark:border-white/20 px-1 py-1 font-mono-num text-[13px] font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#FF444F]"
+                          />
+                          <span>&middot;</span>
+                          <span className="font-semibold text-[#0F9D58]">
+                            ≈ KSh {Number.isFinite(kshPayoutEstimate) ? kshPayoutEstimate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                          </span>
+                        </div>
                       </div>
                     )}
                   </div>
