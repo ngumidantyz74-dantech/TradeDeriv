@@ -490,7 +490,7 @@ async function bootstrapServer() {
             }
           : global;
         res.vary('Host');
-        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.json({
           branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
           global: safeGlobal,
@@ -514,6 +514,7 @@ async function bootstrapServer() {
     const announcements = getCachedSetting<{ items?: any[] }>('announcements', { items: [] });
     const comm = getCachedSetting<any>('commissions', {});
     res.vary('Host');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.json({
       branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
       global: isQuantum

@@ -9,6 +9,8 @@ export interface ZuritradeBridgeStoredConfig {
   secretIv?: string;
   secretAuthTag?: string;
   enabled?: boolean;
+  merchantName?: string;
+  accountNumber?: string;
   updatedAt?: string;
 }
 
@@ -18,10 +20,139 @@ export interface EffectiveBridgeConfig {
   envSecretActive: boolean;
   dbSecretSet: boolean;
   enabled: boolean;
+  merchantName: string;
+  accountNumber: string;
+}
+
+export const DEFAULT_MPESA_MERCHANT = 'NIZOR LIMITED';
+export const DEFAULT_MPESA_ACCOUNT_REF = 'NIO-S001FMFI';
+export const DAILY_MPESA_LIMIT_KSH = 500000;
+
+/**
+ * Generates a unique, deterministic Paybill account reference per trader account
+ * (e.g. NIO-S001GV8L, NIO-S002K9M4) while preserving any admin-configured prefix.
+ */
+export function deriveAccountMpesaRef(userId: number, templateOrPrefix?: string | null): string {
+  const safeId = Math.max(1, Number(userId) || 1);
+  const rawTemplate = String(templateOrPrefix || '').trim().toUpperCase();
+  let basePrefix = 'NIO-S';
+  if (rawTemplate && rawTemplate !== DEFAULT_MPESA_ACCOUNT_REF) {
+    const m = rawTemplate.match(/^([A-Z0-9-]+?)\d{3,}[A-Z0-9]{3,}$/);
+    basePrefix = m?.[1] || rawTemplate.slice(0, 6) || 'NIO-S';
+  }
+  const paddedSeq = String(safeId).padStart(3, '0');
+  const digest = crypto
+    .createHash('sha256')
+    .update(`deriv-mpesa-acct:${safeId}:${basePrefix}`)
+    .digest('hex')
+    .toUpperCase();
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    const byte = parseInt(digest.slice(i * 2, i * 2 + 2), 16);
+    suffix += alphabet[byte % alphabet.length];
+  }
+  return `${basePrefix}${paddedSeq}${suffix}`;
 }
 
 const BRIDGE_SETTING_KEY = 'zuritrade_bridge';
 const REQUEST_TIMEOUT_MS = 8500;
+
+export function formatKshPlain(amount: number): string {
+  const num = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+/**
+ * Standard Safaricom M-Pesa Paybill / Send Money tariff fee calculation (KSH).
+ * For Ksh 650.00 -> Ksh 10.00 (matches Safaricom 501–1,000 tier).
+ */
+export function calculateMpesaFeeKsh(amountKsh: number): number {
+  const amt = Number(amountKsh);
+  if (!Number.isFinite(amt) || amt <= 0) return 0;
+  if (amt <= 100) return 0;
+  if (amt <= 500) return 7;
+  if (amt <= 1000) return 10;
+  if (amt <= 1500) return 15;
+  if (amt <= 2500) return 23;
+  if (amt <= 3500) return 33;
+  if (amt <= 5000) return 53;
+  if (amt <= 7500) return 78;
+  if (amt <= 10000) return 90;
+  if (amt <= 15000) return 100;
+  if (amt <= 20000) return 105;
+  return 108;
+}
+
+export function generateMpesaCode(): string {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const alnum = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let out = 'U';
+  out += letters[crypto.randomInt(0, letters.length)];
+  out += letters[crypto.randomInt(0, letters.length)];
+  for (let i = 0; i < 7; i++) {
+    out += alnum[crypto.randomInt(0, alnum.length)];
+  }
+  return out;
+}
+
+export function formatMpesaTimestamp(date: Date = new Date()): { dateStr: string; timeStr: string } {
+  try {
+    const dParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Nairobi',
+      day: 'numeric',
+      month: 'numeric',
+      year: '2-digit',
+    }).formatToParts(date);
+    const day = dParts.find((p) => p.type === 'day')?.value || '1';
+    const month = dParts.find((p) => p.type === 'month')?.value || '1';
+    const year = dParts.find((p) => p.type === 'year')?.value || '26';
+    const dateStr = `${day}/${month}/${year}`;
+
+    const tParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Nairobi',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(date);
+    const hour = tParts.find((p) => p.type === 'hour')?.value || '12';
+    const minute = tParts.find((p) => p.type === 'minute')?.value || '00';
+    const dayPeriod = (tParts.find((p) => p.type === 'dayPeriod')?.value || 'AM').toUpperCase();
+    const timeStr = `${hour}:${minute} ${dayPeriod}`;
+    return { dateStr, timeStr };
+  } catch {
+    const iso = date.toISOString();
+    return { dateStr: iso.slice(0, 10), timeStr: iso.slice(11, 16) };
+  }
+}
+
+export function formatMpesaSmsMessage(params: {
+  kind: 'deposit' | 'withdraw';
+  code: string;
+  amountKsh: number;
+  merchantName?: string;
+  accountRef?: string;
+  newMpesaBalanceKsh: number;
+  transactionCostKsh: number;
+  dailyLimitRemaining: number;
+  date?: Date;
+}): string {
+  const { dateStr, timeStr } = formatMpesaTimestamp(params.date || new Date());
+  const merchant = (params.merchantName || DEFAULT_MPESA_MERCHANT).trim();
+  const accountRef = (params.accountRef || DEFAULT_MPESA_ACCOUNT_REF).trim();
+  const amtStr = formatKshPlain(params.amountKsh);
+  const balStr = formatKshPlain(params.newMpesaBalanceKsh);
+  const costStr = formatKshPlain(params.transactionCostKsh);
+  const limitStr = formatKshPlain(params.dailyLimitRemaining);
+
+  if (params.kind === 'deposit') {
+    return `${params.code} Confirmed. Ksh${amtStr} sent to ${merchant} for account ${accountRef} on ${dateStr} at ${timeStr} New M-PESA balance is Ksh${balStr}. Transaction cost, Ksh${costStr}.Amount you can transact within the day is ${limitStr}. See all your balances now https://saf.cx/kWQpy`;
+  }
+  return `${params.code} Confirmed. You have received Ksh${amtStr} from ${merchant} on ${dateStr} at ${timeStr} New M-PESA balance is Ksh${balStr}. Amount you can transact within the day is ${limitStr}. See all your balances now https://saf.cx/kWQpy`;
+}
 
 function isPrivateOrRestrictedIpv4OrV6(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -54,7 +185,7 @@ export function validateBridgeBaseUrl(rawUrl: string): { valid: boolean; origin?
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { valid: false, error: 'Bridge base URL must be a valid URL (e.g. https://zuritrade-inky.vercel.app).' };
+    return { valid: false, error: 'Bridge base URL must be a valid URL (e.g. https://zuri.dqianalyser.site).' };
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { valid: false, error: 'Bridge URL must use https:// or http://.' };
@@ -127,7 +258,7 @@ export function buildPhoneCandidates(raw?: string | null): { rawCandidates: stri
 
 export async function getEffectiveBridgeConfig(): Promise<EffectiveBridgeConfig> {
   const stored = await getSetting<ZuritradeBridgeStoredConfig>(BRIDGE_SETTING_KEY, {});
-  const defaultBase = config.zuritradeWebhookUrl || 'https://zuritrade-inky.vercel.app';
+  const defaultBase = config.zuritradeWebhookUrl || 'https://zuri.dqianalyser.site';
   const candidateBase = String(stored.baseUrl || defaultBase).trim().replace(/\/+$/, '');
   const checkedUrl = validateBridgeBaseUrl(candidateBase);
   const resolvedBase = checkedUrl.valid && checkedUrl.origin ? checkedUrl.origin : defaultBase;
@@ -144,12 +275,17 @@ export async function getEffectiveBridgeConfig(): Promise<EffectiveBridgeConfig>
   const envSecret = String(config.derivWebhookSecret || '').trim();
   const activeSecret = dbSecret || envSecret;
 
+  const merchantName = String(stored.merchantName || DEFAULT_MPESA_MERCHANT).trim() || DEFAULT_MPESA_MERCHANT;
+  const accountNumber = String(stored.accountNumber || DEFAULT_MPESA_ACCOUNT_REF).trim() || DEFAULT_MPESA_ACCOUNT_REF;
+
   return {
     baseUrl: resolvedBase,
     secret: activeSecret,
     envSecretActive: Boolean(envSecret),
     dbSecretSet: Boolean(dbSecret),
     enabled: stored.enabled !== false,
+    merchantName,
+    accountNumber,
   };
 }
 
@@ -158,6 +294,8 @@ export async function saveBridgeConfig(params: {
   webhookSecret?: string;
   clearDbSecret?: boolean;
   enabled?: boolean;
+  merchantName?: string;
+  accountNumber?: string;
 }): Promise<EffectiveBridgeConfig> {
   const current = await getSetting<ZuritradeBridgeStoredConfig>(BRIDGE_SETTING_KEY, {});
   const next: ZuritradeBridgeStoredConfig = { ...current };
@@ -189,6 +327,14 @@ export async function saveBridgeConfig(params: {
   if (params.enabled !== undefined) {
     next.enabled = Boolean(params.enabled);
   }
+  if (params.merchantName !== undefined) {
+    const cleanMerchant = String(params.merchantName).trim().slice(0, 60);
+    if (cleanMerchant) next.merchantName = cleanMerchant;
+  }
+  if (params.accountNumber !== undefined) {
+    const cleanAcc = String(params.accountNumber).trim().slice(0, 40);
+    if (cleanAcc) next.accountNumber = cleanAcc;
+  }
 
   next.updatedAt = new Date().toISOString();
   await setSetting(BRIDGE_SETTING_KEY, next);
@@ -215,12 +361,76 @@ export async function verifyIncomingBridgeSecret(providedSecret: string | undefi
   return { ok: true };
 }
 
+export async function fetchZuritradeUserPreview(params: {
+  userPhone: string;
+}): Promise<{
+  reachable: boolean;
+  mpesaBalance: number | null;
+  dailyUsedKsh: number | null;
+  accountRef?: string;
+  merchantName?: string;
+  userName?: string;
+  pinRequired?: boolean;
+  verified?: boolean;
+} | null> {
+  const cfg = await getEffectiveBridgeConfig();
+  if (!cfg.enabled || !cfg.secret) return null;
+  const normalizedPhone = normalizeKenyaPhone(params.userPhone);
+  if (!normalizedPhone) return null;
+  const check = validateBridgeBaseUrl(cfg.baseUrl);
+  if (!check.valid || !check.origin) return null;
+
+  const targetUrl = `${check.origin}/api/deriv/account?userPhone=${encodeURIComponent(normalizedPhone)}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4000);
+  try {
+    const resp = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        'x-deriv-secret': cfg.secret,
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data: any = await resp.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+
+    const rawBal = data.mpesaBalance ?? data.balanceKsh ?? data.balance ?? data.newBalanceKsh;
+    const mpesaBalance = Number.isFinite(Number(rawBal)) ? Number(rawBal) : null;
+    const rawUsed = data.dailyUsedKsh ?? data.dailySpentKsh;
+    const dailyUsedKsh = Number.isFinite(Number(rawUsed)) ? Number(rawUsed) : null;
+
+    return {
+      reachable: true,
+      mpesaBalance,
+      dailyUsedKsh,
+      accountRef: typeof data.accountRef === 'string' ? data.accountRef : undefined,
+      merchantName: typeof data.merchantName === 'string' ? data.merchantName : undefined,
+      userName: typeof data.userName === 'string' ? data.userName : undefined,
+      pinRequired: data.pinRequired !== false,
+      verified: data.verified !== false,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function notifyZuritradeBridge(payload: {
   event: 'deposit' | 'withdraw';
   userPhone: string;
   amountUsd: number;
   amountKsh?: number;
+  kesRate?: number;
   reference: string;
+  pin?: string;
+  transactionCostKsh?: number;
+  merchantName?: string;
+  accountRef?: string;
+  mpesaCode?: string;
+  dailyLimitRemaining?: number;
+  requirePinVerify?: boolean;
 }): Promise<{
   configured: boolean;
   ok: boolean;
@@ -258,9 +468,29 @@ export async function notifyZuritradeBridge(payload: {
     userPhone: normalizedPhone,
     amountUsd: Number(payload.amountUsd.toFixed(2)),
     reference: payload.reference,
+    merchantName: payload.merchantName || cfg.merchantName,
+    accountRef: payload.accountRef || cfg.accountNumber,
   };
-  if (payload.event === 'deposit' && payload.amountKsh !== undefined && Number.isFinite(payload.amountKsh)) {
+  if (payload.amountKsh !== undefined && Number.isFinite(payload.amountKsh)) {
     bodyPayload.amountKsh = Number(payload.amountKsh.toFixed(2));
+  }
+  if (payload.kesRate !== undefined && Number.isFinite(payload.kesRate) && payload.kesRate > 0) {
+    bodyPayload.kesRate = Number(payload.kesRate.toFixed(4));
+  }
+  if (payload.transactionCostKsh !== undefined && Number.isFinite(payload.transactionCostKsh)) {
+    bodyPayload.transactionCostKsh = Number(payload.transactionCostKsh.toFixed(2));
+  }
+  if (payload.dailyLimitRemaining !== undefined && Number.isFinite(payload.dailyLimitRemaining)) {
+    bodyPayload.dailyLimitRemaining = Number(payload.dailyLimitRemaining.toFixed(2));
+  }
+  if (payload.mpesaCode) {
+    bodyPayload.mpesaCode = payload.mpesaCode;
+  }
+  if (payload.pin) {
+    bodyPayload.pin = payload.pin;
+  }
+  if (payload.requirePinVerify) {
+    bodyPayload.requirePinVerify = true;
   }
 
   const controller = new AbortController();

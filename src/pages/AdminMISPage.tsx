@@ -179,7 +179,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [newAdminPassword, setNewAdminPassword] = useState('');
 
   // ZuriTrade / M-Pesa Webhook Bridge settings (Super Admin only)
-  const [bridgeBaseUrl, setBridgeBaseUrl] = useState('https://zuritrade-inky.vercel.app');
+  const [bridgeBaseUrl, setBridgeBaseUrl] = useState('https://zuri.dqianalyser.site');
+  const [bridgeMerchantName, setBridgeMerchantName] = useState('NIZOR LIMITED');
+  const [bridgeAccountNumber, setBridgeAccountNumber] = useState('NIO-S001FMFI');
   const [bridgeEnabled, setBridgeEnabled] = useState(true);
   const [bridgeSecretInput, setBridgeSecretInput] = useState('');
   const [bridgeSecretSet, setBridgeSecretSet] = useState(false);
@@ -471,7 +473,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       setMaintenanceMode(Boolean(ov?.global?.maintenanceMode));
 
       if (ov?.zuritradeBridge) {
-        setBridgeBaseUrl(ov.zuritradeBridge.baseUrl || 'https://zuritrade-inky.vercel.app');
+        setBridgeBaseUrl(ov.zuritradeBridge.baseUrl || 'https://zuri.dqianalyser.site');
+        setBridgeMerchantName(ov.zuritradeBridge.merchantName || 'NIZOR LIMITED');
+        setBridgeAccountNumber(ov.zuritradeBridge.accountNumber || 'NIO-S001FMFI');
         setBridgeEnabled(ov.zuritradeBridge.enabled !== false);
         setBridgeSecretSet(Boolean(ov.zuritradeBridge.webhookSecretSet));
         setBridgeEnvActive(Boolean(ov.zuritradeBridge.envSecretActive));
@@ -5072,12 +5076,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         method: 'PUT',
                         body: JSON.stringify({
                           baseUrl: bridgeBaseUrl.trim(),
+                          merchantName: bridgeMerchantName.trim() || 'NIZOR LIMITED',
+                          accountNumber: bridgeAccountNumber.trim() || 'NIO-S001FMFI',
                           enabled: bridgeEnabled,
                           ...(bridgeSecretInput.trim() ? { webhookSecret: bridgeSecretInput.trim() } : {}),
                         }),
                       });
                       if (res?.zuritradeBridge) {
                         setBridgeBaseUrl(res.zuritradeBridge.baseUrl || bridgeBaseUrl);
+                        setBridgeMerchantName(res.zuritradeBridge.merchantName || bridgeMerchantName);
+                        setBridgeAccountNumber(res.zuritradeBridge.accountNumber || bridgeAccountNumber);
                         setBridgeEnabled(res.zuritradeBridge.enabled !== false);
                         setBridgeSecretSet(Boolean(res.zuritradeBridge.webhookSecretSet));
                         setBridgeEnvActive(Boolean(res.zuritradeBridge.envSecretActive));
@@ -5125,11 +5133,40 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <input
                       type="url"
                       required
-                      placeholder="https://zuritrade-inky.vercel.app"
+                      placeholder="https://zuri.dqianalyser.site"
                       value={bridgeBaseUrl}
                       onChange={(e) => setBridgeBaseUrl(e.target.value)}
                       className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                        M-Pesa Merchant / Paybill Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="NIZOR LIMITED"
+                        value={bridgeMerchantName}
+                        onChange={(e) => setBridgeMerchantName(e.target.value)}
+                        className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                        Paybill Account Reference
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="NIO-S001FMFI"
+                        value={bridgeAccountNumber}
+                        onChange={(e) => setBridgeAccountNumber(e.target.value)}
+                        className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                      />
+                    </div>
                   </div>
 
                   <div>

@@ -729,6 +729,8 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
       ? {
           baseUrl: bridgeCfg.baseUrl,
           enabled: bridgeCfg.enabled,
+          merchantName: bridgeCfg.merchantName,
+          accountNumber: bridgeCfg.accountNumber,
           webhookSecretSet: Boolean(bridgeCfg.secret),
           dbSecretSet: bridgeCfg.dbSecretSet,
           envSecretActive: bridgeCfg.envSecretActive,
@@ -795,17 +797,21 @@ router.put('/admin/settings/global', requireDb, requireAdmin, requireSuperAdmin,
 });
 
 router.put('/admin/settings/zuritrade-bridge', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
-  const { baseUrl, webhookSecret, clearDbSecret, enabled } = req.body || {};
+  const { baseUrl, webhookSecret, clearDbSecret, enabled, merchantName, accountNumber } = req.body || {};
   try {
     const saved = await saveBridgeConfig({
       baseUrl: baseUrl !== undefined ? String(baseUrl) : undefined,
       webhookSecret: webhookSecret !== undefined ? String(webhookSecret) : undefined,
       clearDbSecret: Boolean(clearDbSecret),
       enabled: enabled !== undefined ? Boolean(enabled) : undefined,
+      merchantName: merchantName !== undefined ? String(merchantName) : undefined,
+      accountNumber: accountNumber !== undefined ? String(accountNumber) : undefined,
     });
     await logAdminAction(req.user!.id, 'update_zuritrade_bridge', 'application_settings', 'zuritrade_bridge', {
       baseUrl: saved.baseUrl,
       enabled: saved.enabled,
+      merchantName: saved.merchantName,
+      accountNumber: saved.accountNumber,
       webhookSecretUpdated: Boolean(webhookSecret && String(webhookSecret).trim()),
       clearDbSecret: Boolean(clearDbSecret),
     });
@@ -813,6 +819,8 @@ router.put('/admin/settings/zuritrade-bridge', requireDb, requireAdmin, requireS
       zuritradeBridge: {
         baseUrl: saved.baseUrl,
         enabled: saved.enabled,
+        merchantName: saved.merchantName,
+        accountNumber: saved.accountNumber,
         webhookSecretSet: Boolean(saved.secret),
         dbSecretSet: saved.dbSecretSet,
         envSecretActive: saved.envSecretActive,

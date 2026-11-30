@@ -42,9 +42,17 @@ export type AppToastType = 'success' | 'error' | 'info' | 'deposit' | 'withdrawa
 export interface AppToastInput {
   message: string;
   type?: AppToastType;
+  variant?: 'standard' | 'truecaller';
   title?: string;
   appLabel?: string;
+  senderName?: string;
+  merchantName?: string;
+  accountRef?: string;
   amountText?: string;
+  amountUsdText?: string;
+  smsBody?: string;
+  mpesaCode?: string;
+  timeLabel?: string;
   reference?: string;
   actionTab?: NavTab;
   durationMs?: number;
@@ -54,11 +62,20 @@ export interface AppToastPayload {
   id: string;
   message: string;
   type: AppToastType;
+  variant?: 'standard' | 'truecaller';
   title?: string;
   appLabel?: string;
+  senderName?: string;
+  merchantName?: string;
+  accountRef?: string;
   amountText?: string;
+  amountUsdText?: string;
+  smsBody?: string;
+  mpesaCode?: string;
+  timeLabel?: string;
   reference?: string;
   actionTab?: NavTab;
+  durationMs: number;
   createdAt: number;
 }
 
@@ -335,15 +352,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const resolvedType = opts.type || type || 'info';
+    const resolvedVariant =
+      opts.variant ??
+      (resolvedType === 'deposit' || resolvedType === 'withdrawal' ? 'truecaller' : 'standard');
+    const timeoutMs =
+      opts.durationMs ??
+      (resolvedVariant === 'truecaller' || resolvedType === 'deposit' || resolvedType === 'withdrawal'
+        ? 25000
+        : 4200);
+
     const nextToast: AppToastPayload = {
       id,
       message: opts.message,
-      type: opts.type || type || 'info',
+      type: resolvedType,
+      variant: resolvedVariant,
       title: opts.title,
       appLabel: opts.appLabel,
+      senderName: opts.senderName,
+      merchantName: opts.merchantName,
+      accountRef: opts.accountRef,
       amountText: opts.amountText,
+      amountUsdText: opts.amountUsdText,
+      smsBody: opts.smsBody,
+      mpesaCode: opts.mpesaCode,
+      timeLabel: opts.timeLabel,
       reference: opts.reference,
       actionTab: opts.actionTab,
+      durationMs: timeoutMs,
       createdAt: now,
     };
 
@@ -353,9 +389,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setToast(nextToast);
-    const timeoutMs =
-      opts.durationMs ??
-      (nextToast.type === 'deposit' || nextToast.type === 'withdrawal' ? 5800 : 4200);
     toastTimerRef.current = setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
       toastTimerRef.current = null;
@@ -785,13 +818,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (msg.type === 'cashier_notification' && msg.data) {
             showToast({
               type: msg.data.type || 'info',
+              variant: msg.data.variant,
               appLabel: msg.data.appLabel,
+              senderName: msg.data.senderName,
+              merchantName: msg.data.merchantName,
+              accountRef: msg.data.accountRef,
               title: msg.data.title,
               message: msg.data.message,
+              smsBody: msg.data.smsBody,
+              mpesaCode: msg.data.mpesaCode,
               amountText: msg.data.amountText,
+              amountUsdText: msg.data.amountUsdText,
+              timeLabel: msg.data.timeLabel,
               reference: msg.data.reference,
               actionTab: msg.data.actionTab || 'portfolio',
-              durationMs: 6500,
+              durationMs: msg.data.durationMs ?? 25000,
             });
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
               .then((n) => setNotifications(n.notifications || []))

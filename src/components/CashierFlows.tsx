@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -14,12 +14,15 @@ import {
   Users,
   CheckCircle2,
   ShieldCheck,
+  AlertCircle,
+  Info,
+  Loader2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
-import type { CashierTransaction } from '../types';
+import type { CashierTransaction, PublicSettings } from '../types';
 import {
   UsCircleFlagIcon,
   CryptoCircleBadge,
@@ -29,23 +32,122 @@ import {
   OptionsSquareBadge,
 } from './DerivBadges';
 
+interface MpesaDepositPreview {
+  promptTitle: string;
+  merchantName: string;
+  accountRef: string;
+  userPhone: string;
+  userName?: string | null;
+  currency: string;
+  amountUsd: number;
+  kesRate: number;
+  inverseRate?: number;
+  amountKsh: number;
+  transactionCostKsh: number;
+  totalDebitKsh: number;
+  currentMpesaBalanceKsh: number | null;
+  projectedMpesaBalanceKsh: number | null;
+  dailyLimitRemaining: number;
+  currentDerivUsd: number;
+  projectedDerivUsd: number;
+}
+
+function estimateMpesaFeeKsh(amountKsh: number): number {
+  if (!Number.isFinite(amountKsh) || amountKsh <= 0) return 0;
+  if (amountKsh <= 100) return 0;
+  if (amountKsh <= 500) return 7;
+  if (amountKsh <= 1000) return 10;
+  if (amountKsh <= 1500) return 15;
+  if (amountKsh <= 2500) return 23;
+  if (amountKsh <= 3500) return 33;
+  if (amountKsh <= 5000) return 53;
+  if (amountKsh <= 7500) return 78;
+  if (amountKsh <= 10000) return 90;
+  if (amountKsh <= 15000) return 100;
+  if (amountKsh <= 20000) return 105;
+  return 108;
+}
+
+function formatKenyaIntlDisplay(raw?: string | null): string {
+  const cleaned = String(raw || '').trim().replace(/[\s\-()]/g, '');
+  if (!cleaned) return '';
+  if (/^\+254[17]\d{8}$/.test(cleaned)) return cleaned;
+  if (/^254[17]\d{8}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^0[17]\d{8}$/.test(cleaned)) return `+254${cleaned.slice(1)}`;
+  if (/^[17]\d{8}$/.test(cleaned)) return `+254${cleaned}`;
+  return cleaned;
+}
+
+const KenyaFlagChip: React.FC = () => (
+  <svg viewBox="0 0 24 16" className="w-6 h-4 rounded-[2px] border border-slate-300/60 shrink-0" aria-hidden="true">
+    <rect width="24" height="16" fill="#FFFFFF" />
+    <rect y="0" width="24" height="4.6" fill="#111111" />
+    <rect y="5.6" width="24" height="4.8" fill="#BB162B" />
+    <rect y="11.4" width="24" height="4.6" fill="#006600" />
+    <ellipse cx="12" cy="8" rx="2.1" ry="4.1" fill="#BB162B" stroke="#FFFFFF" strokeWidth="0.6" />
+  </svg>
+);
+
 export const DepositSheet: React.FC<{
   open: boolean;
   onClose: () => void;
   onCompleted?: () => void;
 }> = ({ open, onClose, onCompleted }) => {
   const { user, kesRate, refreshAll, setActiveTab, showToast } = useApp();
+  const [liveKesRate, setLiveKesRate] = useState<number>(kesRate);
   const [viewMore, setViewMore] = useState(false);
-  const [step, setStep] = useState<'select' | 'form'>('select');
-  const [selectedMethod, setSelectedMethod] = useState('USD');
+  const [step, setStep] = useState<'select' | 'usd-methods' | 'form' | 'pending'>('select');
+  const [usdFilter, setUsdFilter] = useState<'All' | 'Card' | 'Crypto' | 'E-wallet' | 'Alternative'>('All');
+  const [usdSearch, setUsdSearch] = useState('');
+  const [selectedMethod, setSelectedMethod] = useState('MPESA');
   const [selectedCurrency, setSelectedCurrency] = useState('USD');
-  const [amount, setAmount] = useState('50');
+  const [amountUsd, setAmountUsd] = useState('5');
+  const [amountKesInput, setAmountKesInput] = useState('');
   const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [pinPrompt, setPinPrompt] = useState<MpesaDepositPreview | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [completedInfo, setCompletedInfo] = useState<{
+    ref: string;
+    mpesaCode: string;
+    amountUsd: number;
+    amountKsh: number;
+    accountRef: string;
+  } | null>(null);
+
+  const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
+  const profilePhone = String(user?.phone || '').trim();
+  const hasProfilePhone = Boolean(profilePhone);
+
+  useEffect(() => {
+    setLiveKesRate(kesRate);
+  }, [kesRate]);
 
   useEffect(() => {
     if (open) {
-      setPhone((prev) => prev || user?.phone || '');
+      setPhone(user?.phone || '');
+      const initialUsd = 5;
+      setAmountUsd(String(initialUsd));
+      setAmountKesInput((initialUsd * effectiveRate).toFixed(0));
+      setCompletedInfo(null);
+      apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
+        .then((res) => {
+          const r = Number(res?.global?.kesRate);
+          if (Number.isFinite(r) && r > 0) {
+            setLiveKesRate(r);
+            setAmountKesInput((initialUsd * r).toFixed(0));
+          }
+        })
+        .catch(() => {});
+    } else {
+      setPinPrompt(null);
+      setPinInput('');
+      setPinError(null);
+      setLoadingPreview(false);
+      setCompletedInfo(null);
+      setStep('select');
     }
   }, [open, user?.phone]);
 
@@ -54,28 +156,63 @@ export const DepositSheet: React.FC<{
   const openForm = (methodName: string, curr = 'USD') => {
     setSelectedMethod(methodName);
     setSelectedCurrency(curr);
+    setPinPrompt(null);
+    setPinInput('');
+    setPinError(null);
+    setCompletedInfo(null);
+    const curUsd = Number(amountUsd || 5);
+    if (Number.isFinite(curUsd) && curUsd > 0) {
+      setAmountKesInput((curUsd * effectiveRate).toFixed(0));
+    }
     setStep('form');
   };
 
   const isCryptoDeposit = selectedCurrency !== 'USD' || selectedMethod.toLowerCase().includes('crypto');
-  const kshEstimate = Number(amount || 0) * kesRate;
+  const numAmount = Number(amountUsd || 0);
+  const kshEstimate = Number.isFinite(numAmount) && numAmount > 0 ? Number((numAmount * effectiveRate).toFixed(2)) : 0;
+  const estFeeKsh = !isCryptoDeposit ? estimateMpesaFeeKsh(kshEstimate) : 0;
+  const estTotalKsh = Number((kshEstimate + estFeeKsh).toFixed(2));
+  const inverseKesRate = effectiveRate > 0 ? 1 / effectiveRate : 0;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const num = Number(amount);
-    if (!Number.isFinite(num) || num <= 0) {
-      showToast('Enter a valid deposit amount', 'error');
-      return;
+  const handleUsdChange = (val: string) => {
+    setAmountUsd(val);
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setAmountKesInput((parsed * effectiveRate).toFixed(2).replace(/\.00$/, ''));
+    } else {
+      setAmountKesInput('');
     }
+  };
+
+  const handleKesChange = (val: string) => {
+    setAmountKesInput(val);
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed > 0 && effectiveRate > 0) {
+      setAmountUsd((parsed / effectiveRate).toFixed(2));
+    } else {
+      setAmountUsd('');
+    }
+  };
+
+  const executeDeposit = async (pin?: string, accountRef?: string) => {
+    const num = Number(amountUsd);
     setSubmitting(true);
+    setPinError(null);
     try {
-      const res = await apiFetch<{ toastNotification?: any }>('/api/cashier/deposit', {
+      const res = await apiFetch<{
+        transaction?: { reference_id?: string };
+        mpesaCode?: string;
+        accountRef?: string;
+        toastNotification?: any;
+      }>('/api/cashier/deposit', {
         method: 'POST',
         body: JSON.stringify({
           amount: num,
           currency: selectedCurrency,
           method: selectedMethod,
-          phone: !isCryptoDeposit ? phone.trim() : undefined,
+          phone: !isCryptoDeposit ? (profilePhone || phone.trim()) : undefined,
+          pin: pin || undefined,
+          accountRef: accountRef || undefined,
           accountMode: 'real',
         }),
       });
@@ -93,14 +230,529 @@ export const DepositSheet: React.FC<{
           actionTab: 'portfolio',
         });
       }
-      setStep('select');
-      onClose();
+      setPinPrompt(null);
+      setPinInput('');
+      setCompletedInfo({
+        ref: res?.transaction?.reference_id || res?.mpesaCode || 'CONFIRMED',
+        mpesaCode: res?.mpesaCode || '',
+        amountUsd: num,
+        amountKsh: kshEstimate,
+        accountRef: res?.accountRef || accountRef || '',
+      });
+      setStep('pending');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Deposit failed', 'error');
+      const msg = err instanceof Error ? err.message : 'Deposit failed';
+      if (pinPrompt) {
+        setPinError(msg);
+      }
+      showToast(msg, 'error');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(amountUsd);
+    if (!Number.isFinite(num) || num <= 0) {
+      showToast('Enter a valid deposit amount', 'error');
+      return;
+    }
+    if (isCryptoDeposit) {
+      await executeDeposit();
+      return;
+    }
+
+    const activePhone = (profilePhone || phone).trim();
+    if (!activePhone) {
+      showToast('Add your registered M-Pesa phone number in Profile first.', 'error');
+      return;
+    }
+
+    setLoadingPreview(true);
+    setPinError(null);
+    try {
+      const preview = await apiFetch<MpesaDepositPreview>('/api/cashier/mpesa/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: num,
+          currency: selectedCurrency,
+          phone: activePhone,
+          accountMode: 'real',
+        }),
+      });
+      if (preview.kesRate > 0) {
+        setLiveKesRate(preview.kesRate);
+      }
+      setPinInput('');
+      setPinPrompt(preview);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to prepare M-Pesa payment prompt', 'error');
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleConfirmPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPin = pinInput.trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      setPinError('Enter your 4 to 6-digit M-PESA PIN');
+      return;
+    }
+    await executeDeposit(cleanPin, pinPrompt?.accountRef);
+  };
+
+  const usdDepositMethods = [
+    {
+      id: 'mpesa',
+      name: 'MPESA',
+      provider: 'Niobi',
+      cat: 'E-wallet' as const,
+      desc: 'Make instant deposits using your Mobile Number.',
+      meta: 'Deposit: Instant | Withdrawal: up to 1 day | Deposit limit: 5-1,800 USD',
+      popular: true,
+      logo: <MethodTileArtwork kind="mpesa" />,
+    },
+    {
+      id: 'astropay',
+      name: 'AstroPay',
+      provider: '',
+      cat: 'E-wallet' as const,
+      desc: 'Make instant e-wallet deposits.',
+      meta: 'Deposit: Instant | Withdrawal: up to 1 day | Deposit limit: 5-1,000 USD',
+      popular: true,
+      logo: <span className="font-display font-extrabold text-[13px] text-[#0E0F13] dark:text-white">AstroPay</span>,
+    },
+    {
+      id: 'binance',
+      name: 'Binance Pay',
+      provider: '',
+      cat: 'Crypto' as const,
+      desc: 'Make instant deposits using crypto to your fiat account.',
+      meta: 'Deposit: Instant | Withdrawal: up to 1 day | Deposit limit: 15-2,000 USD',
+      popular: true,
+      logo: <span className="font-display font-extrabold text-[12px] text-[#D97706]">BINANCE PAY</span>,
+    },
+    {
+      id: 'cards',
+      name: 'Credit and Debit Cards',
+      provider: '',
+      cat: 'Card' as const,
+      desc: 'Make deposits and withdrawals using your credit and debit cards.',
+      meta: 'Deposit: Instant | Withdrawal: up to 1 day | Deposit limit: 10-10,000 USD',
+      popular: false,
+      logo: (
+        <span className="inline-flex items-center">
+          <span className="w-4 h-4 rounded-full bg-[#EB001B]" />
+          <span className="w-4 h-4 rounded-full bg-[#F79E1B] -ml-1.5 opacity-90" />
+        </span>
+      ),
+    },
+    {
+      id: 'dusupay',
+      name: 'Mobile Money',
+      provider: 'DusuPay',
+      cat: 'Alternative' as const,
+      desc: 'Make instant deposits using your mobile number with local mobile money options.',
+      meta: 'Deposit: Instant | Withdrawal: 1-5 working days | Deposit limit: 5-1,800 USD',
+      popular: false,
+      logo: <MethodTileArtwork kind="mpesa" />,
+    },
+  ].filter(
+    (m) =>
+      (usdFilter === 'All' || m.cat === usdFilter) &&
+      (!usdSearch.trim() ||
+        m.name.toLowerCase().includes(usdSearch.toLowerCase()) ||
+        m.provider.toLowerCase().includes(usdSearch.toLowerCase()))
+  );
+
+  // Full-screen style Deriv deposit screens for usd-methods, form, and pending
+  if (step !== 'select') {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+        onClick={onClose}
+      >
+        <div
+          className="w-full sm:max-w-md h-[94vh] sm:h-auto sm:max-h-[90vh] bg-white dark:bg-[#14171F] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-[26px] flex flex-col overflow-hidden border-t sm:border border-slate-200 dark:border-white/[0.08] relative"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Top Bar */}
+          <div className="px-5 pt-4 pb-3 flex items-center justify-between border-b border-slate-100 dark:border-white/[0.06]">
+            <div className="flex items-center gap-3">
+              {step !== 'pending' && (
+                <button
+                  type="button"
+                  onClick={() => setStep(step === 'form' && selectedMethod === 'Bank, Card & E-Wallet' ? 'usd-methods' : 'select')}
+                  className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+              )}
+              <h2 className="font-display text-[20px] font-bold tracking-tight">
+                {isCryptoDeposit ? 'Deposit Crypto' : 'Deposit USD'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close deposit"
+              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-5 py-4">
+            {step === 'usd-methods' && (
+              <div className="space-y-4">
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                  {(['All', 'Card', 'Crypto', 'E-wallet', 'Alternative'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setUsdFilter(tab)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer border ${
+                        usdFilter === tab
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                          : 'bg-slate-100 dark:bg-[#1E222D] text-slate-600 dark:text-slate-300 border-transparent'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={usdSearch}
+                    onChange={(e) => setUsdSearch(e.target.value)}
+                    placeholder="Search"
+                    className="w-full min-h-[42px] pl-3.5 pr-10 rounded-xl bg-slate-50 dark:bg-[#1C202B] border border-slate-200 dark:border-white/10 text-sm focus:outline-none focus:border-[#FF444F]"
+                  />
+                  <Search className="w-4 h-4 text-[#FF444F] absolute right-3.5 top-1/2 -translate-y-1/2" />
+                </div>
+
+                <div className="divide-y divide-slate-100 dark:divide-white/[0.07]">
+                  {usdDepositMethods.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => openForm(m.name === 'MPESA' ? 'MPESA' : m.name, m.cat === 'Crypto' ? 'USD' : 'USD')}
+                      className="w-full py-4 flex items-start gap-3.5 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] px-1 rounded-xl cursor-pointer transition-colors"
+                    >
+                      <div className="w-16 flex items-center justify-center shrink-0 pt-1">{m.logo}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[14px] font-bold">{m.name}</span>
+                          {m.popular && (
+                            <span className="px-2 py-0.5 rounded bg-[#E0F2FE] text-[#0369A1] text-[10px] font-semibold">
+                              Popular
+                            </span>
+                          )}
+                        </div>
+                        {m.provider && <p className="text-[11px] italic text-slate-500 dark:text-slate-400">{m.provider}</p>}
+                        <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">{m.desc}</p>
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">{m.meta}</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {step === 'form' && (
+              <form onSubmit={handleSubmit} className="space-y-5">
+                {!isCryptoDeposit ? (
+                  <>
+                    {/* Amber Security Notice Card matching Screenshot_20261130-211803 */}
+                    <div className="rounded-xl bg-[#FFF6EA] dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-700/40 p-3.5 flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#F59E0B] text-white flex items-center justify-center shrink-0 mt-0.5">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                      </span>
+                      <div className="text-[12px] leading-relaxed text-[#4B3621] dark:text-amber-100">
+                        <p className="font-bold">To Protect Your Account</p>
+                        <p className="mt-0.5">Please use a payment method registered in your own name.</p>
+                        <p>This simple step ensures your funds are always secure.</p>
+                      </div>
+                    </div>
+
+                    {/* Centered M-PESA Logo */}
+                    <div className="flex justify-center pt-1">
+                      <div className="scale-125 py-1">
+                        <MethodTileArtwork kind="mpesa" />
+                      </div>
+                    </div>
+
+                    {/* Registered Profile Mobile Phone */}
+                    <div className="max-w-[300px] mx-auto space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Mobile Phone:</span>
+                        {hasProfilePhone && (
+                          <span className="text-[#0F9D58] font-semibold">Profile Verified</span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-300 dark:border-white/20">
+                        {hasProfilePhone ? (
+                          <span className="font-mono-num text-[15px] font-semibold tracking-wide">
+                            {formatKenyaIntlDisplay(profilePhone)}
+                          </span>
+                        ) : (
+                          <input
+                            type="tel"
+                            required
+                            placeholder="+2547XXXXXXXX"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            className="w-full bg-transparent font-mono-num text-[15px] font-semibold focus:outline-none"
+                          />
+                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <KenyaFlagChip />
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* KES + USD Dual Sync Inputs matching Screenshot_20261130-211803 */}
+                    <div className="max-w-[300px] mx-auto space-y-4">
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 flex items-center border-b border-slate-300 dark:border-white/20 overflow-hidden rounded-t-md">
+                          <span className="px-3 py-2 bg-slate-100 dark:bg-[#222734] text-[12px] font-semibold text-slate-700 dark:text-slate-200">
+                            KES
+                          </span>
+                          <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            placeholder="Amount"
+                            value={amountKesInput}
+                            onChange={(e) => handleKesChange(e.target.value)}
+                            className="w-full px-3 py-2 bg-transparent font-mono-num text-[14px] focus:outline-none"
+                          />
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-tight shrink-0 tabular-nums">
+                          <div>Min &nbsp;$ 5</div>
+                          <div>Max $ 1,800</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-center gap-2 border-b border-slate-200 dark:border-white/15 pb-2">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Amount</span>
+                        <input
+                          type="number"
+                          min="1"
+                          step="any"
+                          required
+                          placeholder="0.00"
+                          value={amountUsd}
+                          onChange={(e) => handleUsdChange(e.target.value)}
+                          className="w-24 text-center bg-transparent font-mono-num text-[15px] font-bold focus:outline-none"
+                        />
+                        <span className="text-[12px] font-semibold text-slate-700 dark:text-slate-200">USD</span>
+                      </div>
+
+                      <div className="text-center space-y-1">
+                        <p className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          1 KES = {inverseKesRate.toFixed(6)} USD &middot; 1 USD = {effectiveRate} KES
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Paybill <strong className="text-slate-800 dark:text-slate-200">NIZOR LIMITED</strong> &middot; Est. Cost:{' '}
+                          <strong className="text-slate-800 dark:text-slate-200">Ksh {estFeeKsh.toFixed(2)}</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="max-w-[260px] mx-auto pt-2">
+                      <button
+                        type="submit"
+                        disabled={submitting || loadingPreview}
+                        className="w-full min-h-[46px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[14px] shadow-sm cursor-pointer disabled:opacity-60"
+                      >
+                        {loadingPreview ? 'Preparing prompt...' : submitting ? 'Processing...' : 'Next'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Amount</label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="any"
+                          required
+                          value={amountUsd}
+                          onChange={(e) => setAmountUsd(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1D212C] border border-slate-200 dark:border-white/10 font-mono-num text-sm"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Currency</label>
+                        <select
+                          value={selectedCurrency}
+                          onChange={(e) => setSelectedCurrency(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1D212C] border border-slate-200 dark:border-white/10 text-sm"
+                        >
+                          <option value="USDT">USDT (Tether)</option>
+                          <option value="USDC">USDC (USD Coin)</option>
+                          <option value="BTC">BTC (Bitcoin)</option>
+                          <option value="ETH">ETH (Ethereum)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full min-h-[46px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+                    >
+                      {submitting ? 'Processing deposit...' : `Deposit ${Number(amountUsd || 0).toFixed(2)} ${selectedCurrency}`}
+                    </button>
+                  </>
+                )}
+              </form>
+            )}
+
+            {step === 'pending' && completedInfo && (
+              <div className="py-6 text-center space-y-6">
+                {/* Circular provider badges matching Screenshot_20261130-211833 */}
+                <div className="flex items-center justify-center gap-2 overflow-hidden px-1">
+                  {[
+                    { label: 'M-PESA', color: 'text-[#65A30D]' },
+                    { label: 'AstroPay', color: 'text-slate-800 dark:text-slate-100' },
+                    { label: 'BINANCE', color: 'text-[#D97706]' },
+                    { label: 'Cards', color: 'text-[#EB001B]' },
+                    { label: 'icash', color: 'text-[#0284C7]' },
+                    { label: 'airtel', color: 'text-[#DC2626]' },
+                    { label: 'DOGE', color: 'text-[#CA8A04]' },
+                  ].map((b) => (
+                    <div
+                      key={b.label}
+                      className="w-10 h-10 rounded-full bg-white dark:bg-[#222734] border border-slate-200 dark:border-white/10 shadow-xs flex items-center justify-center text-[8px] font-extrabold shrink-0"
+                    >
+                      <span className={b.color}>{b.label}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="space-y-3 text-left text-[13px] leading-relaxed text-slate-600 dark:text-slate-300 px-1">
+                  <p>
+                    Thank you. Your deposit of{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      +${completedInfo.amountUsd.toFixed(2)} USD
+                    </strong>{' '}
+                    (Ksh {completedInfo.amountKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) is{' '}
+                    <strong className="text-[#0F9D58]">confirmed</strong>.
+                  </p>
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Your Real Main USD wallet has been immediately updated.
+                  </p>
+                  <p className="text-[12px]">
+                    Transaction identifier:{' '}
+                    <strong className="font-mono-num text-slate-900 dark:text-white">
+                      {completedInfo.mpesaCode || completedInfo.ref}
+                    </strong>
+                    {completedInfo.accountRef ? ` · Account ${completedInfo.accountRef}` : ''}
+                  </p>
+                </div>
+
+                <div className="pt-2 max-w-[240px] mx-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('select');
+                      onClose();
+                    }}
+                    className="w-full min-h-[46px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer"
+                  >
+                    Return to Deriv
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Exact Android SIM Toolkit M-PESA PIN Dialog matching Screenshot_20261130-211848 */}
+        {pinPrompt && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-xs flex items-center justify-center p-5"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!submitting) setPinPrompt(null);
+            }}
+          >
+            <form
+              onSubmit={handleConfirmPin}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[345px] rounded-[24px] bg-[#20232A] text-[#F1F5F9] shadow-[0_24px_60px_-8px_rgba(0,0,0,0.85)] border border-white/[0.08] px-6 pt-6 pb-4 space-y-4"
+            >
+              <p className="text-[15px] font-medium leading-snug text-white">
+                Would you like to pay Kshs.{' '}
+                <span className="font-bold">
+                  {Math.round(pinPrompt.totalDebitKsh).toLocaleString('en-US')}
+                </span>{' '}
+                to <span className="font-bold">{pinPrompt.merchantName}</span> for account{' '}
+                <span className="font-mono-num font-bold">{pinPrompt.accountRef}</span>?
+              </p>
+
+              <p className="text-[11.5px] text-slate-300/90 tabular-nums leading-relaxed">
+                Ksh {pinPrompt.amountKsh.toFixed(2)} + Fee Ksh {pinPrompt.transactionCostKsh.toFixed(2)} = Ksh{' '}
+                {pinPrompt.totalDebitKsh.toFixed(2)} &middot; Credit +${pinPrompt.amountUsd.toFixed(2)} USD
+              </p>
+
+              <div className="space-y-1.5 pt-1">
+                <label className="block text-[14px] text-slate-200">
+                  Enter M-PESA PIN:
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  value={pinInput}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 6);
+                    setPinInput(digits);
+                    if (pinError) setPinError(null);
+                  }}
+                  className="w-full min-h-[42px] px-1 py-1.5 bg-transparent border-b-2 border-[#60A5FA] focus:border-[#93C5FD] focus:outline-none font-mono-num text-xl tracking-[0.4em] text-white"
+                />
+                {pinError && (
+                  <p className="pt-1 text-[11.5px] font-semibold text-[#FCA5A5]">
+                    {pinError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-6 pt-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setPinPrompt(null)}
+                  className="min-h-[40px] px-2 text-[14px] font-semibold text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || pinInput.length < 4}
+                  className="min-h-[40px] px-2 text-[14px] font-semibold text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer disabled:opacity-45"
+                >
+                  {submitting ? 'Sending...' : 'Send'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -108,200 +760,134 @@ export const DepositSheet: React.FC<{
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-[#181B22] text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-white/[0.08] max-h-[88vh] overflow-y-auto"
+        className="w-full sm:max-w-lg bg-white dark:bg-[#181B22] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-slate-200 dark:border-white/[0.08] max-h-[88vh] overflow-y-auto relative"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5 sm:hidden" />
+        <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25 mx-auto mb-5 sm:hidden" />
 
-        {step === 'select' ? (
-          <>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-display text-[22px] font-bold tracking-tight text-white">Deposit</h2>
-              <button
-                type="button"
-                onClick={onClose}
-                className="hidden sm:flex w-8 h-8 rounded-full bg-white/10 items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="font-display text-[22px] font-bold tracking-tight">Deposit</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="hidden sm:flex w-8 h-8 rounded-full bg-slate-100 dark:bg-white/10 items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Horizontal Method Tiles matching Screenshot_20261130-211744 */}
+        <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 pt-2">
+          <button
+            type="button"
+            onClick={() => openForm('MPESA', 'USD')}
+            className="relative min-w-[118px] bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-slate-200/80 dark:border-white/[0.06] cursor-pointer shrink-0"
+          >
+            <span className="absolute -top-2 left-0 px-2 py-0.5 rounded-full bg-[#17B978] text-white text-[10px] font-semibold">
+              Last used
+            </span>
+            <MethodTileArtwork kind="mpesa" />
+            <span className="text-[13px] font-semibold">MPESA</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openForm('DusuPay Mobile Money', 'USD')}
+            className="min-w-[122px] bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-slate-200/80 dark:border-white/[0.06] cursor-pointer shrink-0"
+          >
+            <MethodTileArtwork kind="dusupay" />
+            <span className="text-[12px] font-semibold whitespace-nowrap">Mobile Money</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openForm('Payment Agent', 'USD')}
+            className="min-w-[122px] bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-slate-200/80 dark:border-white/[0.06] cursor-pointer shrink-0"
+          >
+            <MethodTileArtwork kind="payment_agent" />
+            <span className="text-[12px] font-semibold whitespace-nowrap">Payment Agent</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              setActiveTab('portfolio');
+            }}
+            className="min-w-[112px] bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-slate-200/80 dark:border-white/[0.06] cursor-pointer shrink-0"
+          >
+            <div className="h-9 flex items-center justify-center font-display font-extrabold text-[13px]">
+              <span className="text-[#FF444F] italic mr-1">deriv</span>
+              <span>P2P</span>
             </div>
+            <span className="text-[12px] font-semibold whitespace-nowrap">Deriv P2P</span>
+          </button>
+        </div>
 
-            {/* Horizontal Method Tiles matching 105202 & 105207 */}
-            <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 pt-2">
-              <button
-                type="button"
-                onClick={() => openForm('USD Wallet (Bank/Card)', 'USD')}
-                className="relative min-w-[116px] bg-[#222631] hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-white/[0.06] cursor-pointer shrink-0"
-              >
-                <span className="absolute -top-2 left-0 px-2 py-0.5 rounded-full bg-[#17B978] text-white text-[10px] font-semibold">
-                  Last used
-                </span>
-                <UsCircleFlagIcon size="lg" />
-                <span className="text-[13px] font-semibold text-white">USD</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openForm('DusuPay Mobile Money', 'USD')}
-                className="min-w-[122px] bg-[#222631] hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-white/[0.06] cursor-pointer shrink-0"
-              >
-                <MethodTileArtwork kind="dusupay" />
-                <span className="text-[12px] font-semibold text-white whitespace-nowrap">Mobile Money</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openForm('Payment Agent', 'USD')}
-                className="min-w-[122px] bg-[#222631] hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-white/[0.06] cursor-pointer shrink-0"
-              >
-                <MethodTileArtwork kind="payment_agent" />
-                <span className="text-[12px] font-semibold text-white whitespace-nowrap">Payment Agent</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openForm('MPESA', 'USD')}
-                className="min-w-[122px] bg-[#222631] hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-white/[0.06] cursor-pointer shrink-0"
-              >
-                <MethodTileArtwork kind="mpesa" />
-                <span className="text-[12px] font-semibold text-white whitespace-nowrap">MPESA</span>
-              </button>
+        {/* Vertical Options matching Screenshot_20261130-211744 */}
+        <div className="mt-4 space-y-3">
+          <button
+            type="button"
+            onClick={() => openForm('Crypto Quick Deposit', 'USDT')}
+            className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-full border border-slate-300 dark:border-white/25 flex items-center justify-center shrink-0">
+              <Bitcoin className="w-4 h-4" />
+            </span>
+            <div>
+              <p className="text-[15px] font-semibold">Crypto</p>
+              <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0]">Quick deposits</p>
             </div>
+          </button>
 
-            {/* Vertical Options matching 105202 & 105210 */}
-            <div className="mt-4 space-y-3">
-              <button
-                type="button"
-                onClick={() => openForm('Crypto Quick Deposit', 'USDT')}
-                className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-full border border-white/25 flex items-center justify-center shrink-0">
-                  <Bitcoin className="w-4 h-4 text-white/85" />
-                </span>
-                <div>
-                  <p className="text-[15px] font-semibold text-white">Crypto</p>
-                  <p className="text-[12px] text-[#9BA3B0]">Quick deposits</p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openForm('Bank, Card & E-Wallet', 'USD')}
-                className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-full border border-white/25 flex items-center justify-center shrink-0">
-                  <DollarSign className="w-4 h-4 text-white/85" />
-                </span>
-                <div>
-                  <p className="text-[15px] font-semibold text-white">USD</p>
-                  <p className="text-[12px] text-[#9BA3B0]">Fund via bank, card, e-wallet, and crypto.</p>
-                </div>
-              </button>
-
-              {viewMore && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    setActiveTab('portfolio');
-                  }}
-                  className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
-                >
-                  <span className="w-9 h-9 rounded-lg border border-white/25 flex items-center justify-center text-[10px] font-extrabold tracking-tight shrink-0">
-                    P2P
-                  </span>
-                  <div>
-                    <p className="text-[15px] font-semibold text-white">P2P</p>
-                    <p className="text-[12px] text-[#9BA3B0] leading-snug">
-                      Buy and sell USD with other traders. Deposit and withdraw in your local currency.
-                    </p>
-                  </div>
-                </button>
-              )}
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedMethod('Bank, Card & E-Wallet');
+              setSelectedCurrency('USD');
+              setStep('usd-methods');
+            }}
+            className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-full border border-slate-300 dark:border-white/25 flex items-center justify-center shrink-0">
+              <DollarSign className="w-4 h-4" />
+            </span>
+            <div>
+              <p className="text-[15px] font-semibold">USD</p>
+              <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0]">Fund via bank, card, e-wallet, and crypto.</p>
             </div>
+          </button>
 
+          {viewMore && (
             <button
               type="button"
-              onClick={() => setViewMore((v) => !v)}
-              className="w-full mt-5 py-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white/95 hover:text-white cursor-pointer"
+              onClick={() => {
+                onClose();
+                setActiveTab('portfolio');
+              }}
+              className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
             >
-              <span>{viewMore ? 'View less' : 'View more'}</span>
-              {viewMore ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-          </>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setStep('select')}
-                className="w-9 h-9 rounded-full bg-[#242833] flex items-center justify-center cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
+              <span className="w-9 h-9 rounded-lg border border-slate-300 dark:border-white/25 flex items-center justify-center text-[10px] font-extrabold tracking-tight shrink-0">
+                P2P
+              </span>
               <div>
-                <h3 className="font-display text-lg font-bold">Deposit · {selectedMethod}</h3>
-                <p className="text-xs text-[#9BA3B0]">Credits directly into your Real US Dollar wallet</p>
+                <p className="text-[15px] font-semibold">P2P</p>
+                <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0] leading-snug">
+                  Buy and sell USD with other traders. Deposit and withdraw in your local currency.
+                </p>
               </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-xs text-[#9BA3B0] mb-1">Amount</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  required
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-xs text-[#9BA3B0] mb-1">Currency</label>
-                <select
-                  value={selectedCurrency}
-                  onChange={(e) => setSelectedCurrency(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 text-sm text-white"
-                >
-                  <option value="USD">USD (US Dollar)</option>
-                  <option value="USDT">USDT (Tether)</option>
-                  <option value="USDC">USDC (USD Coin)</option>
-                  <option value="BTC">BTC (Bitcoin)</option>
-                  <option value="ETH">ETH (Ethereum)</option>
-                </select>
-              </div>
-            </div>
-
-            {!isCryptoDeposit && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-[#9BA3B0]">
-                  <label>M-Pesa Phone Number</label>
-                  <span className="tabular-nums text-[#34D399] font-medium">
-                    ≈ KSh {Number.isFinite(kshEstimate) ? kshEstimate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
-                  </span>
-                </div>
-                <input
-                  type="tel"
-                  required
-                  placeholder="07XXXXXXXX"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white placeholder-[#6B7280]"
-                />
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
-            >
-              {submitting ? 'Processing deposit...' : `Deposit ${Number(amount || 0).toFixed(2)} ${selectedCurrency}`}
             </button>
-          </form>
-        )}
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setViewMore((v) => !v)}
+          className="w-full mt-5 py-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold cursor-pointer"
+        >
+          <span>{viewMore ? 'View less' : 'View more'}</span>
+          {viewMore ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
       </div>
     </div>
   );
@@ -312,47 +898,148 @@ export const WithdrawSheet: React.FC<{
   onClose: () => void;
   onCompleted?: () => void;
 }> = ({ open, onClose, onCompleted }) => {
-  const { user, kesRate, refreshAll, showToast } = useApp();
+  const { user, accounts, kesRate, refreshAll, setActiveTab, showToast } = useApp();
+  const [liveKesRate, setLiveKesRate] = useState<number>(kesRate);
   const [viewMore, setViewMore] = useState(false);
-  const [step, setStep] = useState<'select' | 'form'>('select');
-  const [selectedMethod, setSelectedMethod] = useState('USD');
-  const [amount, setAmount] = useState('25');
+  const [step, setStep] = useState<'select' | 'verify' | 'form'>('select');
+  const [selectedMethod, setSelectedMethod] = useState('MPESA');
+  const [amount, setAmount] = useState('');
   const [phone, setPhone] = useState('');
-  const [verifyCode, setVerifyCode] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [resendSec, setResendSec] = useState(60);
   const [hintCode, setHintCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
+  const profilePhone = String(user?.phone || '').trim();
+  const hasProfilePhone = Boolean(profilePhone);
+  const realBalances = getCanonicalBalances(user, accounts, 'real', null, 'options', 'mt5_standard', []);
+  const realMainUsd = realBalances.mainUsdBal;
+
+  useEffect(() => {
+    setLiveKesRate(kesRate);
+  }, [kesRate]);
 
   useEffect(() => {
     if (open) {
-      setPhone((prev) => prev || user?.phone || '');
+      setPhone(user?.phone || '');
+      apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
+        .then((res) => {
+          const r = Number(res?.global?.kesRate);
+          if (Number.isFinite(r) && r > 0) setLiveKesRate(r);
+        })
+        .catch(() => {});
+    } else {
+      setStep('select');
+      setOtpDigits(['', '', '', '', '', '']);
+      setHintCode('');
+      setVerifyingOtp(false);
+      setAmount('');
     }
   }, [open, user?.phone]);
 
+  useEffect(() => {
+    if (step !== 'verify' || resendSec <= 0) return;
+    const t = setInterval(() => {
+      setResendSec((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [step, resendSec]);
+
   if (!open) return null;
 
-  const openForm = (methodName: string) => {
-    setSelectedMethod(methodName);
-    setStep('form');
-  };
-
   const isCryptoWithdraw = selectedMethod.toLowerCase().includes('crypto');
-  const kshPayoutEstimate = Number(amount || 0) * kesRate;
+  const verifyCode = otpDigits.join('');
+  const kshPayoutEstimate = Number(amount || 0) * effectiveRate;
 
-  const handleRequestCode = async () => {
+  const requestCode = async () => {
+    setResendSec(60);
     try {
-      const res = await apiFetch<{ hintCode?: string }>('/api/cashier/withdraw/request-code', { method: 'POST' });
+      const res = await apiFetch<{ hintCode?: string; message?: string }>('/api/cashier/withdraw/request-code', {
+        method: 'POST',
+      });
       if (res.hintCode) setHintCode(res.hintCode);
-      showToast('Verification code sent', 'info');
+      showToast(res.message || 'Verification code sent to your email', 'info');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to send code', 'error');
+      showToast(err instanceof Error ? err.message : 'Unable to send verification code', 'error');
     }
   };
 
-  const handleWithdraw = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const openVerifyStep = (methodName: string) => {
+    setSelectedMethod(methodName);
+    setOtpDigits(['', '', '', '', '', '']);
+    setHintCode('');
+    setStep('verify');
+    void requestCode();
+    setTimeout(() => otpInputRefs.current[0]?.focus(), 80);
+  };
+
+  const submitOtpVerification = async (codeStr: string) => {
+    if (codeStr.length !== 6 || verifyingOtp) return;
+    setVerifyingOtp(true);
+    try {
+      await apiFetch('/api/cashier/withdraw/verify-code', {
+        method: 'POST',
+        body: JSON.stringify({ code: codeStr }),
+      });
+      setStep('form');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Invalid verification code', 'error');
+      setOtpDigits(['', '', '', '', '', '']);
+      setTimeout(() => otpInputRefs.current[0]?.focus(), 60);
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
+  const handleOtpDigitChange = (idx: number, raw: string) => {
+    const clean = raw.replace(/[^\d]/g, '');
+    if (clean.length > 1) {
+      const next = clean.slice(0, 6).split('');
+      const padded = Array.from({ length: 6 }, (_, i) => next[i] || '');
+      setOtpDigits(padded);
+      if (padded.every(Boolean)) {
+        void submitOtpVerification(padded.join(''));
+      } else {
+        const nextIdx = Math.min(5, next.length);
+        otpInputRefs.current[nextIdx]?.focus();
+      }
+      return;
+    }
+    const next = [...otpDigits];
+    next[idx] = clean;
+    setOtpDigits(next);
+    if (clean && idx < 5) {
+      otpInputRefs.current[idx + 1]?.focus();
+    }
+    const joined = next.join('');
+    if (joined.length === 6) {
+      void submitOtpVerification(joined);
+    }
+  };
+
+  const handleOtpKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpInputRefs.current[idx - 1]?.focus();
+    }
+  };
+
+  const handleWithdraw = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const num = Number(amount);
     if (!Number.isFinite(num) || num <= 0) {
-      showToast('Enter a valid withdrawal amount', 'error');
+      showToast('Enter a valid withdrawal amount first', 'error');
+      return;
+    }
+    if (num > realMainUsd + 1e-9) {
+      showToast(`Insufficient Real Main USD balance ($${realMainUsd.toFixed(2)} available)`, 'error');
+      return;
+    }
+    const activePhone = (profilePhone || phone).trim();
+    if (!isCryptoWithdraw && !activePhone) {
+      showToast('No registered M-Pesa phone number found on your profile.', 'error');
       return;
     }
     setSubmitting(true);
@@ -363,7 +1050,7 @@ export const WithdrawSheet: React.FC<{
           amount: num,
           currency: 'USD',
           method: selectedMethod,
-          phone: !isCryptoWithdraw ? phone.trim() : undefined,
+          phone: !isCryptoWithdraw ? activePhone : undefined,
           verification_code: verifyCode,
           accountMode: 'real',
         }),
@@ -383,8 +1070,9 @@ export const WithdrawSheet: React.FC<{
         });
       }
       setStep('select');
-      setVerifyCode('');
+      setOtpDigits(['', '', '', '', '', '']);
       setHintCode('');
+      setAmount('');
       onClose();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Withdrawal failed', 'error');
@@ -393,203 +1081,355 @@ export const WithdrawSheet: React.FC<{
     }
   };
 
+  // Email verification and Withdraw USD screens matching Screenshots 211903, 211915, 211958, 212030
+  if (step === 'verify' || step === 'form') {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+        onClick={onClose}
+      >
+        <div
+          className="w-full sm:max-w-md h-[94vh] sm:h-auto sm:max-h-[90vh] bg-white dark:bg-[#14171F] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-[26px] flex flex-col overflow-hidden border-t sm:border border-slate-200 dark:border-white/[0.08] relative"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Header Bar */}
+          <div className="px-5 pt-4 pb-3 flex items-center justify-between border-b border-slate-100 dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setStep(step === 'form' ? 'verify' : 'select')}
+              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close withdraw"
+              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-5 py-5">
+            {step === 'verify' ? (
+              <div className="space-y-6 relative">
+                <div>
+                  <h2 className="font-display text-[22px] font-bold tracking-tight">Verify your email</h2>
+                  <p className="text-[14px] text-slate-600 dark:text-slate-300 mt-1.5 leading-snug">
+                    Enter the 6-digit code sent to{' '}
+                    <strong className="font-semibold text-slate-900 dark:text-white">{user?.email}</strong>.
+                  </p>
+                </div>
+
+                {/* 6 Individual Digit Boxes matching Screenshot_20261130-211915 & 211958 */}
+                <div className="flex items-center justify-center gap-2.5 pt-1">
+                  {otpDigits.map((digit, idx) => (
+                    <input
+                      key={idx}
+                      ref={(el) => {
+                        otpInputRefs.current[idx] = el;
+                      }}
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                      maxLength={6}
+                      value={digit}
+                      onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                      className="w-11 h-12 rounded-xl border border-slate-300 dark:border-white/20 bg-white dark:bg-[#1D212C] text-center font-mono-num text-lg font-bold focus:outline-none focus:border-slate-900 dark:focus:border-white"
+                    />
+                  ))}
+                </div>
+
+                {hintCode && (
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-700/40 px-3.5 py-2.5 text-center text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      Verification Code: <strong className="font-mono-num text-sm">{hintCode}</strong>
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-center text-[13px] text-slate-600 dark:text-slate-300">
+                  Didn&apos;t get the code? Check your spam folder or resend it.
+                </p>
+
+                <button
+                  type="button"
+                  disabled={resendSec > 0 || verifyingOtp}
+                  onClick={requestCode}
+                  className="w-full min-h-[46px] rounded-full border border-slate-300 dark:border-white/20 font-semibold text-[14px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                >
+                  {resendSec > 0 ? `Resend code (${resendSec}s)` : 'Resend code'}
+                </button>
+
+                {verifyingOtp && (
+                  <div className="py-6 flex flex-col items-center justify-center gap-2">
+                    <div className="w-11 h-11 rounded-full bg-white shadow-md border border-slate-100 flex items-center justify-center">
+                      <Loader2 className="w-6 h-6 text-[#FF444F] animate-spin" />
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <form onSubmit={handleWithdraw} className="space-y-5">
+                <h2 className="font-display text-[22px] font-bold tracking-tight">Withdraw USD</h2>
+
+                {/* 3-Column Balance Summary matching Screenshot_20261130-212030 */}
+                <div className="grid grid-cols-3 gap-2 text-center py-2 border-b border-slate-100 dark:border-white/[0.08]">
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Current Balance</p>
+                    <p className="mt-1 font-mono-num text-[14px] font-bold tabular-nums">
+                      $ {realMainUsd.toFixed(2)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Pending Payout(s)</p>
+                    <p className="mt-1 font-mono-num text-[14px] font-bold tabular-nums">-$ 0.00</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Available Balance USD</p>
+                    <p className="mt-1 font-mono-num text-[14px] font-bold tabular-nums text-[#0F9D58]">
+                      $ {realMainUsd.toFixed(2)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Step 1: Enter withdrawal amount */}
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[#FF444F] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      1
+                    </span>
+                    <span className="text-[13px] font-medium text-slate-700 dark:text-slate-200">
+                      Enter withdrawal amount
+                    </span>
+                  </div>
+
+                  <div className="pl-7 space-y-2">
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      required
+                      placeholder="0.00"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      className="w-40 text-center bg-transparent border-b border-slate-300 dark:border-white/25 py-1.5 font-mono-num text-[16px] font-semibold focus:outline-none focus:border-[#FF444F]"
+                    />
+                    {!isCryptoWithdraw && (
+                      <div className="flex items-center gap-2 text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <KenyaFlagChip />
+                        <span>
+                          {hasProfilePhone ? formatKenyaIntlDisplay(profilePhone) : (
+                            <input
+                              type="tel"
+                              placeholder="07XXXXXXXX"
+                              value={phone}
+                              onChange={(e) => setPhone(e.target.value)}
+                              className="bg-transparent border-b border-slate-300 dark:border-white/20 px-1 py-0.5 text-xs focus:outline-none"
+                            />
+                          )}
+                        </span>
+                        <span>&middot;</span>
+                        <span className="font-semibold text-[#0F9D58]">
+                          ≈ KSh {Number.isFinite(kshPayoutEstimate) ? kshPayoutEstimate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Step 2: Select a payment method below */}
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[#FF444F] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      2
+                    </span>
+                    <span className="text-[13px] font-medium text-slate-700 dark:text-slate-200">
+                      Select a payment method below
+                    </span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting || !Number(amount)}
+                    className="w-full rounded-xl bg-slate-50 dark:bg-[#1D212C] hover:bg-slate-100 dark:hover:bg-[#252A38] border border-slate-200 dark:border-white/10 p-4 flex items-center gap-3.5 text-left cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    <div className="shrink-0">
+                      {isCryptoWithdraw ? (
+                        <CryptoCircleBadge code="USDT" />
+                      ) : (
+                        <MethodTileArtwork kind="mpesa" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[14px] font-bold">
+                        {isCryptoWithdraw ? selectedMethod : 'MPESA'}
+                      </p>
+                      <p className="text-[12px] text-slate-600 dark:text-slate-300">
+                        {isCryptoWithdraw
+                          ? 'Withdraw crypto directly from your Real USD wallet.'
+                          : 'Make easy withdrawals using your Mobile number.'}
+                      </p>
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                        Withdrawal: up to 1 day &middot; Max $ 1,000
+                      </p>
+                    </div>
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting || !Number(amount)}
+                  className="w-full min-h-[46px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {submitting ? 'Submitting payout...' : `Withdraw ${Number(amount || 0).toFixed(2)} USD`}
+                </button>
+
+                {/* Info Notice matching Screenshot_20261130-212030 */}
+                <div className="rounded-xl bg-[#EEF6FF] dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-800/40 p-3.5 flex items-start gap-2.5 text-[12px] text-slate-700 dark:text-sky-100">
+                  <Info className="w-4 h-4 text-slate-700 dark:text-sky-300 shrink-0 mt-0.5" />
+                  <p>
+                    If you need help with your withdrawal, please{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        setActiveTab('portfolio');
+                      }}
+                      className="text-[#FF444F] font-semibold hover:underline cursor-pointer"
+                    >
+                      click here
+                    </button>{' '}
+                    to visit our Help Centre. Alternatively, you may reach us via live chat.
+                  </p>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-[#181B22] text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-white/[0.08] max-h-[88vh] overflow-y-auto"
+        className="w-full sm:max-w-lg bg-white dark:bg-[#181B22] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-slate-200 dark:border-white/[0.08] max-h-[88vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5 sm:hidden" />
+        <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25 mx-auto mb-5 sm:hidden" />
 
-        {step === 'select' ? (
-          <>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-display text-[22px] font-bold tracking-tight text-white">Withdraw</h2>
-              <button
-                type="button"
-                onClick={onClose}
-                className="hidden sm:flex w-8 h-8 rounded-full bg-white/10 items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="font-display text-[22px] font-bold tracking-tight">Withdraw</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="hidden sm:flex w-8 h-8 rounded-full bg-slate-100 dark:bg-white/10 items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Featured Dark MPESA Card matching Screenshot_20261130-211938 */}
+        <div className="mb-4">
+          <button
+            type="button"
+            onClick={() => openVerifyStep('MPESA')}
+            className="w-28 bg-gradient-to-br from-[#19281A] via-[#13171F] to-[#111318] text-white rounded-2xl p-3.5 text-left shadow-md border border-white/10 hover:brightness-110 transition-all cursor-pointer"
+          >
+            <div className="flex justify-start">
+              <MethodTileArtwork kind="mpesa" />
             </div>
+            <p className="font-display font-bold text-[14px] mt-3">MPESA</p>
+            <span className="inline-block mt-1 px-2 py-0.5 rounded bg-white/15 text-white/85 text-[10px] font-medium">
+              Suggested
+            </span>
+          </button>
+        </div>
 
-            {/* White Featured Last Used Card matching 105404 */}
-            <div className="mb-4">
-              <button
-                type="button"
-                onClick={() => openForm('USD Wallet (Bank/Card)')}
-                className="w-28 bg-white text-[#0E0F13] rounded-2xl p-3.5 text-left shadow-md hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                <UsCircleFlagIcon size="sm" />
-                <p className="font-display font-bold text-[14px] mt-3">USD</p>
-                <span className="inline-block mt-1 px-2 py-0.5 rounded bg-[#E5E7EB] text-[#374151] text-[10px] font-medium">
-                  Last used
-                </span>
-              </button>
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => openVerifyStep('Crypto Wallet Withdrawal')}
+            className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-full border border-slate-300 dark:border-white/25 flex items-center justify-center shrink-0">
+              <Bitcoin className="w-4 h-4" />
+            </span>
+            <div>
+              <p className="text-[15px] font-semibold">Crypto</p>
+              <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0]">Withdraw using major cryptocurrencies directly from your wallet.</p>
             </div>
+          </button>
 
-            <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => openVerifyStep('MPESA')}
+            className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-full border border-slate-300 dark:border-white/25 flex items-center justify-center shrink-0">
+              <DollarSign className="w-4 h-4" />
+            </span>
+            <div>
+              <p className="text-[15px] font-semibold">USD</p>
+              <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0]">Withdraw via bank, card, e-wallet, and crypto.</p>
+            </div>
+          </button>
+
+          {viewMore && (
+            <>
               <button
                 type="button"
-                onClick={() => openForm('Crypto Wallet Withdrawal')}
-                className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+                onClick={() => {
+                  onClose();
+                  setActiveTab('portfolio');
+                }}
+                className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
               >
-                <span className="w-9 h-9 rounded-full border border-white/25 flex items-center justify-center shrink-0">
-                  <Bitcoin className="w-4 h-4 text-white/85" />
+                <span className="w-9 h-9 rounded-lg border border-slate-300 dark:border-white/25 flex items-center justify-center text-[10px] font-extrabold tracking-tight shrink-0">
+                  P2P
                 </span>
                 <div>
-                  <p className="text-[15px] font-semibold text-white">Crypto</p>
-                  <p className="text-[12px] text-[#9BA3B0]">Withdraw using major cryptocurrencies directly from your wallet.</p>
+                  <p className="text-[15px] font-semibold">P2P</p>
+                  <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0] leading-snug">
+                    Buy and sell USD with other traders. Deposit and withdraw in your local currency.
+                  </p>
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => openForm('Bank, Card & E-Wallet')}
-                className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
+                onClick={() => openVerifyStep('Payment Agent')}
+                className="w-full p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] border border-slate-200/80 dark:border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
               >
-                <span className="w-9 h-9 rounded-full border border-white/25 flex items-center justify-center shrink-0">
-                  <DollarSign className="w-4 h-4 text-white/85" />
+                <span className="w-9 h-9 rounded-full border border-slate-300 dark:border-white/25 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
                 </span>
                 <div>
-                  <p className="text-[15px] font-semibold text-white">USD</p>
-                  <p className="text-[12px] text-[#9BA3B0]">Withdraw via bank, card, e-wallet, and crypto.</p>
+                  <p className="text-[15px] font-semibold">Payment agent</p>
+                  <p className="text-[12px] text-slate-500 dark:text-[#9BA3B0] leading-snug">
+                    Deposit and withdraw in your local currency via a verified local agent.
+                  </p>
                 </div>
               </button>
+            </>
+          )}
+        </div>
 
-              {viewMore && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => openForm('Deriv P2P')}
-                    className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
-                  >
-                    <span className="w-9 h-9 rounded-lg border border-white/25 flex items-center justify-center text-[10px] font-extrabold tracking-tight shrink-0">
-                      P2P
-                    </span>
-                    <div>
-                      <p className="text-[15px] font-semibold text-white">P2P</p>
-                      <p className="text-[12px] text-[#9BA3B0] leading-snug">
-                        Buy and sell USD with other traders. Deposit and withdraw in your local currency.
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openForm('Payment Agent')}
-                    className="w-full p-4 rounded-2xl bg-[#222631] hover:bg-[#292E3C] border border-white/[0.06] flex items-center gap-3.5 text-left cursor-pointer"
-                  >
-                    <span className="w-9 h-9 rounded-full border border-white/25 flex items-center justify-center shrink-0">
-                      <Users className="w-4 h-4 text-white/85" />
-                    </span>
-                    <div>
-                      <p className="text-[15px] font-semibold text-white">Payment agent</p>
-                      <p className="text-[12px] text-[#9BA3B0] leading-snug">
-                        Deposit and withdraw in your local currency via a verified local agent.
-                      </p>
-                    </div>
-                  </button>
-                </>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setViewMore((v) => !v)}
-              className="w-full mt-5 py-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white/95 hover:text-white cursor-pointer"
-            >
-              <span>{viewMore ? 'View less' : 'View more'}</span>
-              {viewMore ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-          </>
-        ) : (
-          <form onSubmit={handleWithdraw} className="space-y-4">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setStep('select')}
-                className="w-9 h-9 rounded-full bg-[#242833] flex items-center justify-center cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <div>
-                <h3 className="font-display text-lg font-bold">Withdraw · {selectedMethod}</h3>
-                <p className="text-xs text-[#9BA3B0]">Real US Dollar wallet payout</p>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#9BA3B0] mb-1">Amount (USD)</label>
-              <input
-                type="number"
-                min="1"
-                step="any"
-                required
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white"
-              />
-            </div>
-
-            {!isCryptoWithdraw && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-[#9BA3B0]">
-                  <label>M-Pesa Recipient Number</label>
-                  <span className="tabular-nums text-[#FBBF24] font-medium">
-                    ≈ KSh {Number.isFinite(kshPayoutEstimate) ? kshPayoutEstimate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
-                  </span>
-                </div>
-                <input
-                  type="tel"
-                  required
-                  placeholder="07XXXXXXXX"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white placeholder-[#6B7280]"
-                />
-              </div>
-            )}
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs text-[#9BA3B0]">Verification Code</label>
-                <button
-                  type="button"
-                  onClick={handleRequestCode}
-                  className="text-xs font-semibold text-[#FF444F] hover:underline cursor-pointer"
-                >
-                  Send Code
-                </button>
-              </div>
-              <input
-                type="text"
-                required
-                placeholder="Enter 6-digit verification code"
-                value={verifyCode}
-                onChange={(e) => setVerifyCode(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white"
-              />
-              {hintCode && (
-                <p className="text-[11px] text-[#00A878] mt-1 flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5" /> Verification Code: <strong>{hintCode}</strong>
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
-            >
-              {submitting ? 'Submitting...' : 'Confirm Withdrawal'}
-            </button>
-          </form>
-        )}
+        <button
+          type="button"
+          onClick={() => setViewMore((v) => !v)}
+          className="w-full mt-5 py-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold cursor-pointer"
+        >
+          <span>{viewMore ? 'View less' : 'View more'}</span>
+          {viewMore ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
       </div>
     </div>
   );
