@@ -57,6 +57,7 @@ export interface AppToastInput {
   reference?: string;
   openMpesaChat?: boolean;
   actionTab?: NavTab;
+  delayMs?: number;
   durationMs?: number;
 }
 
@@ -219,6 +220,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [loadingAuth, setLoadingAuth] = useState<boolean>(true);
   const [toast, setToast] = useState<AppToastPayload | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDelayedToastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const recentToastRefs = useRef<Map<string, number>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const directWsRef = useRef<WebSocket | null>(null);
@@ -339,6 +341,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 5000);
   }, [resetHomeTaps]);
 
+  const clearPendingDelayedToasts = useCallback(() => {
+    for (const timer of pendingDelayedToastTimersRef.current) {
+      clearTimeout(timer);
+    }
+    pendingDelayedToastTimersRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      clearPendingDelayedToasts();
+    };
+  }, [clearPendingDelayedToasts]);
+
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
@@ -352,13 +371,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = Date.now();
     if (opts.reference) {
       const prevAt = recentToastRefs.current.get(opts.reference) || 0;
-      if (now - prevAt < 8000) {
+      if (now - prevAt < 45000) {
         return;
       }
       recentToastRefs.current.set(opts.reference, now);
       if (recentToastRefs.current.size > 40) {
         for (const [k, ts] of recentToastRefs.current.entries()) {
-          if (now - ts > 15000) recentToastRefs.current.delete(k);
+          if (now - ts > 60000) recentToastRefs.current.delete(k);
         }
       }
     }
@@ -371,7 +390,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? 'truecaller'
         : 'standard';
     const timeoutMs =
-      opts.durationMs ?? (resolvedVariant === 'truecaller' ? 25000 : 2200);
+      opts.durationMs ?? (isCashierTx || resolvedVariant === 'truecaller' ? 45000 : 2200);
+    const delayMs = Math.max(0, Number(opts.delayMs ?? (isCashierTx ? 30000 : 0)));
 
     // Keep standard non-M-Pesa app toasts discreet and leak-free
     let sanitizedMessage = opts.message;
@@ -388,39 +408,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const nextToast: AppToastPayload = {
-      id,
-      message: sanitizedMessage,
-      type: resolvedType,
-      variant: resolvedVariant,
-      title: resolvedVariant === 'truecaller' ? opts.title : undefined,
-      appLabel: resolvedVariant === 'truecaller' ? opts.appLabel : undefined,
-      senderName: opts.senderName,
-      merchantName: opts.merchantName,
-      accountRef: opts.accountRef,
-      amountText: resolvedVariant === 'truecaller' ? opts.amountText : undefined,
-      amountUsdText: resolvedVariant === 'truecaller' ? opts.amountUsdText : undefined,
-      smsBody: opts.smsBody,
-      mpesaCode: opts.mpesaCode,
-      counterpartyPhone: opts.counterpartyPhone,
-      timeLabel: opts.timeLabel,
-      reference: opts.reference,
-      openMpesaChat: opts.openMpesaChat,
-      actionTab: opts.actionTab,
-      durationMs: timeoutMs,
-      createdAt: now,
+    const activateToast = () => {
+      const shownAt = Date.now();
+      const nextToast: AppToastPayload = {
+        id,
+        message: sanitizedMessage,
+        type: resolvedType,
+        variant: resolvedVariant,
+        title: resolvedVariant === 'truecaller' ? opts.title : undefined,
+        appLabel: resolvedVariant === 'truecaller' ? opts.appLabel : undefined,
+        senderName: opts.senderName,
+        merchantName: opts.merchantName,
+        accountRef: opts.accountRef,
+        amountText: resolvedVariant === 'truecaller' ? opts.amountText : undefined,
+        amountUsdText: resolvedVariant === 'truecaller' ? opts.amountUsdText : undefined,
+        smsBody: opts.smsBody,
+        mpesaCode: opts.mpesaCode,
+        counterpartyPhone: opts.counterpartyPhone,
+        timeLabel: opts.timeLabel,
+        reference: opts.reference,
+        openMpesaChat: opts.openMpesaChat,
+        actionTab: opts.actionTab,
+        durationMs: timeoutMs,
+        createdAt: shownAt,
+      };
+
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+
+      setToast(nextToast);
+      toastTimerRef.current = setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+        toastTimerRef.current = null;
+      }, timeoutMs);
     };
 
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
+    if (delayMs > 0) {
+      const delayTimer = setTimeout(() => {
+        pendingDelayedToastTimersRef.current.delete(delayTimer);
+        activateToast();
+      }, delayMs);
+      pendingDelayedToastTimersRef.current.add(delayTimer);
+      return;
     }
 
-    setToast(nextToast);
-    toastTimerRef.current = setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-      toastTimerRef.current = null;
-    }, timeoutMs);
+    activateToast();
   }, []);
 
   useEffect(() => {
@@ -585,6 +619,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = useCallback(() => {
     initialLiveSyncUserRef.current = null;
+    clearPendingDelayedToasts();
+    dismissToast();
     clearLegacySessionCaches();
     setStoredToken(null);
     setToken(null);
@@ -597,7 +633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveCfdBucket('mt5_standard');
     setActiveConnectedAccountId(null);
     setActiveTab('home');
-  }, [clearLegacySessionCaches, setActiveTab]);
+  }, [clearLegacySessionCaches, clearPendingDelayedToasts, dismissToast, setActiveTab]);
 
   // Capture oauth_token in URL hash or query after Deriv OAuth2 redirect
   useEffect(() => {
@@ -862,7 +898,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               reference: msg.data.reference,
               openMpesaChat: msg.data.openMpesaChat ?? true,
               actionTab: msg.data.actionTab || 'portfolio',
-              durationMs: msg.data.durationMs ?? 25000,
+              delayMs: msg.data.delayMs ?? 30000,
+              durationMs: msg.data.durationMs ?? 45000,
             });
             window.dispatchEvent(new CustomEvent('td:mpesa_ledger_updated', { detail: msg.data }));
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')

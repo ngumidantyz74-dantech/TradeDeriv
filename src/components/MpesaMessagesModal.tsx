@@ -348,11 +348,10 @@ export const MpesaMessagesModal: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Metadata Caption matching screenshot: ! Spam · SMS [1] · 19:41 */}
+                      {/* Clean SMS metadata caption (no Spam label) */}
                       <div className="mt-1.5 ml-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-[#7D838C]">
-                        <ShieldAlert className="w-3 h-3 opacity-80" />
                         <span>
-                          Spam &middot; SMS <span className="inline-block px-1 py-0 rounded bg-slate-200 dark:bg-[#2A2D33] text-[9.5px] font-bold">1</span> &middot; {clock}
+                          SMS <span className="inline-block px-1 py-0 rounded bg-slate-200 dark:bg-[#2A2D33] text-[9.5px] font-bold">1</span> &middot; {clock}
                         </span>
                       </div>
                     </div>

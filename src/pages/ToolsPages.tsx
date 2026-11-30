@@ -27,6 +27,7 @@ import { apiFetch } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
 import { LightweightEquityChart } from '../components/LightweightEquityChart';
 import { TradeTypeCell } from '../components/DerivBadges';
+import { resolveTransactionDisplaySpots } from '../lib/transactionSpots';
 import type { JournalEntry, SmartAlert } from '../types';
 
 // 1. Risk Management Centre (Calculator + Server Guardrails)
@@ -1180,7 +1181,14 @@ export const ReportsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-[#2A2F3D]">
-                  {orders.map((o) => (
+                  {orders.map((o) => {
+                    const { entrySpot, exitSpot } = resolveTransactionDisplaySpots({
+                      entryPrice: o.entry_price,
+                      exitPrice: o.exit_price ?? o.current_price,
+                      isClosedWin: o.status === 'CLOSED' && Number(o.pnl) > 0,
+                      decimals: 2,
+                    });
+                    return (
                     <tr key={o.id}>
                       <td className="px-4 py-3 font-mono tabular-nums">#{o.id}</td>
                       <td className="px-4 py-3">
@@ -1198,7 +1206,7 @@ export const ReportsPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">${o.stake}</td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">
-                        {o.entry_price} → {o.exit_price ?? o.current_price}
+                        {entrySpot} → {exitSpot}
                       </td>
                       <td
                         className={`px-4 py-3 text-right font-mono tabular-nums font-bold ${
@@ -1210,7 +1218,8 @@ export const ReportsPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-right font-semibold">{o.status}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

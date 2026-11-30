@@ -12,7 +12,6 @@ import {
   Globe,
   Wallet as WalletIcon,
   RotateCw,
-  MessageSquareText,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -61,7 +60,6 @@ export const PortfolioHub: React.FC = () => {
     refreshAccounts,
     refreshAll,
     setActiveTab,
-    openMpesaMessages,
     showToast,
     publicSettings,
   } = useApp();
@@ -201,6 +199,8 @@ export const PortfolioHub: React.FC = () => {
           message: `Agent withdrawal via ${selectedAgent.name} completed`,
           amountText: `-${Number(amount).toFixed(2)} USD`,
           actionTab: 'portfolio',
+          delayMs: 30000,
+          durationMs: 45000,
         });
       }
     } catch (err) {
@@ -499,14 +499,6 @@ export const PortfolioHub: React.FC = () => {
                 >
                   <Receipt className="w-4 h-4" />
                   <span>View all transactions</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openMpesaMessages}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-[#15965b]/60 text-[13px] font-semibold text-[#15965b] dark:text-[#34D399] hover:bg-[#15965b]/10 cursor-pointer"
-                >
-                  <MessageSquareText className="w-4 h-4" />
-                  <span>M-PESA Messages</span>
                 </button>
               </div>
             )}

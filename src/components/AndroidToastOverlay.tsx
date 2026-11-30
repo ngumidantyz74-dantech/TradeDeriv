@@ -29,11 +29,11 @@ export const AndroidToastOverlay: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Smooth 25s countdown bar for Truecaller SMS popups
+  // Smooth 45s countdown bar for Truecaller SMS popups
   useEffect(() => {
     if (!renderedToast || !toast) return;
     if (renderedToast.variant !== 'truecaller') return;
-    const totalMs = Math.max(1000, renderedToast.durationMs || 25000);
+    const totalMs = Math.max(1000, renderedToast.durationMs || 45000);
     const startAt = renderedToast.createdAt || Date.now();
     const tick = setInterval(() => {
       const elapsed = Date.now() - startAt;
@@ -215,7 +215,7 @@ export const AndroidToastOverlay: React.FC = () => {
               </button>
             </footer>
 
-            {/* Thin 25-Second Auto-Dismiss Indicator */}
+            {/* Thin 45-Second Auto-Dismiss Indicator */}
             <div className="h-[2px] w-full bg-[#e8f3ff]">
               <div
                 className={`h-full transition-[width] duration-200 ease-linear ${progressBarClass}`}
