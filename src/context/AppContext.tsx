@@ -37,6 +37,31 @@ export interface TradeLaunchPreset {
   quantumExpiresAt?: string;
 }
 
+export type AppToastType = 'success' | 'error' | 'info' | 'deposit' | 'withdrawal';
+
+export interface AppToastInput {
+  message: string;
+  type?: AppToastType;
+  title?: string;
+  appLabel?: string;
+  amountText?: string;
+  reference?: string;
+  actionTab?: NavTab;
+  durationMs?: number;
+}
+
+export interface AppToastPayload {
+  id: string;
+  message: string;
+  type: AppToastType;
+  title?: string;
+  appLabel?: string;
+  amountText?: string;
+  reference?: string;
+  actionTab?: NavTab;
+  createdAt: number;
+}
+
 interface AppContextValue {
   token: string | null;
   user: UserProfile | null;
@@ -99,8 +124,9 @@ interface AppContextValue {
   loginWithToken: (jwt: string) => Promise<void>;
   logout: () => void;
   launchDerivOAuth: (prompt?: 'login' | 'registration') => Promise<void>;
-  toast: { message: string; type: 'success' | 'error' | 'info' } | null;
-  showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+  toast: AppToastPayload | null;
+  showToast: (input: string | AppToastInput, type?: AppToastType) => void;
+  dismissToast: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -166,7 +192,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
   });
   const [loadingAuth, setLoadingAuth] = useState<boolean>(true);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [toast, setToast] = useState<AppToastPayload | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recentToastRefs = useRef<Map<string, number>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const directWsRef = useRef<WebSocket | null>(null);
   const directSubscribedRef = useRef<Set<string>>(new Set());
@@ -282,11 +310,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 5000);
   }, [resetHomeTaps]);
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    setToast({ message, type });
-    setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 3800);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((input: string | AppToastInput, type: AppToastType = 'info') => {
+    const opts: AppToastInput = typeof input === 'string' ? { message: input, type } : input;
+    const now = Date.now();
+    if (opts.reference) {
+      const prevAt = recentToastRefs.current.get(opts.reference) || 0;
+      if (now - prevAt < 8000) {
+        return;
+      }
+      recentToastRefs.current.set(opts.reference, now);
+      if (recentToastRefs.current.size > 40) {
+        for (const [k, ts] of recentToastRefs.current.entries()) {
+          if (now - ts > 15000) recentToastRefs.current.delete(k);
+        }
+      }
+    }
+
+    const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const nextToast: AppToastPayload = {
+      id,
+      message: opts.message,
+      type: opts.type || type || 'info',
+      title: opts.title,
+      appLabel: opts.appLabel,
+      amountText: opts.amountText,
+      reference: opts.reference,
+      actionTab: opts.actionTab,
+      createdAt: now,
+    };
+
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+
+    setToast(nextToast);
+    const timeoutMs =
+      opts.durationMs ??
+      (nextToast.type === 'deposit' || nextToast.type === 'withdrawal' ? 5800 : 4200);
+    toastTimerRef.current = setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+      toastTimerRef.current = null;
+    }, timeoutMs);
   }, []);
 
   useEffect(() => {
@@ -709,6 +782,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});
+          } else if (msg.type === 'cashier_notification' && msg.data) {
+            showToast({
+              type: msg.data.type || 'info',
+              appLabel: msg.data.appLabel,
+              title: msg.data.title,
+              message: msg.data.message,
+              amountText: msg.data.amountText,
+              reference: msg.data.reference,
+              actionTab: msg.data.actionTab || 'portfolio',
+              durationMs: 6500,
+            });
+            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
+              .then((n) => setNotifications(n.notifications || []))
+              .catch(() => {});
           } else if (msg.type === 'quantum_prediction' && msg.data) {
             window.dispatchEvent(new CustomEvent('td:quantum_prediction', { detail: msg.data }));
           }
@@ -1081,6 +1168,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         launchDerivOAuth,
         toast,
         showToast,
+        dismissToast,
       }}
     >
       {children}

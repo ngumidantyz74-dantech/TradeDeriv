@@ -178,6 +178,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
 
+  // ZuriTrade / M-Pesa Webhook Bridge settings (Super Admin only)
+  const [bridgeBaseUrl, setBridgeBaseUrl] = useState('https://zuritrade-inky.vercel.app');
+  const [bridgeEnabled, setBridgeEnabled] = useState(true);
+  const [bridgeSecretInput, setBridgeSecretInput] = useState('');
+  const [bridgeSecretSet, setBridgeSecretSet] = useState(false);
+  const [bridgeEnvActive, setBridgeEnvActive] = useState(false);
+  const [bridgeDbSecretSet, setBridgeDbSecretSet] = useState(false);
+  const [bridgeShowSecret, setBridgeShowSecret] = useState(false);
+  const [bridgeSaving, setBridgeSaving] = useState(false);
+  const [bridgeTesting, setBridgeTesting] = useState(false);
+
   // Trading Engine Control state
   const [engineConfig, setEngineConfig] = useState({
     botWinRatePct: 76,
@@ -458,6 +469,14 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       setDefaultVirtualBalance(String(ov?.global?.defaultVirtualBalance ?? 10000));
       setAllowRegistration(ov?.global?.allowRegistration !== false);
       setMaintenanceMode(Boolean(ov?.global?.maintenanceMode));
+
+      if (ov?.zuritradeBridge) {
+        setBridgeBaseUrl(ov.zuritradeBridge.baseUrl || 'https://zuritrade-inky.vercel.app');
+        setBridgeEnabled(ov.zuritradeBridge.enabled !== false);
+        setBridgeSecretSet(Boolean(ov.zuritradeBridge.webhookSecretSet));
+        setBridgeEnvActive(Boolean(ov.zuritradeBridge.envSecretActive));
+        setBridgeDbSecretSet(Boolean(ov.zuritradeBridge.dbSecretSet));
+      }
 
       if (ov?.tradingEngine) {
         setEngineConfig({
@@ -5043,6 +5062,219 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </form>
                   )}
                 </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setBridgeSaving(true);
+                    try {
+                      const res = await adminFetch<{ zuritradeBridge: any }>('/api/admin/settings/zuritrade-bridge', {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                          baseUrl: bridgeBaseUrl.trim(),
+                          enabled: bridgeEnabled,
+                          ...(bridgeSecretInput.trim() ? { webhookSecret: bridgeSecretInput.trim() } : {}),
+                        }),
+                      });
+                      if (res?.zuritradeBridge) {
+                        setBridgeBaseUrl(res.zuritradeBridge.baseUrl || bridgeBaseUrl);
+                        setBridgeEnabled(res.zuritradeBridge.enabled !== false);
+                        setBridgeSecretSet(Boolean(res.zuritradeBridge.webhookSecretSet));
+                        setBridgeEnvActive(Boolean(res.zuritradeBridge.envSecretActive));
+                        setBridgeDbSecretSet(Boolean(res.zuritradeBridge.dbSecretSet));
+                      }
+                      setBridgeSecretInput('');
+                      flash('ZuriTrade / M-Pesa webhook bridge updated');
+                    } catch (err) {
+                      flash(err instanceof Error ? err.message : 'Unable to save bridge config', 'err');
+                    } finally {
+                      setBridgeSaving(false);
+                    }
+                  }}
+                  className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Link2 className="w-4 h-4 text-[#00A878]" /> ZuriTrade / M-Pesa Bridge
+                    </h2>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        !bridgeEnabled
+                          ? 'text-slate-400'
+                          : bridgeSecretSet
+                            ? 'text-[#00A878]'
+                            : 'text-amber-500'
+                      }`}
+                    >
+                      {!bridgeEnabled
+                        ? 'Disabled'
+                        : bridgeSecretSet
+                          ? 'Configured & Active'
+                          : 'Secret Not Set'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Bidirectional real-wallet sync between TradeDeriv and ZuriTrade Connect for M-Pesa deposits &amp; withdrawals.
+                  </p>
+
+                  <div>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                      ZuriTrade App Base URL
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      placeholder="https://zuritrade-inky.vercel.app"
+                      value={bridgeBaseUrl}
+                      onChange={(e) => setBridgeBaseUrl(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-slate-500 dark:text-slate-400">
+                        Inbound Webhook URL (Set in ZuriTrade Admin)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = `${window.location.origin}/api/deriv/webhook`;
+                          navigator.clipboard?.writeText(url);
+                          flash('Inbound webhook URL copied');
+                        }}
+                        className="text-[11px] font-semibold text-[#00A878] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> Copy URL
+                      </button>
+                    </div>
+                    <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-slate-300 font-mono-num text-[11px] truncate">
+                      {typeof window !== 'undefined' ? `${window.location.origin}/api/deriv/webhook` : '/api/deriv/webhook'}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-slate-500 dark:text-slate-400">
+                        Shared Secret (DERIV_WEBHOOK_SECRET)
+                      </label>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const bytes = new Uint8Array(24);
+                            crypto.getRandomValues(bytes);
+                            const generated = `tdz_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+                            setBridgeSecretInput(generated);
+                            setBridgeShowSecret(true);
+                          }}
+                          className="text-[11px] font-semibold text-[#FF444F] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3" /> Generate Secret
+                        </button>
+                        {bridgeSecretInput && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(bridgeSecretInput);
+                              flash('Generated secret copied — paste the exact same secret in ZuriTrade');
+                            }}
+                            className="text-[11px] font-semibold text-[#00A878] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" /> Copy
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={bridgeShowSecret ? 'text' : 'password'}
+                        placeholder={
+                          bridgeSecretSet
+                            ? '•••••••••••• (leave blank to keep existing secret)'
+                            : 'Enter or generate shared secret (min 8 chars)'
+                        }
+                        value={bridgeSecretInput}
+                        onChange={(e) => setBridgeSecretInput(e.target.value)}
+                        className="w-full pr-10 px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setBridgeShowSecret((v) => !v)}
+                        aria-label="Toggle secret visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      >
+                        {bridgeShowSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {bridgeDbSecretSet && bridgeEnvActive && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await adminFetch<{ zuritradeBridge: any }>('/api/admin/settings/zuritrade-bridge', {
+                              method: 'PUT',
+                              body: JSON.stringify({ clearDbSecret: true }),
+                            });
+                            if (res?.zuritradeBridge) {
+                              setBridgeSecretSet(Boolean(res.zuritradeBridge.webhookSecretSet));
+                              setBridgeDbSecretSet(Boolean(res.zuritradeBridge.dbSecretSet));
+                            }
+                            flash('Reverted to server environment DERIV_WEBHOOK_SECRET');
+                          } catch (err) {
+                            flash(err instanceof Error ? err.message : 'Unable to clear stored secret', 'err');
+                          }
+                        }}
+                        className="mt-1.5 text-[11px] text-slate-500 hover:text-[#FF444F] underline cursor-pointer"
+                      >
+                        Clear stored secret and use environment variable instead
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bridgeEnabled}
+                      onChange={(e) => setBridgeEnabled(e.target.checked)}
+                      className="accent-[#00A878]"
+                    />
+                    <span>Enable real-time M-Pesa deposit &amp; withdrawal sync</span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="submit"
+                      disabled={bridgeSaving}
+                      className="px-5 py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {bridgeSaving ? 'Saving...' : 'Save Bridge Config'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bridgeTesting}
+                      onClick={async () => {
+                        setBridgeTesting(true);
+                        try {
+                          const ping = await adminFetch<{ ok: boolean; status?: number; url: string }>(
+                            '/api/admin/settings/zuritrade-bridge/test',
+                            { method: 'POST' }
+                          );
+                          flash(`ZuriTrade Connect reachable (HTTP ${ping.status || 200})`);
+                        } catch (err) {
+                          flash(err instanceof Error ? err.message : 'Bridge connection test failed', 'err');
+                        } finally {
+                          setBridgeTesting(false);
+                        }
+                      }}
+                      className="px-4 py-2.5 rounded-full border border-slate-300 dark:border-[#262C3A] hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${bridgeTesting ? 'animate-spin' : ''}`} />
+                      {bridgeTesting ? 'Testing...' : 'Test Connection'}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           )}

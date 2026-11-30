@@ -34,13 +34,20 @@ export const DepositSheet: React.FC<{
   onClose: () => void;
   onCompleted?: () => void;
 }> = ({ open, onClose, onCompleted }) => {
-  const { refreshAll, setActiveTab, showToast } = useApp();
+  const { user, kesRate, refreshAll, setActiveTab, showToast } = useApp();
   const [viewMore, setViewMore] = useState(false);
   const [step, setStep] = useState<'select' | 'form'>('select');
   const [selectedMethod, setSelectedMethod] = useState('USD');
   const [selectedCurrency, setSelectedCurrency] = useState('USD');
   const [amount, setAmount] = useState('50');
+  const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setPhone((prev) => prev || user?.phone || '');
+    }
+  }, [open, user?.phone]);
 
   if (!open) return null;
 
@@ -49,6 +56,9 @@ export const DepositSheet: React.FC<{
     setSelectedCurrency(curr);
     setStep('form');
   };
+
+  const isCryptoDeposit = selectedCurrency !== 'USD' || selectedMethod.toLowerCase().includes('crypto');
+  const kshEstimate = Number(amount || 0) * kesRate;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,18 +69,30 @@ export const DepositSheet: React.FC<{
     }
     setSubmitting(true);
     try {
-      await apiFetch('/api/cashier/deposit', {
+      const res = await apiFetch<{ toastNotification?: any }>('/api/cashier/deposit', {
         method: 'POST',
         body: JSON.stringify({
           amount: num,
           currency: selectedCurrency,
           method: selectedMethod,
+          phone: !isCryptoDeposit ? phone.trim() : undefined,
           accountMode: 'real',
         }),
       });
       await refreshAll();
       onCompleted?.();
-      showToast(`Deposited ${num.toFixed(2)} ${selectedCurrency} via ${selectedMethod}`, 'success');
+      if (res?.toastNotification) {
+        showToast(res.toastNotification);
+      } else {
+        showToast({
+          type: 'deposit',
+          appLabel: 'DERIV · Cashier',
+          title: 'Deposit Confirmed',
+          message: `Deposited ${num.toFixed(2)} ${selectedCurrency} via ${selectedMethod}`,
+          amountText: `+${num.toFixed(2)} ${selectedCurrency}`,
+          actionTab: 'portfolio',
+        });
+      }
       setStep('select');
       onClose();
     } catch (err) {
@@ -252,6 +274,25 @@ export const DepositSheet: React.FC<{
               </div>
             </div>
 
+            {!isCryptoDeposit && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[#9BA3B0]">
+                  <label>M-Pesa Phone Number</label>
+                  <span className="tabular-nums text-[#34D399] font-medium">
+                    ≈ KSh {Number.isFinite(kshEstimate) ? kshEstimate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                  </span>
+                </div>
+                <input
+                  type="tel"
+                  required
+                  placeholder="07XXXXXXXX"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white placeholder-[#6B7280]"
+                />
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -271,14 +312,21 @@ export const WithdrawSheet: React.FC<{
   onClose: () => void;
   onCompleted?: () => void;
 }> = ({ open, onClose, onCompleted }) => {
-  const { refreshAll, showToast } = useApp();
+  const { user, kesRate, refreshAll, showToast } = useApp();
   const [viewMore, setViewMore] = useState(false);
   const [step, setStep] = useState<'select' | 'form'>('select');
   const [selectedMethod, setSelectedMethod] = useState('USD');
   const [amount, setAmount] = useState('25');
+  const [phone, setPhone] = useState('');
   const [verifyCode, setVerifyCode] = useState('');
   const [hintCode, setHintCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setPhone((prev) => prev || user?.phone || '');
+    }
+  }, [open, user?.phone]);
 
   if (!open) return null;
 
@@ -286,6 +334,9 @@ export const WithdrawSheet: React.FC<{
     setSelectedMethod(methodName);
     setStep('form');
   };
+
+  const isCryptoWithdraw = selectedMethod.toLowerCase().includes('crypto');
+  const kshPayoutEstimate = Number(amount || 0) * kesRate;
 
   const handleRequestCode = async () => {
     try {
@@ -299,21 +350,38 @@ export const WithdrawSheet: React.FC<{
 
   const handleWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num <= 0) {
+      showToast('Enter a valid withdrawal amount', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
-      await apiFetch('/api/cashier/withdraw', {
+      const res = await apiFetch<{ toastNotification?: any }>('/api/cashier/withdraw', {
         method: 'POST',
         body: JSON.stringify({
-          amount: Number(amount),
+          amount: num,
           currency: 'USD',
           method: selectedMethod,
+          phone: !isCryptoWithdraw ? phone.trim() : undefined,
           verification_code: verifyCode,
           accountMode: 'real',
         }),
       });
       await refreshAll();
       onCompleted?.();
-      showToast(`Withdrawal of ${Number(amount).toFixed(2)} USD submitted`, 'success');
+      if (res?.toastNotification) {
+        showToast(res.toastNotification);
+      } else {
+        showToast({
+          type: 'withdrawal',
+          appLabel: 'DERIV · Cashier',
+          title: 'Withdrawal Submitted',
+          message: `Withdrawal of ${num.toFixed(2)} USD submitted via ${selectedMethod}`,
+          amountText: `-${num.toFixed(2)} USD`,
+          actionTab: 'portfolio',
+        });
+      }
       setStep('select');
       setVerifyCode('');
       setHintCode('');
@@ -467,6 +535,25 @@ export const WithdrawSheet: React.FC<{
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white"
               />
             </div>
+
+            {!isCryptoWithdraw && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[#9BA3B0]">
+                  <label>M-Pesa Recipient Number</label>
+                  <span className="tabular-nums text-[#FBBF24] font-medium">
+                    ≈ KSh {Number.isFinite(kshPayoutEstimate) ? kshPayoutEstimate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                  </span>
+                </div>
+                <input
+                  type="tel"
+                  required
+                  placeholder="07XXXXXXXX"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#111319] border border-white/10 font-mono-num text-sm text-white placeholder-[#6B7280]"
+                />
+              </div>
+            )}
 
             <div>
               <div className="flex items-center justify-between mb-1">

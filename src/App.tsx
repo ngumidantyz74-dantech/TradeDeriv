@@ -23,6 +23,7 @@ import {
 import { AdminMISPage } from './pages/AdminMISPage';
 import { DerivCircleLoader } from './components/DerivLoadingModal';
 import { AskAmyModal } from './components/AskAmyModal';
+import { AndroidToastOverlay } from './components/AndroidToastOverlay';
 import { apiFetch, sanitizeUiError } from './lib/api';
 
 const isIsolatedQuantumHost = (): boolean => {
@@ -152,7 +153,7 @@ const StandaloneQuantumLogin: React.FC = () => {
 };
 
 const MainRouter: React.FC = () => {
-  const { user, loadingAuth, activeTab, publicSettings, toast, adminGateOpen, setAdminGateOpen } = useApp();
+  const { user, loadingAuth, activeTab, publicSettings, adminGateOpen, setAdminGateOpen } = useApp();
   const quantumHostLocked = isIsolatedQuantumHost() || Boolean(publicSettings.global?.quantumIsolated);
   const envSlug = import.meta.env.VITE_ADMIN_PRIVATE_SLUG || 'pf-ops-9482';
   const privateSlug = publicSettings.global?.adminPrivateSlug || envSlug;
@@ -277,49 +278,18 @@ const MainRouter: React.FC = () => {
 
   if (isQuantumRoute || quantumHostLocked) {
     if (!user) {
-      return (
-        <>
-          <StandaloneQuantumLogin />
-          {toast && (
-            <div className="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-2xl bg-[#151820] text-white border border-[#2A2F3D] shadow-xl text-xs font-semibold">
-              {toast.message}
-            </div>
-          )}
-        </>
-      );
+      return <StandaloneQuantumLogin />;
     }
 
     return (
       <div className="min-h-screen bg-[#0B0E14] text-white flex flex-col">
         <AnalysisToolPage standalone />
-        {toast && (
-          <div
-            className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-50 px-4 py-3 rounded-xl text-white shadow-xl text-xs font-semibold border ${
-              toast.type === 'error'
-                ? 'bg-[#FF444F] border-[#E11D48]'
-                : toast.type === 'success'
-                  ? 'bg-[#0C2B21] border-[#00D084] text-[#00D084]'
-                  : 'bg-[#12161F] border-[#222938]'
-            }`}
-          >
-            {toast.message}
-          </div>
-        )}
       </div>
     );
   }
 
   if (!user) {
-    return (
-      <>
-        <LandingHero />
-        {toast && (
-          <div className="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-2xl bg-[#151820] text-white border border-[#2A2F3D] shadow-xl text-xs font-semibold">
-            {toast.message}
-          </div>
-        )}
-      </>
-    );
+    return <LandingHero />;
   }
 
   const renderTab = () => {
@@ -364,19 +334,6 @@ const MainRouter: React.FC = () => {
       {minisiteLoading && <DerivCircleLoader />}
       <AppShell>{renderTab()}</AppShell>
       <AskAmyModal />
-      {toast && (
-        <div
-          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-50 px-4 py-3 rounded-2xl text-white shadow-xl text-xs font-semibold border ${
-            toast.type === 'error'
-              ? 'bg-[#FF444F] border-[#E63946]'
-              : toast.type === 'success'
-                ? 'bg-[#00A878] border-[#00966B]'
-                : 'bg-[#151820] border-[#2A2F3D]'
-          }`}
-        >
-          {toast.message}
-        </div>
-      )}
     </>
   );
 };
@@ -384,6 +341,7 @@ const MainRouter: React.FC = () => {
 export default function App() {
   return (
     <AppProvider>
+      <AndroidToastOverlay />
       <MainRouter />
     </AppProvider>
   );

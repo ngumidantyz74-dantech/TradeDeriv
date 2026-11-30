@@ -436,6 +436,8 @@ async function bootstrapServer() {
   app.use('/api/admin/bootstrap', createSlidingRateLimiter(15 * 60 * 1000, 10, 'admin_bootstrap'));
   app.use('/api/admin/devices/enroll', createSlidingRateLimiter(15 * 60 * 1000, 15, 'admin_device_enroll'));
   app.use('/api/quantum/scan', createSlidingRateLimiter(60 * 1000, 120, 'quantum_scan'));
+  app.use('/api/deriv/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
+  app.use('/api/cashier/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
 
   // Health & Public Settings
   app.get('/api/health', async (_req, res) => {

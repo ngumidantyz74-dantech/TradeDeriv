@@ -1,9 +1,16 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { pool, query, queryOne, execute, requireDb, addNotification } from '../db.ts';
+import { pool, query, queryOne, execute, requireDb, addNotification, getSetting } from '../db.ts';
 import { randomId, decryptToken } from '../crypto.ts';
 import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
+import {
+  buildPhoneCandidates,
+  getEffectiveBridgeConfig,
+  normalizeKenyaPhone,
+  notifyZuritradeBridge,
+  verifyIncomingBridgeSecret,
+} from '../zuritrade-bridge.ts';
 
 const router = Router();
 const MAX_CASHIER_AMOUNT = 10_000_000;
@@ -257,6 +264,9 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     method = 'Mobile Money / M-Pesa',
     provider = 'doughflow',
     accountMode = 'demo',
+    phone,
+    userPhone,
+    syncBridge = true,
   } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
@@ -264,6 +274,10 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     res.status(400).json({ error: 'Deposit amount must be positive and within allowed limits' });
     return;
   }
+
+  const requestedPhone = normalizeKenyaPhone(phone ?? userPhone ?? '');
+  const methodLow = String(method || '').toLowerCase();
+  const isCryptoOnlyMethod = currency !== 'USD' || methodLow.includes('crypto');
 
   const token = await getUserAuthToken(req.user!.id);
   let cashierUrl = '';
@@ -281,20 +295,40 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     return;
   }
 
+  const globalCfg = await getSetting<{ kesRate?: number }>('global', { kesRate: 130 });
+  const kesRate = Number(globalCfg?.kesRate || 130);
+  const amountKsh = Number((amt * kesRate).toFixed(2));
+  const bridgeCfg = mode === 'real' && syncBridge !== false ? await getEffectiveBridgeConfig() : null;
+  const shouldSyncBridge = Boolean(
+    bridgeCfg && bridgeCfg.enabled && bridgeCfg.secret && !isCryptoOnlyMethod
+  );
+
   const ref = `DEP-${randomId(4).toUpperCase()}`;
   const client = await pool.connect();
   let tx: any;
   let freshUser: any;
+  let bridgeSynced = false;
+  let resolvedPhone = requestedPhone;
   try {
     await client.query('BEGIN');
     const uRes = await client.query<any>(
-      'SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+      'SELECT phone, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
       [req.user!.id]
     );
     const user = uRes.rows[0];
     if (!user) {
       await client.query('ROLLBACK');
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (!resolvedPhone) {
+      resolvedPhone = normalizeKenyaPhone(user.phone || '');
+    }
+
+    if (shouldSyncBridge && !resolvedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Please enter a valid M-Pesa phone number (e.g. 07XXXXXXXX) to complete this deposit.' });
       return;
     }
 
@@ -307,9 +341,10 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
         exchange_usdt: 0,
       });
       rw.main_usd = Number((Number(rw.main_usd || 0) + amt).toFixed(2));
+      const nextPhone = user.phone ? user.phone : resolvedPhone || '';
       const updated = await client.query<any>(
-        'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
-        [JSON.stringify(rw), req.user!.id]
+        'UPDATE users SET real_wallets_json = $1, phone = $2, updated_at = NOW() WHERE id = $3 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+        [JSON.stringify(rw), nextPhone, req.user!.id]
       );
       freshUser = updated.rows[0];
     } else {
@@ -329,19 +364,38 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
       freshUser = updated.rows[0];
     }
 
+    if (shouldSyncBridge && resolvedPhone) {
+      const bridgeRes = await notifyZuritradeBridge({
+        event: 'deposit',
+        userPhone: resolvedPhone,
+        amountUsd: amt,
+        amountKsh,
+        reference: ref,
+      });
+      if (!bridgeRes.ok) {
+        await client.query('ROLLBACK');
+        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+          error: bridgeRes.error || 'M-Pesa deposit could not be confirmed by ZuriTrade Connect.',
+        });
+        return;
+      }
+      bridgeSynced = true;
+    }
+
     const txRes = await client.query(
-      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
-       VALUES ($1, 'deposit', $2, $3, 'USD Wallet', $4, $5, $6, 'completed', $7, $8)
+      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+       VALUES ($1, 'deposit', $2, $3, $4, 'USD Wallet', $5, $6, $7, 'completed', $8, $9)
        RETURNING ${CASHIER_TX_COLS}`,
       [
         req.user!.id,
-        method,
-        provider,
+        bridgeSynced ? 'M-Pesa · NIZOR TECHNOLOGIES' : method,
+        bridgeSynced ? 'zuritrade' : provider,
+        bridgeSynced ? `M-Pesa ${resolvedPhone}` : method,
         amt,
         currency,
         ref,
         mode,
-        JSON.stringify({ cashierUrl, accountMode: mode, walletBucket: 'main_usd' }),
+        JSON.stringify({ cashierUrl, accountMode: mode, walletBucket: 'main_usd', bridgeSynced, userPhone: resolvedPhone, amountKsh }),
       ]
     );
     tx = txRes.rows[0];
@@ -362,13 +416,28 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     real_wallets: parseJsonObj(freshUser?.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
     demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, { main_usd: Number(freshUser?.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
   });
+
+  const toastNotification = {
+    type: 'deposit' as const,
+    appLabel: bridgeSynced ? 'M-PESA · NIZOR TECHNOLOGIES' : 'DERIV Cashier',
+    title: bridgeSynced ? 'Sent to NIZOR TECHNOLOGIES' : 'Deposit Confirmed',
+    message: bridgeSynced
+      ? `KSh ${amountKsh.toLocaleString()} (${amt.toFixed(2)} ${currency}) from ${resolvedPhone} credited to USD Wallet · Ref ${ref}`
+      : `${amt.toFixed(2)} ${currency} credited to USD Wallet via ${method} · Ref ${ref}`,
+    amountText: `+${amt.toFixed(2)} ${currency}`,
+    reference: ref,
+    actionTab: 'portfolio' as const,
+  };
+
+  derivWs.emitUserEvent(req.user!.id, 'cashier_notification', toastNotification);
+
   await addNotification(
     req.user!.id,
     'Deposit Processed',
-    `[${mode.toUpperCase()}] ${amt.toFixed(2)} ${currency} credited to Main USD Wallet via ${method} (Ref: ${ref})`,
+    `[${mode.toUpperCase()}] ${amt.toFixed(2)} ${currency} credited to Main USD Wallet via ${bridgeSynced ? `M-Pesa (${resolvedPhone})` : method} (Ref: ${ref})`,
     'cashier'
   );
-  res.json({ transaction: tx, cashierUrl });
+  res.json({ transaction: tx, cashierUrl, bridgeSynced, toastNotification });
 });
 
 router.post('/cashier/withdraw/request-code', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -403,7 +472,16 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
     return;
   }
-  const { amount, currency = 'USD', method = 'Bank / E-Wallet', verification_code, accountMode = 'demo' } = req.body || {};
+  const {
+    amount,
+    currency = 'USD',
+    method = 'Bank / E-Wallet',
+    verification_code,
+    accountMode = 'demo',
+    phone,
+    userPhone,
+    syncBridge = true,
+  } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
   if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
@@ -415,6 +493,10 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     res.status(503).json({ error: 'Database unavailable' });
     return;
   }
+
+  const requestedPhone = normalizeKenyaPhone(phone ?? userPhone ?? '');
+  const methodLow = String(method || '').toLowerCase();
+  const isCryptoOnlyMethod = currency !== 'USD' || methodLow.includes('crypto');
 
   const token = await getUserAuthToken(req.user!.id);
   let cashierUrl = '';
@@ -431,20 +513,40 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     }
   }
 
+  const globalCfg = await getSetting<{ kesRate?: number }>('global', { kesRate: 130 });
+  const kesRate = Number(globalCfg?.kesRate || 130);
+  const amountKsh = Number((amt * kesRate).toFixed(2));
+  const bridgeCfg = mode === 'real' && syncBridge !== false ? await getEffectiveBridgeConfig() : null;
+  const shouldSyncBridge = Boolean(
+    bridgeCfg && bridgeCfg.enabled && bridgeCfg.secret && !isCryptoOnlyMethod
+  );
+
   const ref = `WDR-${randomId(4).toUpperCase()}`;
   const client = await pool.connect();
   let tx: any;
   let freshUser: any;
+  let bridgeSynced = false;
+  let resolvedPhone = requestedPhone;
   try {
     await client.query('BEGIN');
     const uRes = await client.query<any>(
-      'SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+      'SELECT phone, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
       [req.user!.id]
     );
     const user = uRes.rows[0];
     if (!user) {
       await client.query('ROLLBACK');
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (!resolvedPhone) {
+      resolvedPhone = normalizeKenyaPhone(user.phone || '');
+    }
+
+    if (shouldSyncBridge && !resolvedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Please enter a valid M-Pesa phone number (e.g. 07XXXXXXXX) to receive your payout.' });
       return;
     }
 
@@ -465,9 +567,10 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
         return;
       }
       rw.main_usd = Number(Math.max(0, avail - amt).toFixed(2));
+      const nextPhone = user.phone ? user.phone : resolvedPhone || '';
       const updated = await client.query<any>(
-        'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
-        [JSON.stringify(rw), req.user!.id]
+        'UPDATE users SET real_wallets_json = $1, phone = $2, updated_at = NOW() WHERE id = $3 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+        [JSON.stringify(rw), nextPhone, req.user!.id]
       );
       freshUser = updated.rows[0];
     } else {
@@ -495,11 +598,38 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       freshUser = updated.rows[0];
     }
 
+    if (shouldSyncBridge && resolvedPhone) {
+      const bridgeRes = await notifyZuritradeBridge({
+        event: 'withdraw',
+        userPhone: resolvedPhone,
+        amountUsd: amt,
+        reference: ref,
+      });
+      if (!bridgeRes.ok) {
+        await client.query('ROLLBACK');
+        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+          error: bridgeRes.error || 'M-Pesa payout failed on ZuriTrade Connect.',
+        });
+        return;
+      }
+      bridgeSynced = true;
+    }
+
     const txRes = await client.query(
-      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, amount, currency, reference_id, status, account_mode, metadata_json)
-       VALUES ($1, 'withdrawal', $2, 'deriv', 'USD Wallet', $3, $4, $5, 'completed', $6, $7)
+      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+       VALUES ($1, 'withdrawal', $2, $3, 'USD Wallet', $4, $5, $6, $7, 'completed', $8, $9)
        RETURNING ${CASHIER_TX_COLS}`,
-      [req.user!.id, method, amt, currency, ref, mode, JSON.stringify({ cashierUrl, accountMode: mode, walletBucket: 'main_usd' })]
+      [
+        req.user!.id,
+        bridgeSynced ? 'M-Pesa · NIZOR TECHNOLOGIES' : method,
+        bridgeSynced ? 'zuritrade' : 'deriv',
+        bridgeSynced ? `M-Pesa ${resolvedPhone}` : method,
+        amt,
+        currency,
+        ref,
+        mode,
+        JSON.stringify({ cashierUrl, accountMode: mode, walletBucket: 'main_usd', bridgeSynced, userPhone: resolvedPhone, amountKsh }),
+      ]
     );
     tx = txRes.rows[0];
     await client.query('COMMIT');
@@ -519,13 +649,28 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     real_wallets: parseJsonObj(freshUser?.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
     demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, { main_usd: Number(freshUser?.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
   });
+
+  const toastNotification = {
+    type: 'withdrawal' as const,
+    appLabel: bridgeSynced ? 'M-PESA · NIZOR TECHNOLOGIES' : 'DERIV Cashier',
+    title: bridgeSynced ? 'You have received from NIZOR TECHNOLOGIES' : 'Withdrawal Submitted',
+    message: bridgeSynced
+      ? `KSh ${amountKsh.toLocaleString()} (${amt.toFixed(2)} ${currency}) sent to M-Pesa ${resolvedPhone} · Ref ${ref}`
+      : `${amt.toFixed(2)} ${currency} withdrawn from USD Wallet via ${method} · Ref ${ref}`,
+    amountText: `-${amt.toFixed(2)} ${currency}`,
+    reference: ref,
+    actionTab: 'portfolio' as const,
+  };
+
+  derivWs.emitUserEvent(req.user!.id, 'cashier_notification', toastNotification);
+
   await addNotification(
     req.user!.id,
     'Withdrawal Submitted',
-    `[${mode.toUpperCase()}] ${amt.toFixed(2)} ${currency} withdrawn from Main USD Wallet via ${method} (Ref: ${ref})`,
+    `[${mode.toUpperCase()}] ${amt.toFixed(2)} ${currency} withdrawn from Main USD Wallet via ${bridgeSynced ? `M-Pesa (${resolvedPhone})` : method} (Ref: ${ref})`,
     'cashier'
   );
-  res.json({ transaction: tx, cashierUrl });
+  res.json({ transaction: tx, cashierUrl, bridgeSynced, toastNotification });
 });
 
 router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -875,7 +1020,16 @@ router.get('/cashier/payment-agents', requireDb, requireAuth, async (req: AuthRe
 });
 
 router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const { paymentagent_loginid, amount, currency = 'USD', verification_code, accountMode = 'demo' } = req.body || {};
+  const {
+    paymentagent_loginid,
+    amount,
+    currency = 'USD',
+    verification_code,
+    accountMode = 'demo',
+    phone,
+    userPhone,
+    syncBridge = true,
+  } = req.body || {};
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const amt = Number(amount);
   if (!paymentagent_loginid || !Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
@@ -888,20 +1042,39 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     return;
   }
 
+  const requestedPhone = normalizeKenyaPhone(phone ?? userPhone ?? '');
+  const globalCfg = await getSetting<{ kesRate?: number }>('global', { kesRate: 130 });
+  const kesRate = Number(globalCfg?.kesRate || 130);
+  const amountKsh = Number((amt * kesRate).toFixed(2));
+  const bridgeCfg = mode === 'real' && syncBridge !== false ? await getEffectiveBridgeConfig() : null;
+  const shouldSyncBridge = Boolean(bridgeCfg && bridgeCfg.enabled && bridgeCfg.secret);
+
   const ref = `PAW-${randomId(4).toUpperCase()}`;
   const client = await pool.connect();
   let tx: any;
   let freshUser: any;
+  let bridgeSynced = false;
+  let resolvedPhone = requestedPhone;
   try {
     await client.query('BEGIN');
     const uRes = await client.query<any>(
-      'SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+      'SELECT phone, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
       [req.user!.id]
     );
     const user = uRes.rows[0];
     if (!user) {
       await client.query('ROLLBACK');
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (!resolvedPhone) {
+      resolvedPhone = normalizeKenyaPhone(user.phone || '');
+    }
+
+    if (shouldSyncBridge && !resolvedPhone) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Please enter a valid M-Pesa phone number (e.g. 07XXXXXXXX) for Payment Agent payout.' });
       return;
     }
 
@@ -916,9 +1089,10 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
         return;
       }
       rw.main_usd = Number(Math.max(0, avail - amt).toFixed(2));
+      const nextPhone = user.phone ? user.phone : resolvedPhone || '';
       const updated = await client.query<any>(
-        'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
-        [JSON.stringify(rw), req.user!.id]
+        'UPDATE users SET real_wallets_json = $1, phone = $2, updated_at = NOW() WHERE id = $3 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+        [JSON.stringify(rw), nextPhone, req.user!.id]
       );
       freshUser = updated.rows[0];
     } else {
@@ -940,11 +1114,37 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
       freshUser = updated.rows[0];
     }
 
+    if (shouldSyncBridge && resolvedPhone) {
+      const bridgeRes = await notifyZuritradeBridge({
+        event: 'withdraw',
+        userPhone: resolvedPhone,
+        amountUsd: amt,
+        reference: ref,
+      });
+      if (!bridgeRes.ok) {
+        await client.query('ROLLBACK');
+        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+          error: bridgeRes.error || 'Agent payout failed on ZuriTrade Connect.',
+        });
+        return;
+      }
+      bridgeSynced = true;
+    }
+
     const txRes = await client.query(
-      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode)
-       VALUES ($1, 'withdrawal', 'Payment Agent (M-Pesa)', 'paymentagent', 'USD Wallet', $2, $3, $4, $5, 'completed', $6)
+      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+       VALUES ($1, 'withdrawal', 'Payment Agent (M-Pesa)', $2, 'USD Wallet', $3, $4, $5, $6, 'completed', $7, $8)
        RETURNING ${CASHIER_TX_COLS}`,
-      [req.user!.id, paymentagent_loginid, amt, currency, ref, mode]
+      [
+        req.user!.id,
+        bridgeSynced ? 'zuritrade' : 'paymentagent',
+        bridgeSynced ? `M-Pesa ${resolvedPhone} (${paymentagent_loginid})` : paymentagent_loginid,
+        amt,
+        currency,
+        ref,
+        mode,
+        JSON.stringify({ paymentagent_loginid, bridgeSynced, userPhone: resolvedPhone, amountKsh, accountMode: mode, walletBucket: 'main_usd' }),
+      ]
     );
     tx = txRes.rows[0];
     await client.query('COMMIT');
@@ -984,7 +1184,28 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     real_wallets: parseJsonObj(freshUser?.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
     demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, { main_usd: Number(freshUser?.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
   });
-  res.json({ transaction: tx });
+
+  const toastNotification = {
+    type: 'withdrawal' as const,
+    appLabel: bridgeSynced ? 'M-PESA · NIZOR TECHNOLOGIES' : 'DERIV Cashier',
+    title: bridgeSynced ? 'You have received from NIZOR TECHNOLOGIES' : 'Agent Payout Completed',
+    message: bridgeSynced
+      ? `KSh ${amountKsh.toLocaleString()} (${amt.toFixed(2)} ${currency}) sent via Agent ${paymentagent_loginid} to ${resolvedPhone} · Ref ${ref}`
+      : `${amt.toFixed(2)} ${currency} withdrawn via Agent ${paymentagent_loginid} · Ref ${ref}`,
+    amountText: `-${amt.toFixed(2)} ${currency}`,
+    reference: ref,
+    actionTab: 'portfolio' as const,
+  };
+
+  derivWs.emitUserEvent(req.user!.id, 'cashier_notification', toastNotification);
+
+  await addNotification(
+    req.user!.id,
+    'Payment Agent Withdrawal',
+    `[${mode.toUpperCase()}] ${amt.toFixed(2)} ${currency} withdrawn via Agent ${paymentagent_loginid}${bridgeSynced ? ` to M-Pesa (${resolvedPhone})` : ''} (Ref: ${ref})`,
+    'cashier'
+  );
+  res.json({ transaction: tx, bridgeSynced, toastNotification });
 });
 
 router.get('/cashier/p2p/adverts', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -1108,5 +1329,260 @@ router.post('/cashier/p2p/orders', requireDb, requireAuth, async (req: AuthReque
   });
   res.json({ order });
 });
+
+async function requireWebhookSecret(req: AuthRequest, res: any, next: any) {
+  const authCheck = await verifyIncomingBridgeSecret(req.get('x-deriv-secret'));
+  if (!authCheck.ok) {
+    res.status(401).json({ error: authCheck.reason || 'Unauthorized webhook secret' });
+    return;
+  }
+  next();
+}
+
+async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
+  const rawBody = req.body || {};
+  const rawEvent = String(rawBody.event || rawBody.type || '').trim().toLowerCase();
+  const normalizedEvent: 'deposit' | 'withdraw' | null =
+    rawEvent === 'deposit'
+      ? 'deposit'
+      : rawEvent === 'withdraw' || rawEvent === 'withdrawal'
+        ? 'withdraw'
+        : null;
+
+  if (!normalizedEvent) {
+    res.status(400).json({ error: 'Invalid event type. Expected "deposit" or "withdraw".' });
+    return;
+  }
+
+  if (!pool) {
+    res.status(503).json({ error: 'Database unavailable' });
+    return;
+  }
+
+  const globalCfg = await getSetting<{ kesRate?: number }>('global', { kesRate: 130 });
+  const kesRate = Number(globalCfg?.kesRate || 130);
+
+  const rawUsd = Number(rawBody.amountUsd ?? rawBody.amount_usd ?? rawBody.amount ?? 0);
+  const rawKsh = Number(rawBody.amountKsh ?? rawBody.amount_ksh ?? 0);
+  const amtUsd =
+    Number.isFinite(rawUsd) && rawUsd > 0
+      ? Number(rawUsd.toFixed(2))
+      : Number.isFinite(rawKsh) && rawKsh > 0
+        ? Number((rawKsh / kesRate).toFixed(2))
+        : 0;
+
+  if (!Number.isFinite(amtUsd) || amtUsd <= 0 || amtUsd > MAX_CASHIER_AMOUNT) {
+    res.status(400).json({ error: 'Valid positive amountUsd or amountKsh is required.' });
+    return;
+  }
+
+  const resolvedKsh =
+    Number.isFinite(rawKsh) && rawKsh > 0
+      ? Number(rawKsh.toFixed(2))
+      : Number((amtUsd * kesRate).toFixed(2));
+
+  const incomingPhone = String(rawBody.userPhone ?? rawBody.phone ?? '').trim();
+  const normalizedPhone = normalizeKenyaPhone(incomingPhone);
+  const incomingEmail = String(rawBody.userEmail ?? rawBody.email ?? '').trim().toLowerCase();
+  const incomingUserId = Number(rawBody.userId ?? rawBody.user_id ?? 0);
+  const customRef = String(rawBody.reference || '').trim().slice(0, 80);
+  const ref = customRef || `ZUR-${normalizedEvent === 'deposit' ? 'DEP' : 'WDR'}-${randomId(4).toUpperCase()}`;
+
+  const client = await pool.connect();
+  let targetUserId = 0;
+  let tx: any = null;
+  let freshUser: any = null;
+  let nextMainUsd = 0;
+
+  try {
+    await client.query('BEGIN');
+
+    if (customRef) {
+      const existingTx = await client.query(
+        `SELECT ${CASHIER_TX_COLS} FROM cashier_transactions WHERE reference_id = $1 LIMIT 1`,
+        [customRef]
+      );
+      if (existingTx.rows[0]) {
+        await client.query('COMMIT');
+        res.json({ ok: true, duplicate: true, reference: customRef, transaction: existingTx.rows[0] });
+        return;
+      }
+    }
+
+    let userRow: any = null;
+    if (Number.isSafeInteger(incomingUserId) && incomingUserId > 0) {
+      const r = await client.query<any>(
+        `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
+         FROM users WHERE id = $1 AND role NOT IN ('admin', 'owner') LIMIT 1 FOR UPDATE`,
+        [incomingUserId]
+      );
+      userRow = r.rows[0] || null;
+    } else if (incomingPhone) {
+      const { rawCandidates, digitCandidates } = buildPhoneCandidates(incomingPhone);
+      const r = await client.query<any>(
+        `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
+         FROM users
+         WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
+           AND role NOT IN ('admin', 'owner')
+         ORDER BY id ASC LIMIT 1 FOR UPDATE`,
+        [rawCandidates, digitCandidates]
+      );
+      userRow = r.rows[0] || null;
+    } else if (incomingEmail) {
+      const r = await client.query<any>(
+        `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
+         FROM users WHERE LOWER(email) = $1 AND role NOT IN ('admin', 'owner') LIMIT 1 FOR UPDATE`,
+        [incomingEmail]
+      );
+      userRow = r.rows[0] || null;
+    } else {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'userPhone, userEmail, or userId is required.' });
+      return;
+    }
+
+    if (!userRow) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: 'No matching trader account found for this phone number or user.' });
+      return;
+    }
+
+    if (userRow.status && userRow.status !== 'active') {
+      await client.query('ROLLBACK');
+      res.status(403).json({ error: 'Trader account is currently suspended or inactive.' });
+      return;
+    }
+
+    targetUserId = Number(userRow.id);
+    const rw = parseJsonObj(userRow.real_wallets_json, {
+      main_usd: 0,
+      options: 0,
+      mt5_standard: 0,
+      mt5_gold: 0,
+      exchange_usdt: 0,
+    });
+    const currentMain = Number(rw.main_usd || 0);
+
+    if (normalizedEvent === 'withdraw' && currentMain + 1e-9 < amtUsd) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Insufficient Real Main USD Wallet balance ($${currentMain.toFixed(2)} available).`,
+      });
+      return;
+    }
+
+    nextMainUsd =
+      normalizedEvent === 'deposit'
+        ? Number((currentMain + amtUsd).toFixed(2))
+        : Number(Math.max(0, currentMain - amtUsd).toFixed(2));
+    rw.main_usd = nextMainUsd;
+
+    const savedPhone = userRow.phone ? userRow.phone : normalizedPhone || '';
+    const updated = await client.query<any>(
+      'UPDATE users SET real_wallets_json = $1, phone = $2, updated_at = NOW() WHERE id = $3 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+      [JSON.stringify(rw), savedPhone, targetUserId]
+    );
+    freshUser = updated.rows[0];
+
+    const phoneLabel = normalizedPhone || savedPhone || incomingPhone || userRow.email;
+    const txRes = await client.query(
+      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+       VALUES ($1, $2, 'M-Pesa · NIZOR TECHNOLOGIES', 'zuritrade', $3, $4, $5, 'USD', $6, 'completed', 'real', $7)
+       RETURNING ${CASHIER_TX_COLS}`,
+      [
+        targetUserId,
+        normalizedEvent === 'deposit' ? 'deposit' : 'withdrawal',
+        normalizedEvent === 'deposit' ? `M-Pesa ${phoneLabel}` : 'USD Wallet',
+        normalizedEvent === 'deposit' ? 'USD Wallet' : `M-Pesa ${phoneLabel}`,
+        amtUsd,
+        ref,
+        JSON.stringify({
+          source: 'zuritrade_webhook',
+          event: normalizedEvent,
+          userPhone: phoneLabel,
+          amountKsh: resolvedKsh,
+          amountUsd: amtUsd,
+          accountMode: 'real',
+          walletBucket: 'main_usd',
+        }),
+      ]
+    );
+    tx = txRes.rows[0];
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Webhook processing failed' });
+    return;
+  } finally {
+    client.release();
+  }
+
+  invalidateAuthUserCache(targetUserId);
+  derivWs.emitUserEvent(targetUserId, 'balance_updated', {
+    mode: 'real',
+    amount: normalizedEvent === 'deposit' ? amtUsd : -amtUsd,
+    virtual_workspace_balance: freshUser?.virtual_workspace_balance,
+    real_wallets: parseJsonObj(freshUser?.real_wallets_json, {
+      main_usd: nextMainUsd,
+      options: 0,
+      mt5_standard: 0,
+      mt5_gold: 0,
+      exchange_usdt: 0,
+    }),
+    demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, {
+      main_usd: Number(freshUser?.virtual_workspace_balance ?? 0),
+      options: 0,
+      mt5_standard: 0,
+      mt5_gold: 0,
+      exchange_usdt: 0,
+    }),
+  });
+
+  const phoneDisplay = normalizedPhone || incomingPhone || 'M-Pesa';
+  const toastNotification =
+    normalizedEvent === 'deposit'
+      ? {
+          type: 'deposit' as const,
+          appLabel: 'M-PESA · NIZOR TECHNOLOGIES',
+          title: 'Sent to NIZOR TECHNOLOGIES',
+          message: `KSh ${resolvedKsh.toLocaleString()} (${amtUsd.toFixed(2)} USD) from ${phoneDisplay} received in Deriv USD Wallet · Ref ${ref}`,
+          amountText: `+${amtUsd.toFixed(2)} USD`,
+          reference: ref,
+          actionTab: 'portfolio' as const,
+        }
+      : {
+          type: 'withdrawal' as const,
+          appLabel: 'M-PESA · NIZOR TECHNOLOGIES',
+          title: 'You have received from NIZOR TECHNOLOGIES',
+          message: `KSh ${resolvedKsh.toLocaleString()} (${amtUsd.toFixed(2)} USD) transferred from Deriv USD Wallet to ${phoneDisplay} · Ref ${ref}`,
+          amountText: `-${amtUsd.toFixed(2)} USD`,
+          reference: ref,
+          actionTab: 'portfolio' as const,
+        };
+
+  derivWs.emitUserEvent(targetUserId, 'cashier_notification', toastNotification);
+
+  await addNotification(
+    targetUserId,
+    normalizedEvent === 'deposit' ? 'M-Pesa Deposit Received' : 'M-Pesa Withdrawal Sent',
+    normalizedEvent === 'deposit'
+      ? `[REAL] KSh ${resolvedKsh.toLocaleString()} (${amtUsd.toFixed(2)} USD) deposited from M-Pesa ${phoneDisplay} (Ref: ${ref})`
+      : `[REAL] ${amtUsd.toFixed(2)} USD (KSh ${resolvedKsh.toLocaleString()}) withdrawn to M-Pesa ${phoneDisplay} (Ref: ${ref})`,
+    'cashier'
+  );
+
+  res.json({
+    ok: true,
+    event: normalizedEvent,
+    reference: ref,
+    amountUsd: amtUsd,
+    amountKsh: resolvedKsh,
+    balanceUsd: nextMainUsd,
+    transaction: tx,
+  });
+}
+
+router.post('/deriv/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
+router.post('/cashier/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
 
 export default router;

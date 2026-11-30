@@ -77,6 +77,8 @@ export const config = {
 
   quantumDomain: rawQuantumDomain,
   mainSiteDomain: rawMainSiteDomain,
+  derivWebhookSecret: (process.env.DERIV_WEBHOOK_SECRET || '').trim(),
+  zuritradeWebhookUrl: (process.env.ZURITRADE_WEBHOOK_URL || 'https://zuritrade-inky.vercel.app').trim().replace(/\/+$/, ''),
   allowedHosts: (process.env.ALLOWED_HOSTS || '')
     .split(',')
     .map((s) => s.trim())

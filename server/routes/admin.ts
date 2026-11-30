@@ -32,6 +32,11 @@ import { invalidateInstrumentsCache } from './market.ts';
 import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
 import {
+  getEffectiveBridgeConfig,
+  pingZuritradeBridge,
+  saveBridgeConfig,
+} from '../zuritrade-bridge.ts';
+import {
   validateAndParseAnnouncementAttachments,
   broadcastAnnouncementEmailsToRegisteredUsers,
 } from '../announcement-email.ts';
@@ -688,6 +693,7 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
       })
     : null;
   const announcements = canViewSettings ? await getSetting<{ items?: any[] }>('announcements', { items: [] }) : { items: [] };
+  const bridgeCfg = ctx.isSuperAdmin ? await getEffectiveBridgeConfig() : null;
 
   const canViewQuantum = hasPermission(ctx, 'reports.view') || hasPermission(ctx, 'dashboard.view');
   const quantumAnalytics = canViewQuantum ? await buildAdminQuantumAnalytics(kpiScopeWhere, kpiParams) : null;
@@ -719,6 +725,16 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
     commissions,
     tradingEngine,
     announcements: announcements.items || [],
+    zuritradeBridge: bridgeCfg
+      ? {
+          baseUrl: bridgeCfg.baseUrl,
+          enabled: bridgeCfg.enabled,
+          webhookSecretSet: Boolean(bridgeCfg.secret),
+          dbSecretSet: bridgeCfg.dbSecretSet,
+          envSecretActive: bridgeCfg.envSecretActive,
+          webhookPath: '/api/deriv/webhook',
+        }
+      : null,
   });
 });
 
@@ -776,6 +792,50 @@ router.put('/admin/settings/global', requireDb, requireAdmin, requireSuperAdmin,
   await setSetting('global', updated);
   await logAdminAction(req.user!.id, 'update_global_settings', 'application_settings', 'global', updated);
   res.json({ global: updated });
+});
+
+router.put('/admin/settings/zuritrade-bridge', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const { baseUrl, webhookSecret, clearDbSecret, enabled } = req.body || {};
+  try {
+    const saved = await saveBridgeConfig({
+      baseUrl: baseUrl !== undefined ? String(baseUrl) : undefined,
+      webhookSecret: webhookSecret !== undefined ? String(webhookSecret) : undefined,
+      clearDbSecret: Boolean(clearDbSecret),
+      enabled: enabled !== undefined ? Boolean(enabled) : undefined,
+    });
+    await logAdminAction(req.user!.id, 'update_zuritrade_bridge', 'application_settings', 'zuritrade_bridge', {
+      baseUrl: saved.baseUrl,
+      enabled: saved.enabled,
+      webhookSecretUpdated: Boolean(webhookSecret && String(webhookSecret).trim()),
+      clearDbSecret: Boolean(clearDbSecret),
+    });
+    res.json({
+      zuritradeBridge: {
+        baseUrl: saved.baseUrl,
+        enabled: saved.enabled,
+        webhookSecretSet: Boolean(saved.secret),
+        dbSecretSet: saved.dbSecretSet,
+        envSecretActive: saved.envSecretActive,
+        webhookPath: '/api/deriv/webhook',
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save ZuriTrade bridge config' });
+  }
+});
+
+router.post('/admin/settings/zuritrade-bridge/test', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ping = await pingZuritradeBridge();
+  await logAdminAction(req.user!.id, 'test_zuritrade_bridge', 'application_settings', 'zuritrade_bridge', {
+    url: ping.url,
+    ok: ping.ok,
+    status: ping.status,
+  });
+  if (!ping.ok) {
+    res.status(502).json({ error: ping.error || 'Unable to reach ZuriTrade Connect', ...ping });
+    return;
+  }
+  res.json(ping);
 });
 
 router.get('/admin/settings/trading-engine', requireDb, requireAdmin, requirePermission('engine.manage'), async (_req, res) => {

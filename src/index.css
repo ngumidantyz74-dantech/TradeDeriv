@@ -121,3 +121,9 @@
   animation: deriv-bar-pulse 1.1s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .android-toast-card {
+    transition: none !important;
+  }
+}
+

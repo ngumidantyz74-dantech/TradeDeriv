@@ -85,10 +85,17 @@ export const PortfolioHub: React.FC = () => {
   const [selectedAdvert, setSelectedAdvert] = useState<P2PAdvert | null>(null);
 
   const [amount, setAmount] = useState('100');
+  const [agentPhone, setAgentPhone] = useState('');
   const [verifyCode, setVerifyCode] = useState('');
   const [hintCode, setHintCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
+
+  useEffect(() => {
+    if (user?.phone && !agentPhone) {
+      setAgentPhone(user.phone);
+    }
+  }, [user?.phone, agentPhone]);
 
   // Portfolio hub always operates strictly on Real accounts (completely separated from Demo)
   const loadPortfolioData = useCallback(async () => {
@@ -175,19 +182,31 @@ export const PortfolioHub: React.FC = () => {
     if (!selectedAgent) return;
     setSubmitting(true);
     try {
-      await apiFetch('/api/cashier/payment-agents/withdraw', {
+      const res = await apiFetch<{ toastNotification?: any }>('/api/cashier/payment-agents/withdraw', {
         method: 'POST',
         body: JSON.stringify({
           paymentagent_loginid: selectedAgent.paymentagent_loginid,
           amount: Number(amount),
           currency: 'USD',
+          phone: agentPhone.trim() || undefined,
           verification_code: verifyCode,
           accountMode: 'real',
         }),
       });
       await Promise.all([refreshAll(), loadPortfolioData()]);
       setModal(null);
-      showToast(`Agent withdrawal via ${selectedAgent.name} completed`, 'success');
+      if (res?.toastNotification) {
+        showToast(res.toastNotification);
+      } else {
+        showToast({
+          type: 'withdrawal',
+          appLabel: 'DERIV · Cashier',
+          title: 'Agent Payout Completed',
+          message: `Agent withdrawal via ${selectedAgent.name} completed`,
+          amountText: `-${Number(amount).toFixed(2)} USD`,
+          actionTab: 'portfolio',
+        });
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Agent withdrawal failed', 'error');
     } finally {
@@ -731,6 +750,22 @@ export const PortfolioHub: React.FC = () => {
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 font-mono-num text-sm"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">M-Pesa Recipient Number</label>
+                    <span className="text-[11px] font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                      ≈ KSh {(Number(amount || 0) * kesRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="07XXXXXXXX"
+                    value={agentPhone}
+                    onChange={(e) => setAgentPhone(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 font-mono-num text-sm"
                   />
                 </div>
                 <div>
