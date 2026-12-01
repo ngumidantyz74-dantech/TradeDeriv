@@ -32,6 +32,22 @@ import {
   OptionsSquareBadge,
 } from './DerivBadges';
 
+interface MpesaLimitsInfo {
+  reachable: boolean;
+  phone?: string | null;
+  kesRate: number;
+  mpesaBalance: number | null;
+  mpesaBalanceCapKsh: number;
+  maxSingleTxKsh: number;
+  dailyLimitKsh: number;
+  dailyUsedKsh: number;
+  remainingReceivableKsh: number | null;
+  remainingDailySendKsh: number;
+  minWithdrawUsd: number;
+  maxWithdrawUsd: number;
+  minDepositKsh: number;
+}
+
 interface MpesaDepositPreview {
   promptTitle: string;
   merchantName: string;
@@ -46,7 +62,17 @@ interface MpesaDepositPreview {
   transactionCostKsh: number;
   totalDebitKsh: number;
   currentMpesaBalanceKsh: number | null;
+  mpesaBalance?: number | null;
   projectedMpesaBalanceKsh: number | null;
+  mpesaBalanceCapKsh?: number;
+  maxSingleTxKsh?: number;
+  dailyLimitKsh?: number;
+  dailyUsedKsh?: number;
+  remainingReceivableKsh?: number | null;
+  remainingDailySendKsh?: number;
+  minWithdrawUsd?: number;
+  maxWithdrawUsd?: number;
+  minDepositKsh?: number;
   dailyLimitRemaining: number;
   currentDerivUsd: number;
   projectedDerivUsd: number;
@@ -240,6 +266,9 @@ export const DepositSheet: React.FC<{
   const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [mpesaLimits, setMpesaLimits] = useState<MpesaLimitsInfo | null>(null);
+  const [limitsLoading, setLimitsLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [pinPrompt, setPinPrompt] = useState<MpesaDepositPreview | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -253,8 +282,10 @@ export const DepositSheet: React.FC<{
   } | null>(null);
 
   const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
-  const minKsh = 5 * effectiveRate;
-  const maxKsh = 1800 * effectiveRate;
+  const minKsh = mpesaLimits?.minDepositKsh ?? 10;
+  const maxKsh = mpesaLimits?.maxSingleTxKsh ?? 250000;
+  const dailyLimitKsh = mpesaLimits?.dailyLimitKsh ?? 500000;
+  const remainingDailySendKsh = mpesaLimits?.remainingDailySendKsh ?? dailyLimitKsh;
 
   useEffect(() => {
     setLiveKesRate(kesRate);
@@ -262,9 +293,10 @@ export const DepositSheet: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setPhone('');
+      setPhone(user?.phone || '');
       setAmountUsd('');
       setAmountKesInput('');
+      setFormError(null);
       setPendingTxId('');
       setCompletedInfo(null);
       apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
@@ -279,6 +311,9 @@ export const DepositSheet: React.FC<{
       setPhone('');
       setAmountUsd('');
       setAmountKesInput('');
+      setMpesaLimits(null);
+      setLimitsLoading(false);
+      setFormError(null);
       setPinPrompt(null);
       setPinInput('');
       setPinError(null);
@@ -287,16 +322,49 @@ export const DepositSheet: React.FC<{
       setCompletedInfo(null);
       setStep('select');
     }
-  }, [open]);
+  }, [open, user?.phone]);
+
+  useEffect(() => {
+    if (!open || step !== 'form') return;
+    if (selectedCurrency !== 'USD' || selectedMethod.toLowerCase().includes('crypto')) return;
+    const candidatePhone = (phone.trim() || user?.phone || '').trim();
+    const digits = candidatePhone.replace(/[^\d]/g, '');
+    let cancelled = false;
+    const delayMs = digits.length >= 9 && candidatePhone !== (user?.phone || '').trim() ? 360 : 0;
+
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setLimitsLoading(true);
+      const qs = digits.length >= 9 ? `?phone=${encodeURIComponent(candidatePhone)}` : '';
+      apiFetch<MpesaLimitsInfo>(`/api/cashier/mpesa/limits${qs}`)
+        .then((res) => {
+          if (cancelled) return;
+          setMpesaLimits(res);
+          if (Number.isFinite(Number(res.kesRate)) && Number(res.kesRate) > 0) {
+            setLiveKesRate(Number(res.kesRate));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLimitsLoading(false);
+        });
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, step, selectedCurrency, selectedMethod, phone, user?.phone]);
 
   if (!open) return null;
 
   const openForm = (methodName: string, curr = 'USD') => {
     setSelectedMethod(methodName);
     setSelectedCurrency(curr);
-    setPhone('');
+    setPhone(user?.phone || '');
     setAmountUsd('');
     setAmountKesInput('');
+    setFormError(null);
     setPinPrompt(null);
     setPinInput('');
     setPinError(null);
@@ -314,6 +382,7 @@ export const DepositSheet: React.FC<{
 
   const handleUsdChange = (val: string) => {
     setAmountUsd(val);
+    if (formError) setFormError(null);
     const parsed = Number(val);
     if (Number.isFinite(parsed) && parsed > 0) {
       setAmountKesInput((parsed * effectiveRate).toFixed(2).replace(/\.00$/, ''));
@@ -324,6 +393,7 @@ export const DepositSheet: React.FC<{
 
   const handleKesChange = (val: string) => {
     setAmountKesInput(val);
+    if (formError) setFormError(null);
     const parsed = Number(val);
     if (Number.isFinite(parsed) && parsed > 0 && effectiveRate > 0) {
       setAmountUsd((parsed / effectiveRate).toFixed(2));
@@ -336,6 +406,7 @@ export const DepositSheet: React.FC<{
     const num = Number(amountUsd);
     setSubmitting(true);
     setPinError(null);
+    setFormError(null);
     try {
       const res = await apiFetch<{
         transaction?: { reference_id?: string };
@@ -391,6 +462,8 @@ export const DepositSheet: React.FC<{
       const msg = err instanceof Error ? err.message : 'Deposit failed';
       if (pinPrompt) {
         setPinError(msg);
+      } else {
+        setFormError(msg);
       }
       showToast(msg, 'error');
     } finally {
@@ -400,9 +473,12 @@ export const DepositSheet: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const num = Number(amountUsd);
     if (!Number.isFinite(num) || num <= 0) {
-      showToast('Enter a valid deposit amount', 'error');
+      const msg = 'Enter a valid deposit amount';
+      setFormError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (isCryptoDeposit) {
@@ -412,7 +488,33 @@ export const DepositSheet: React.FC<{
 
     const activePhone = phone.trim();
     if (!activePhone) {
-      showToast('Enter your registered M-Pesa phone number to continue.', 'error');
+      const msg = 'Enter your registered M-Pesa phone number to continue.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    const kshEntered = Number(amountKesInput);
+    const kshToCheck = Number.isFinite(kshEntered) && kshEntered > 0 ? kshEntered : kshEstimate;
+    const feeToCheck = estimateMpesaFeeKsh(kshToCheck);
+    const totalDebitToCheck = Number((kshToCheck + feeToCheck).toFixed(2));
+
+    if (kshToCheck + 1e-6 < minKsh) {
+      const msg = `Minimum M-PESA deposit is KSH ${minKsh.toLocaleString('en-US')}.`;
+      setFormError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (kshToCheck > maxKsh + 1e-6) {
+      const msg = `Single M-PESA deposit cannot exceed KSH ${maxKsh.toLocaleString('en-US')}.`;
+      setFormError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (mpesaLimits && totalDebitToCheck > mpesaLimits.remainingDailySendKsh + 1e-6) {
+      const msg = `Deposit plus M-PESA fee (KSH ${totalDebitToCheck.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) exceeds your remaining daily send limit of KSH ${mpesaLimits.remainingDailySendKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+      setFormError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -426,18 +528,36 @@ export const DepositSheet: React.FC<{
           currency: selectedCurrency,
           phone: activePhone,
           accountMode: 'real',
+          intent: 'deposit',
         }),
       });
       if (preview.kesRate > 0) {
         setLiveKesRate(preview.kesRate);
       }
+      setMpesaLimits((prev) => ({
+        reachable: true,
+        phone: preview.userPhone,
+        kesRate: preview.kesRate,
+        mpesaBalance: preview.mpesaBalance ?? preview.currentMpesaBalanceKsh,
+        mpesaBalanceCapKsh: preview.mpesaBalanceCapKsh ?? prev?.mpesaBalanceCapKsh ?? 500000,
+        maxSingleTxKsh: preview.maxSingleTxKsh ?? prev?.maxSingleTxKsh ?? 250000,
+        dailyLimitKsh: preview.dailyLimitKsh ?? prev?.dailyLimitKsh ?? 500000,
+        dailyUsedKsh: preview.dailyUsedKsh ?? prev?.dailyUsedKsh ?? 0,
+        remainingReceivableKsh: preview.remainingReceivableKsh ?? prev?.remainingReceivableKsh ?? null,
+        remainingDailySendKsh: preview.remainingDailySendKsh ?? prev?.remainingDailySendKsh ?? 500000,
+        minWithdrawUsd: preview.minWithdrawUsd ?? prev?.minWithdrawUsd ?? 5,
+        maxWithdrawUsd: preview.maxWithdrawUsd ?? prev?.maxWithdrawUsd ?? 1000,
+        minDepositKsh: preview.minDepositKsh ?? prev?.minDepositKsh ?? 10,
+      }));
       const generatedId = String(Math.floor(10000000 + Math.random() * 89999999));
       setPendingTxId(generatedId);
       setPinInput('');
       setPinPrompt(preview);
       setStep('pending');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to prepare M-Pesa payment prompt', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to prepare M-Pesa payment prompt';
+      setFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoadingPreview(false);
     }
@@ -446,8 +566,8 @@ export const DepositSheet: React.FC<{
   const handleConfirmPin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPin = pinInput.trim();
-    if (!/^\d{4,6}$/.test(cleanPin)) {
-      setPinError('Enter your 4 to 6-digit M-PESA PIN');
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setPinError('Enter your 4-digit M-PESA PIN');
       return;
     }
     await executeDeposit(cleanPin, pinPrompt?.accountRef);
@@ -460,7 +580,7 @@ export const DepositSheet: React.FC<{
       provider: 'Niobi',
       cat: 'E-wallet' as const,
       desc: 'Make instant deposits using your Mobile Number.',
-      meta: 'Deposit: Instant | Withdrawal: up to 1 day | Deposit limit: 5-1,800 USD',
+      meta: 'Deposit: Instant | Withdrawal: $5–$1,000 USD | Deposit limit: KSh 10–250,000',
       popular: true,
       logo: <MethodTileArtwork kind="mpesa" />,
     },
@@ -673,7 +793,10 @@ export const DepositSheet: React.FC<{
                           required
                           placeholder="+254 7XXXXXXXX"
                           value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
+                          onChange={(e) => {
+                            setPhone(e.target.value);
+                            if (formError) setFormError(null);
+                          }}
                           className="w-full bg-transparent text-[14.5px] font-medium tracking-wide text-[#111319] dark:text-white placeholder:text-slate-400 focus:outline-none"
                         />
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -692,7 +815,8 @@ export const DepositSheet: React.FC<{
                           </span>
                           <input
                             type="number"
-                            min="1"
+                            min={minKsh}
+                            max={maxKsh}
                             step="any"
                             placeholder="Amount"
                             value={amountKesInput}
@@ -715,7 +839,7 @@ export const DepositSheet: React.FC<{
                         <span className="text-[12.5px] font-medium text-slate-600 dark:text-slate-300">USD</span>
                         <input
                           type="number"
-                          min="1"
+                          min="0.01"
                           step="any"
                           required
                           placeholder="0"
@@ -731,6 +855,52 @@ export const DepositSheet: React.FC<{
                         </p>
                       </div>
                     </div>
+
+                    {/* Live Safaricom M-PESA / ZuriApp Limits Preview */}
+                    <div className="max-w-[290px] mx-auto rounded-xl bg-slate-50 dark:bg-[#1B1F2A] border border-slate-200/80 dark:border-white/[0.08] px-3.5 py-2.5 text-[11px] space-y-1 tabular-nums">
+                      <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                        <span>M-PESA Bal</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {limitsLoading
+                            ? 'Checking...'
+                            : mpesaLimits?.mpesaBalance !== null && mpesaLimits?.mpesaBalance !== undefined
+                              ? `KSh ${mpesaLimits.mpesaBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${(mpesaLimits.mpesaBalanceCapKsh ?? 500000).toLocaleString('en-US')}`
+                              : `Cap KSh ${(mpesaLimits?.mpesaBalanceCapKsh ?? 500000).toLocaleString('en-US')}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                        <span>Daily Send Left</span>
+                        <span
+                          className={`font-semibold ${
+                            kshEstimate > 0 && estTotalKsh > remainingDailySendKsh
+                              ? 'text-[#FF444F]'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          KSh {remainingDailySendKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / {dailyLimitKsh.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                      {kshEstimate > 0 && (
+                        <div className="flex items-center justify-between pt-1 border-t border-slate-200/70 dark:border-white/[0.06] text-slate-500 dark:text-slate-400">
+                          <span>Est. Fee: KSh {estFeeKsh}</span>
+                          <span
+                            className={`font-semibold ${
+                              kshEstimate < minKsh || kshEstimate > maxKsh || estTotalKsh > remainingDailySendKsh
+                                ? 'text-[#FF444F]'
+                                : 'text-slate-800 dark:text-white'
+                            }`}
+                          >
+                            Debit: KSh {estTotalKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {formError && (
+                      <div className="max-w-[290px] mx-auto rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-700/40 px-3 py-2 text-[11.5px] font-medium text-rose-700 dark:text-rose-200">
+                        {formError}
+                      </div>
+                    )}
 
                     <div className="pt-2 flex justify-center">
                       <button
@@ -844,18 +1014,18 @@ export const DepositSheet: React.FC<{
 
               <div className="space-y-1.5 pt-0.5">
                 <label className="block text-[14px] text-[#E2E8F0]">
-                  Enter M-PESA PIN:
+                  Enter 4-digit M-PESA PIN:
                 </label>
                 <input
                   type="password"
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  maxLength={6}
+                  maxLength={4}
                   autoFocus
                   required
                   value={pinInput}
                   onChange={(e) => {
-                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 6);
+                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                     setPinInput(digits);
                     if (pinError) setPinError(null);
                   }}
@@ -1052,6 +1222,10 @@ export const WithdrawSheet: React.FC<{
   const [resendSec, setResendSec] = useState(60);
   const [hintCode, setHintCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [checkingLimits, setCheckingLimits] = useState(false);
+  const [mpesaLimits, setMpesaLimits] = useState<MpesaLimitsInfo | null>(null);
+  const [limitsLoading, setLimitsLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [withdrawPromptOpen, setWithdrawPromptOpen] = useState(false);
   const [withdrawPinInput, setWithdrawPinInput] = useState('');
   const [withdrawPinError, setWithdrawPinError] = useState<string | null>(null);
@@ -1062,8 +1236,12 @@ export const WithdrawSheet: React.FC<{
   const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
   const realBalances = getCanonicalBalances(user, accounts, 'real', null, 'options', 'mt5_standard', []);
   const realMainUsd = realBalances.mainUsdBal;
-  const minKsh = 5 * effectiveRate;
-  const maxKsh = Math.max(minKsh, 1000 * effectiveRate);
+  const minUsd = mpesaLimits?.minWithdrawUsd ?? 5;
+  const maxUsd = mpesaLimits?.maxWithdrawUsd ?? 1000;
+  const maxSingleTxKsh = mpesaLimits?.maxSingleTxKsh ?? 250000;
+  const mpesaBalanceCapKsh = mpesaLimits?.mpesaBalanceCapKsh ?? 500000;
+  const minKsh = minUsd * effectiveRate;
+  const maxKsh = Math.max(minKsh, Math.min(maxSingleTxKsh, maxUsd * effectiveRate));
 
   useEffect(() => {
     setLiveKesRate(kesRate);
@@ -1071,9 +1249,10 @@ export const WithdrawSheet: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setPhone('');
+      setPhone(user?.phone || '');
       setAmount('');
       setAmountKesInput('');
+      setFormError(null);
       setWithdrawPromptOpen(false);
       setWithdrawPinInput('');
       setWithdrawPinError(null);
@@ -1093,13 +1272,49 @@ export const WithdrawSheet: React.FC<{
       setVerifyingOtp(false);
       setAmount('');
       setAmountKesInput('');
+      setMpesaLimits(null);
+      setLimitsLoading(false);
+      setCheckingLimits(false);
+      setFormError(null);
       setWithdrawPromptOpen(false);
       setWithdrawPinInput('');
       setWithdrawPinError(null);
       setPendingTxId('');
       setCompletedTxId('');
     }
-  }, [open]);
+  }, [open, user?.phone]);
+
+  useEffect(() => {
+    if (!open || step !== 'form') return;
+    if (selectedMethod.toLowerCase().includes('crypto')) return;
+    const candidatePhone = (phone.trim() || user?.phone || '').trim();
+    const digits = candidatePhone.replace(/[^\d]/g, '');
+    let cancelled = false;
+    const delayMs = digits.length >= 9 && candidatePhone !== (user?.phone || '').trim() ? 360 : 0;
+
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setLimitsLoading(true);
+      const qs = digits.length >= 9 ? `?phone=${encodeURIComponent(candidatePhone)}` : '';
+      apiFetch<MpesaLimitsInfo>(`/api/cashier/mpesa/limits${qs}`)
+        .then((res) => {
+          if (cancelled) return;
+          setMpesaLimits(res);
+          if (Number.isFinite(Number(res.kesRate)) && Number(res.kesRate) > 0) {
+            setLiveKesRate(Number(res.kesRate));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLimitsLoading(false);
+        });
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, step, selectedMethod, phone, user?.phone]);
 
   useEffect(() => {
     if (step !== 'verify' || resendSec <= 0) return;
@@ -1113,12 +1328,14 @@ export const WithdrawSheet: React.FC<{
 
   const isCryptoWithdraw = selectedMethod.toLowerCase().includes('crypto');
   const verifyCode = otpDigits.join('');
-  const kshPayoutEstimate = Number(amount || 0) * effectiveRate;
+  const numUsd = Number(amount || 0);
+  const kshPayoutEstimate = Number.isFinite(numUsd) && numUsd > 0 ? Number((numUsd * effectiveRate).toFixed(2)) : 0;
   const inverseKesRate = effectiveRate > 0 ? 1 / effectiveRate : 0;
   const inverseRateLabel = inverseKesRate.toFixed(6).replace(/^0/, '');
 
   const handleUsdChange = (val: string) => {
     setAmount(val);
+    if (formError) setFormError(null);
     const parsed = Number(val);
     if (Number.isFinite(parsed) && parsed > 0) {
       setAmountKesInput((parsed * effectiveRate).toFixed(2).replace(/\.00$/, ''));
@@ -1129,6 +1346,7 @@ export const WithdrawSheet: React.FC<{
 
   const handleKesChange = (val: string) => {
     setAmountKesInput(val);
+    if (formError) setFormError(null);
     const parsed = Number(val);
     if (Number.isFinite(parsed) && parsed > 0 && effectiveRate > 0) {
       setAmount((parsed / effectiveRate).toFixed(2));
@@ -1156,7 +1374,8 @@ export const WithdrawSheet: React.FC<{
     setHintCode('');
     setAmount('');
     setAmountKesInput('');
-    setPhone('');
+    setPhone(user?.phone || '');
+    setFormError(null);
     setWithdrawPromptOpen(false);
     setWithdrawPinInput('');
     setWithdrawPinError(null);
@@ -1217,22 +1436,96 @@ export const WithdrawSheet: React.FC<{
     }
   };
 
-  const handleOpenWithdrawPrompt = (e: React.FormEvent) => {
+  const handleOpenWithdrawPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const num = Number(amount);
     if (!Number.isFinite(num) || num <= 0) {
-      showToast('Enter a valid withdrawal amount first', 'error');
+      const msg = 'Enter a valid withdrawal amount first';
+      setFormError(msg);
+      showToast(msg, 'error');
       return;
     }
+    if (!isCryptoWithdraw) {
+      if (num < minUsd || num > maxUsd) {
+        const msg = `M-PESA withdrawals must be between $${minUsd.toFixed(2)} USD and $${maxUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`;
+        setFormError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+    }
     if (num > realMainUsd + 1e-9) {
-      showToast(`Insufficient Real Main USD balance ($${realMainUsd.toFixed(2)} available)`, 'error');
+      const msg = `Insufficient Real Main USD balance ($${realMainUsd.toFixed(2)} available)`;
+      setFormError(msg);
+      showToast(msg, 'error');
       return;
     }
     const activePhone = phone.trim();
     if (!isCryptoWithdraw && !activePhone) {
-      showToast('Enter your registered M-Pesa phone number to withdraw.', 'error');
+      const msg = 'Enter your registered M-Pesa phone number to withdraw.';
+      setFormError(msg);
+      showToast(msg, 'error');
       return;
     }
+
+    if (!isCryptoWithdraw) {
+      if (kshPayoutEstimate > maxSingleTxKsh + 1e-6) {
+        const msg = `Single M-PESA withdrawal cannot exceed KSH ${maxSingleTxKsh.toLocaleString('en-US')}.`;
+        setFormError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (
+        mpesaLimits?.remainingReceivableKsh !== null &&
+        mpesaLimits?.remainingReceivableKsh !== undefined &&
+        kshPayoutEstimate > mpesaLimits.remainingReceivableKsh + 1e-6
+      ) {
+        const msg = `Withdrawal of KSH ${kshPayoutEstimate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} exceeds your remaining M-PESA receivable room of KSH ${mpesaLimits.remainingReceivableKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${mpesaBalanceCapKsh.toLocaleString('en-US')} KSH wallet cap).`;
+        setFormError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+
+      setCheckingLimits(true);
+      try {
+        const preview = await apiFetch<MpesaDepositPreview>('/api/cashier/mpesa/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: num,
+            currency: 'USD',
+            phone: activePhone,
+            accountMode: 'real',
+            intent: 'withdraw',
+          }),
+        });
+        if (preview.kesRate > 0) {
+          setLiveKesRate(preview.kesRate);
+        }
+        setMpesaLimits((prev) => ({
+          reachable: true,
+          phone: preview.userPhone,
+          kesRate: preview.kesRate,
+          mpesaBalance: preview.mpesaBalance ?? preview.currentMpesaBalanceKsh,
+          mpesaBalanceCapKsh: preview.mpesaBalanceCapKsh ?? prev?.mpesaBalanceCapKsh ?? 500000,
+          maxSingleTxKsh: preview.maxSingleTxKsh ?? prev?.maxSingleTxKsh ?? 250000,
+          dailyLimitKsh: preview.dailyLimitKsh ?? prev?.dailyLimitKsh ?? 500000,
+          dailyUsedKsh: preview.dailyUsedKsh ?? prev?.dailyUsedKsh ?? 0,
+          remainingReceivableKsh: preview.remainingReceivableKsh ?? prev?.remainingReceivableKsh ?? null,
+          remainingDailySendKsh: preview.remainingDailySendKsh ?? prev?.remainingDailySendKsh ?? 500000,
+          minWithdrawUsd: preview.minWithdrawUsd ?? prev?.minWithdrawUsd ?? 5,
+          maxWithdrawUsd: preview.maxWithdrawUsd ?? prev?.maxWithdrawUsd ?? 1000,
+          minDepositKsh: preview.minDepositKsh ?? prev?.minDepositKsh ?? 10,
+        }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to validate M-Pesa withdrawal limits';
+        setFormError(msg);
+        showToast(msg, 'error');
+        return;
+      } finally {
+        setCheckingLimits(false);
+      }
+    }
+
     const generatedId = String(Math.floor(10000000 + Math.random() * 89999999));
     setPendingTxId(generatedId);
     setCompletedTxId('');
@@ -1244,14 +1537,15 @@ export const WithdrawSheet: React.FC<{
 
   const handleConfirmWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isCryptoWithdraw && !/^\d{4,6}$/.test(withdrawPinInput.trim())) {
-      setWithdrawPinError('Enter your 4 to 6-digit M-PESA PIN');
+    if (!isCryptoWithdraw && !/^\d{4}$/.test(withdrawPinInput.trim())) {
+      setWithdrawPinError('Enter your 4-digit M-PESA PIN');
       return;
     }
     const num = Number(amount);
     const activePhone = phone.trim();
     setSubmitting(true);
     setWithdrawPinError(null);
+    setFormError(null);
     try {
       const res = await apiFetch<{
         transaction?: { reference_id?: string };
@@ -1300,6 +1594,7 @@ export const WithdrawSheet: React.FC<{
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Withdrawal failed';
       setWithdrawPinError(msg);
+      setFormError(msg);
       showToast(msg, 'error');
     } finally {
       setSubmitting(false);
@@ -1465,7 +1760,10 @@ export const WithdrawSheet: React.FC<{
                         required
                         placeholder="+254 7XXXXXXXX"
                         value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
+                        onChange={(e) => {
+                          setPhone(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
                         className="w-full bg-transparent text-[14.5px] font-medium tracking-wide text-[#111319] dark:text-white placeholder:text-slate-400 focus:outline-none"
                       />
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1485,7 +1783,8 @@ export const WithdrawSheet: React.FC<{
                         </span>
                         <input
                           type="number"
-                          min="1"
+                          min={Math.ceil(minKsh)}
+                          max={maxKsh}
                           step="any"
                           placeholder="Amount"
                           value={amountKesInput}
@@ -1509,7 +1808,8 @@ export const WithdrawSheet: React.FC<{
                     <span className="text-[12.5px] font-medium text-slate-600 dark:text-slate-300">USD</span>
                     <input
                       type="number"
-                      min="1"
+                      min={isCryptoWithdraw ? 1 : minUsd}
+                      max={isCryptoWithdraw ? undefined : maxUsd}
                       step="any"
                       required
                       placeholder="0"
@@ -1528,13 +1828,56 @@ export const WithdrawSheet: React.FC<{
                   )}
                 </div>
 
+                {!isCryptoWithdraw && (
+                  <div className="max-w-[290px] mx-auto rounded-xl bg-slate-50 dark:bg-[#1B1F2A] border border-slate-200/80 dark:border-white/[0.08] px-3.5 py-2.5 text-[11px] space-y-1 tabular-nums">
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                      <span>USD Tx Range</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        ${minUsd.toFixed(2)} – ${maxUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                      <span>M-PESA Bal</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {limitsLoading
+                          ? 'Checking...'
+                          : mpesaLimits?.mpesaBalance !== null && mpesaLimits?.mpesaBalance !== undefined
+                            ? `KSh ${mpesaLimits.mpesaBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${mpesaBalanceCapKsh.toLocaleString('en-US')}`
+                            : `Cap KSh ${mpesaBalanceCapKsh.toLocaleString('en-US')}`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                      <span>Receivable Room</span>
+                      <span
+                        className={`font-semibold ${
+                          mpesaLimits?.remainingReceivableKsh !== null &&
+                          mpesaLimits?.remainingReceivableKsh !== undefined &&
+                          kshPayoutEstimate > mpesaLimits.remainingReceivableKsh
+                            ? 'text-[#FF444F]'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {mpesaLimits?.remainingReceivableKsh !== null && mpesaLimits?.remainingReceivableKsh !== undefined
+                          ? `KSh ${mpesaLimits.remainingReceivableKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : `Max KSh ${maxSingleTxKsh.toLocaleString('en-US')} / tx`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {formError && (
+                  <div className="max-w-[290px] mx-auto rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-700/40 px-3 py-2 text-[11.5px] font-medium text-rose-700 dark:text-rose-200">
+                    {formError}
+                  </div>
+                )}
+
                 <div className="pt-2 flex justify-center">
                   <button
                     type="submit"
-                    disabled={submitting || !Number(amount)}
+                    disabled={submitting || checkingLimits || !Number(amount)}
                     className="w-[220px] min-h-[44px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[14px] shadow-sm cursor-pointer disabled:opacity-55"
                   >
-                    Next
+                    {checkingLimits ? 'Checking limits...' : 'Next'}
                   </button>
                 </div>
               </form>
@@ -1605,18 +1948,18 @@ export const WithdrawSheet: React.FC<{
               {!isCryptoWithdraw && (
                 <div className="space-y-1.5 pt-0.5">
                   <label className="block text-[14px] text-[#E2E8F0]">
-                    Enter M-PESA PIN:
+                    Enter 4-digit M-PESA PIN:
                   </label>
                   <input
                     type="password"
                     inputMode="numeric"
                     autoComplete="one-time-code"
-                    maxLength={6}
+                    maxLength={4}
                     autoFocus
                     required
                     value={withdrawPinInput}
                     onChange={(e) => {
-                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 6);
+                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                       setWithdrawPinInput(digits);
                       if (withdrawPinError) setWithdrawPinError(null);
                     }}

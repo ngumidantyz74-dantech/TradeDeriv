@@ -26,7 +26,14 @@ export interface EffectiveBridgeConfig {
 
 export const DEFAULT_MPESA_MERCHANT = 'NIZOR LIMITED';
 export const DEFAULT_MPESA_ACCOUNT_REF = 'NIO-S001FMFI';
+export const MPESA_BALANCE_CAP_KSH = 500000;
+export const MAX_SINGLE_MPESA_TX_KSH = 250000;
 export const DAILY_MPESA_LIMIT_KSH = 500000;
+export const MIN_MPESA_WITHDRAW_USD = 5;
+export const MAX_MPESA_WITHDRAW_USD = 1000;
+export const MIN_MPESA_DEPOSIT_KSH = 10;
+const DEFAULT_PRIMARY_BRIDGE_ORIGIN = 'https://zuri.dqianalyser.site';
+const DEFAULT_FALLBACK_BRIDGE_ORIGIN = 'https://zuritrade-inky.vercel.app';
 
 /**
  * Generates a unique, deterministic Paybill account reference per trader account
@@ -382,18 +389,64 @@ export async function verifyIncomingBridgeSecret(providedSecret: string | undefi
   return { ok: true };
 }
 
-export async function fetchZuritradeUserPreview(params: {
-  userPhone: string;
-}): Promise<{
+export interface ZuritradeUserPreview {
   reachable: boolean;
   mpesaBalance: number | null;
+  mpesaBalanceCapKsh: number;
+  maxSingleTxKsh: number;
+  dailyLimitKsh: number;
   dailyUsedKsh: number | null;
+  remainingReceivableKsh: number | null;
+  remainingDailySendKsh: number | null;
+  minWithdrawUsd: number;
+  maxWithdrawUsd: number;
+  minDepositKsh: number;
   accountRef?: string;
   merchantName?: string;
   userName?: string;
   pinRequired?: boolean;
   verified?: boolean;
-} | null> {
+}
+
+async function fetchBridgeJsonWithDefaultFallback(
+  primaryOrigin: string,
+  pathAndQuery: string,
+  secret: string,
+  timeoutMs: number
+): Promise<Response | null> {
+  const tryFetch = async (origin: string) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(`${origin}${pathAndQuery}`, {
+        method: 'GET',
+        headers: {
+          'x-deriv-secret': secret,
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  try {
+    return await tryFetch(primaryOrigin);
+  } catch {
+    if (primaryOrigin === DEFAULT_PRIMARY_BRIDGE_ORIGIN) {
+      try {
+        return await tryFetch(DEFAULT_FALLBACK_BRIDGE_ORIGIN);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export async function fetchZuritradeUserPreview(params: {
+  userPhone: string;
+}): Promise<ZuritradeUserPreview | null> {
   const cfg = await getEffectiveBridgeConfig();
   if (!cfg.enabled || !cfg.secret) return null;
   const normalizedPhone = normalizeKenyaPhone(params.userPhone);
@@ -401,30 +454,84 @@ export async function fetchZuritradeUserPreview(params: {
   const check = validateBridgeBaseUrl(cfg.baseUrl);
   if (!check.valid || !check.origin) return null;
 
-  const targetUrl = `${check.origin}/api/deriv/account?userPhone=${encodeURIComponent(normalizedPhone)}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4000);
   try {
-    const resp = await fetch(targetUrl, {
-      method: 'GET',
-      headers: {
-        'x-deriv-secret': cfg.secret,
-      },
-      signal: controller.signal,
-    });
-    if (!resp.ok) return null;
-    const data: any = await resp.json().catch(() => null);
-    if (!data || typeof data !== 'object') return null;
+    const resp = await fetchBridgeJsonWithDefaultFallback(
+      check.origin,
+      `/api/deriv/account?userPhone=${encodeURIComponent(normalizedPhone)}`,
+      cfg.secret,
+      4000
+    );
+    if (!resp || !resp.ok) return null;
+    const rawData: any = await resp.json().catch(() => null);
+    if (!rawData || typeof rawData !== 'object') return null;
+    const data = rawData.account && typeof rawData.account === 'object' ? { ...rawData, ...rawData.account } : rawData;
 
     const rawBal = data.mpesaBalance ?? data.balanceKsh ?? data.balance ?? data.newBalanceKsh;
-    const mpesaBalance = Number.isFinite(Number(rawBal)) ? Number(rawBal) : null;
+    const mpesaBalance =
+      rawBal !== undefined && rawBal !== null && Number.isFinite(Number(rawBal)) ? Number(rawBal) : null;
+
+    const mpesaBalanceCapKsh =
+      Number.isFinite(Number(data.mpesaBalanceCapKsh)) && Number(data.mpesaBalanceCapKsh) > 0
+        ? Number(data.mpesaBalanceCapKsh)
+        : MPESA_BALANCE_CAP_KSH;
+
+    const maxSingleTxKsh =
+      Number.isFinite(Number(data.maxSingleTxKsh)) && Number(data.maxSingleTxKsh) > 0
+        ? Number(data.maxSingleTxKsh)
+        : MAX_SINGLE_MPESA_TX_KSH;
+
+    const dailyLimitKsh =
+      Number.isFinite(Number(data.dailyLimitKsh)) && Number(data.dailyLimitKsh) > 0
+        ? Number(data.dailyLimitKsh)
+        : DAILY_MPESA_LIMIT_KSH;
+
     const rawUsed = data.dailyUsedKsh ?? data.dailySpentKsh;
-    const dailyUsedKsh = Number.isFinite(Number(rawUsed)) ? Number(rawUsed) : null;
+    const dailyUsedKsh =
+      rawUsed !== undefined && rawUsed !== null && Number.isFinite(Number(rawUsed)) ? Number(rawUsed) : null;
+
+    const rawRecv = data.remainingReceivableKsh;
+    const remainingReceivableKsh =
+      rawRecv !== undefined && rawRecv !== null && Number.isFinite(Number(rawRecv))
+        ? Math.max(0, Number(rawRecv))
+        : mpesaBalance !== null
+          ? Number(Math.max(0, mpesaBalanceCapKsh - mpesaBalance).toFixed(2))
+          : null;
+
+    const rawDailyRem = data.remainingDailySendKsh ?? data.dailyLimitRemaining;
+    const remainingDailySendKsh =
+      rawDailyRem !== undefined && rawDailyRem !== null && Number.isFinite(Number(rawDailyRem))
+        ? Math.max(0, Number(rawDailyRem))
+        : dailyUsedKsh !== null
+          ? Number(Math.max(0, dailyLimitKsh - dailyUsedKsh).toFixed(2))
+          : null;
+
+    const minWithdrawUsd =
+      Number.isFinite(Number(data.minWithdrawUsd)) && Number(data.minWithdrawUsd) > 0
+        ? Number(data.minWithdrawUsd)
+        : MIN_MPESA_WITHDRAW_USD;
+
+    const maxWithdrawUsd =
+      Number.isFinite(Number(data.maxWithdrawUsd)) && Number(data.maxWithdrawUsd) > 0
+        ? Number(data.maxWithdrawUsd)
+        : MAX_MPESA_WITHDRAW_USD;
+
+    const minDepositKsh =
+      Number.isFinite(Number(data.minDepositKsh)) && Number(data.minDepositKsh) > 0
+        ? Number(data.minDepositKsh)
+        : MIN_MPESA_DEPOSIT_KSH;
 
     return {
       reachable: true,
       mpesaBalance,
+      mpesaBalanceCapKsh,
+      maxSingleTxKsh,
+      dailyLimitKsh,
       dailyUsedKsh,
+      remainingReceivableKsh,
+      remainingDailySendKsh,
+      minWithdrawUsd,
+      maxWithdrawUsd,
+      minDepositKsh,
       accountRef: typeof data.accountRef === 'string' ? data.accountRef : undefined,
       merchantName: typeof data.merchantName === 'string' ? data.merchantName : undefined,
       userName: typeof data.userName === 'string' ? data.userName : undefined,
@@ -433,8 +540,6 @@ export async function fetchZuritradeUserPreview(params: {
     };
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
@@ -448,18 +553,14 @@ export async function fetchZuritradeTransactions(params: {
   const check = validateBridgeBaseUrl(cfg.baseUrl);
   if (!check.valid || !check.origin) return [];
 
-  const targetUrl = `${check.origin}/api/deriv/transactions?userPhone=${encodeURIComponent(normalizedPhone)}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3200);
   try {
-    const resp = await fetch(targetUrl, {
-      method: 'GET',
-      headers: {
-        'x-deriv-secret': cfg.secret,
-      },
-      signal: controller.signal,
-    });
-    if (!resp.ok) return [];
+    const resp = await fetchBridgeJsonWithDefaultFallback(
+      check.origin,
+      `/api/deriv/transactions?userPhone=${encodeURIComponent(normalizedPhone)}`,
+      cfg.secret,
+      3600
+    );
+    if (!resp || !resp.ok) return [];
     const data: any = await resp.json().catch(() => null);
     if (!data) return [];
     if (Array.isArray(data)) return data;
@@ -469,8 +570,6 @@ export async function fetchZuritradeTransactions(params: {
     return [];
   } catch {
     return [];
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 

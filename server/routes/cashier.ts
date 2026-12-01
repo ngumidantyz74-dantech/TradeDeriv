@@ -20,9 +20,15 @@ import {
   formatMpesaTimestamp,
   generateMpesaCode,
   getEffectiveBridgeConfig,
+  MAX_MPESA_WITHDRAW_USD,
+  MAX_SINGLE_MPESA_TX_KSH,
+  MIN_MPESA_DEPOSIT_KSH,
+  MIN_MPESA_WITHDRAW_USD,
+  MPESA_BALANCE_CAP_KSH,
   normalizeKenyaPhone,
   notifyZuritradeBridge,
   verifyIncomingBridgeSecret,
+  type ZuritradeUserPreview,
 } from '../zuritrade-bridge.ts';
 
 const router = Router();
@@ -128,6 +134,17 @@ async function getUserDailyMpesaVolumeKsh(dbClient: { query: (sql: string, param
 
 async function getUserLastKnownMpesaBalanceKsh(dbClient: { query: (sql: string, params?: any[]) => Promise<any> }, userId: number): Promise<number | null> {
   try {
+    const ledgerRes = await dbClient.query(
+      `SELECT new_balance_ksh FROM mpesa_sms_ledger
+       WHERE user_id = $1 AND new_balance_ksh IS NOT NULL
+       ORDER BY tx_timestamp DESC, id DESC LIMIT 1`,
+      [userId]
+    );
+    const ledgerBal = ledgerRes.rows?.[0]?.new_balance_ksh;
+    if (ledgerBal !== undefined && ledgerBal !== null && Number.isFinite(Number(ledgerBal))) {
+      return Number(ledgerBal);
+    }
+
     const r = await dbClient.query(
       `SELECT metadata_json FROM cashier_transactions
        WHERE user_id = $1 AND status = 'completed'
@@ -148,6 +165,70 @@ async function getUserLastKnownMpesaBalanceKsh(dbClient: { query: (sql: string, 
   } catch {
     return null;
   }
+}
+
+interface ResolvedMpesaLimits {
+  reachable: boolean;
+  mpesaBalance: number | null;
+  mpesaBalanceCapKsh: number;
+  maxSingleTxKsh: number;
+  dailyLimitKsh: number;
+  dailyUsedKsh: number;
+  remainingReceivableKsh: number | null;
+  remainingDailySendKsh: number;
+  minWithdrawUsd: number;
+  maxWithdrawUsd: number;
+  minDepositKsh: number;
+  zuriPreview: ZuritradeUserPreview | null;
+}
+
+async function resolveMpesaLimitsForUser(
+  dbClient: { query: (sql: string, params?: any[]) => Promise<any> },
+  userId: number,
+  userPhone?: string
+): Promise<ResolvedMpesaLimits> {
+  const [todayUsedKsh, lastKnownBal, zuriPreview] = await Promise.all([
+    getUserDailyMpesaVolumeKsh(dbClient, userId),
+    getUserLastKnownMpesaBalanceKsh(dbClient, userId),
+    userPhone ? fetchZuritradeUserPreview({ userPhone }) : Promise.resolve(null),
+  ]);
+
+  const mpesaBalanceCapKsh = zuriPreview?.mpesaBalanceCapKsh ?? MPESA_BALANCE_CAP_KSH;
+  const maxSingleTxKsh = zuriPreview?.maxSingleTxKsh ?? MAX_SINGLE_MPESA_TX_KSH;
+  const dailyLimitKsh = zuriPreview?.dailyLimitKsh ?? DAILY_MPESA_LIMIT_KSH;
+  const mpesaBalance =
+    zuriPreview?.mpesaBalance !== null && zuriPreview?.mpesaBalance !== undefined
+      ? zuriPreview.mpesaBalance
+      : lastKnownBal;
+  const dailyUsedKsh =
+    zuriPreview?.dailyUsedKsh !== null && zuriPreview?.dailyUsedKsh !== undefined
+      ? zuriPreview.dailyUsedKsh
+      : todayUsedKsh;
+  const remainingReceivableKsh =
+    zuriPreview?.remainingReceivableKsh !== null && zuriPreview?.remainingReceivableKsh !== undefined
+      ? zuriPreview.remainingReceivableKsh
+      : mpesaBalance !== null
+        ? Number(Math.max(0, mpesaBalanceCapKsh - mpesaBalance).toFixed(2))
+        : null;
+  const remainingDailySendKsh =
+    zuriPreview?.remainingDailySendKsh !== null && zuriPreview?.remainingDailySendKsh !== undefined
+      ? zuriPreview.remainingDailySendKsh
+      : Number(Math.max(0, dailyLimitKsh - dailyUsedKsh).toFixed(2));
+
+  return {
+    reachable: Boolean(zuriPreview?.reachable),
+    mpesaBalance,
+    mpesaBalanceCapKsh,
+    maxSingleTxKsh,
+    dailyLimitKsh,
+    dailyUsedKsh,
+    remainingReceivableKsh,
+    remainingDailySendKsh,
+    minWithdrawUsd: zuriPreview?.minWithdrawUsd ?? MIN_MPESA_WITHDRAW_USD,
+    maxWithdrawUsd: zuriPreview?.maxWithdrawUsd ?? MAX_MPESA_WITHDRAW_USD,
+    minDepositKsh: zuriPreview?.minDepositKsh ?? MIN_MPESA_DEPOSIT_KSH,
+    zuriPreview,
+  };
 }
 
 function extractZuriResponseFields(raw: any): {
@@ -223,6 +304,17 @@ async function recordMpesaSmsEntry(
   const safeTs = Number.isNaN(ts.getTime()) ? new Date() : ts;
   const popupDismissed = entry.popupDismissed !== undefined ? Boolean(entry.popupDismissed) : entry.direction === 'failed';
 
+  if (entry.userId && ref && cleanPhone) {
+    await dbClient
+      .query(
+        `UPDATE mpesa_sms_ledger
+         SET user_id = $1
+         WHERE user_id IS NULL AND user_phone = $2 AND reference_id = $3`,
+        [entry.userId, cleanPhone, ref]
+      )
+      .catch(() => {});
+  }
+
   const r = await dbClient.query(
     `INSERT INTO mpesa_sms_ledger (
        user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
@@ -234,6 +326,7 @@ async function recordMpesaSmsEntry(
      DO UPDATE SET
        sms_body = EXCLUDED.sms_body,
        new_balance_ksh = COALESCE(EXCLUDED.new_balance_ksh, mpesa_sms_ledger.new_balance_ksh),
+       daily_limit_remaining = COALESCE(EXCLUDED.daily_limit_remaining, mpesa_sms_ledger.daily_limit_remaining),
        mpesa_code = CASE WHEN EXCLUDED.mpesa_code <> '' THEN EXCLUDED.mpesa_code ELSE mpesa_sms_ledger.mpesa_code END
      RETURNING id, user_id, user_phone, mpesa_code, direction, counterparty_name, counterparty_phone,
                account_ref, amount_ksh, fee_ksh, new_balance_ksh, daily_limit_remaining,
@@ -265,6 +358,10 @@ async function recordMpesaSmsEntry(
 }
 
 function serializeMpesaSmsRow(row: any) {
+  const newBalanceKsh =
+    row.new_balance_ksh !== null && row.new_balance_ksh !== undefined ? Number(row.new_balance_ksh) : null;
+  const feeKsh = Number(row.fee_ksh || 0);
+  const referenceId = String(row.reference_id || '');
   return {
     id: Number(row.id),
     userId: row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null,
@@ -275,15 +372,18 @@ function serializeMpesaSmsRow(row: any) {
     counterpartyPhone: String(row.counterparty_phone || ''),
     accountRef: String(row.account_ref || ''),
     amountKsh: Number(row.amount_ksh || 0),
-    feeKsh: Number(row.fee_ksh || 0),
-    newBalanceKsh: row.new_balance_ksh !== null && row.new_balance_ksh !== undefined ? Number(row.new_balance_ksh) : null,
+    feeKsh,
+    transactionCostKsh: feeKsh,
+    newBalanceKsh,
+    newMpesaBalanceKsh: newBalanceKsh,
     dailyLimitRemaining:
       row.daily_limit_remaining !== null && row.daily_limit_remaining !== undefined
         ? Number(row.daily_limit_remaining)
         : null,
     smsBody: String(row.sms_body || ''),
     source: String(row.source || 'deriv'),
-    referenceId: String(row.reference_id || ''),
+    referenceId,
+    reference: referenceId,
     txTimestamp: row.tx_timestamp ? new Date(row.tx_timestamp).toISOString() : new Date().toISOString(),
   };
 }
@@ -526,6 +626,50 @@ router.get('/cashier/transactions', requireDb, requireAuth, async (req: AuthRequ
   res.json({ transactions: cleaned.slice(offset, offset + limit) });
 });
 
+router.get('/cashier/mpesa/limits', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
+    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
+    return;
+  }
+  if (!pool) {
+    res.status(503).json({ error: 'Database unavailable' });
+    return;
+  }
+  const userRow = await queryOne<any>('SELECT phone FROM users WHERE id = $1', [req.user!.id]);
+  if (!userRow) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  const profilePhone = normalizeKenyaPhone(userRow.phone || '');
+  const queryPhone = normalizeKenyaPhone(typeof req.query.phone === 'string' ? req.query.phone : '');
+  if (profilePhone && queryPhone && profilePhone !== queryPhone) {
+    res.status(400).json({ error: 'Phone number does not match your registered profile phone number.' });
+    return;
+  }
+  const resolvedPhone = profilePhone || queryPhone;
+  const [kesRate, limits] = await Promise.all([
+    getLiveKesRate(),
+    resolveMpesaLimitsForUser(pool, req.user!.id, resolvedPhone || undefined),
+  ]);
+
+  res.json({
+    ok: true,
+    reachable: limits.reachable,
+    phone: resolvedPhone || null,
+    kesRate,
+    mpesaBalance: limits.mpesaBalance,
+    mpesaBalanceCapKsh: limits.mpesaBalanceCapKsh,
+    maxSingleTxKsh: limits.maxSingleTxKsh,
+    dailyLimitKsh: limits.dailyLimitKsh,
+    dailyUsedKsh: limits.dailyUsedKsh,
+    remainingReceivableKsh: limits.remainingReceivableKsh,
+    remainingDailySendKsh: limits.remainingDailySendKsh,
+    minWithdrawUsd: limits.minWithdrawUsd,
+    maxWithdrawUsd: limits.maxWithdrawUsd,
+    minDepositKsh: limits.minDepositKsh,
+  });
+});
+
 router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRequest, res) => {
   if (req.user!.role === 'owner' || req.user!.role === 'admin') {
     res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
@@ -536,7 +680,7 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
     return;
   }
 
-  const { amount = 50, currency = 'USD', phone, userPhone, accountMode = 'real' } = req.body || {};
+  const { amount = 50, currency = 'USD', phone, userPhone, accountMode = 'real', intent = 'deposit' } = req.body || {};
   if (String(accountMode || 'real').toLowerCase() !== 'real') {
     res.status(403).json({ error: 'Deposits and withdrawals are only permitted on Real Main USD accounts.' });
     return;
@@ -544,7 +688,7 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
 
   const amt = Number(amount);
   if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_CASHIER_AMOUNT) {
-    res.status(400).json({ error: 'Deposit amount must be positive and within allowed limits' });
+    res.status(400).json({ error: 'Amount must be positive and within allowed limits' });
     return;
   }
 
@@ -575,33 +719,70 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
 
   const kesRate = await getLiveKesRate();
   const amountKsh = Number((amt * kesRate).toFixed(2));
-  const transactionCostKsh = calculateMpesaFeeKsh(amountKsh);
+  const isWithdrawIntent = String(intent || 'deposit').toLowerCase() === 'withdraw';
+  const transactionCostKsh = isWithdrawIntent ? 0 : calculateMpesaFeeKsh(amountKsh);
   const totalDebitKsh = Number((amountKsh + transactionCostKsh).toFixed(2));
 
   const bridgeCfg = await getEffectiveBridgeConfig();
   const userAccountCode = deriveAccountMpesaRef(req.user!.id, bridgeCfg.accountNumber);
-  const [todayUsedKsh, lastKnownBal, zuriPreview] = await Promise.all([
-    getUserDailyMpesaVolumeKsh(pool, req.user!.id),
-    getUserLastKnownMpesaBalanceKsh(pool, req.user!.id),
-    fetchZuritradeUserPreview({ userPhone: resolvedPhone }),
-  ]);
+  const limits = await resolveMpesaLimitsForUser(pool, req.user!.id, resolvedPhone);
+  const zuriPreview = limits.zuriPreview;
+
+  if (isWithdrawIntent) {
+    if (amt < limits.minWithdrawUsd || amt > limits.maxWithdrawUsd) {
+      res.status(400).json({
+        error: `M-PESA withdrawals must be between $${limits.minWithdrawUsd.toFixed(2)} USD and $${limits.maxWithdrawUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+      });
+      return;
+    }
+    if (amountKsh > limits.maxSingleTxKsh + 1e-6) {
+      res.status(400).json({
+        error: `Single M-PESA transaction cannot exceed KSH ${limits.maxSingleTxKsh.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+    if (limits.remainingReceivableKsh !== null && amountKsh > limits.remainingReceivableKsh + 1e-6) {
+      res.status(400).json({
+        error: `Withdrawal of KSH ${formatKshCompact(amountKsh)} exceeds your remaining M-PESA receivable room of KSH ${formatKshCompact(limits.remainingReceivableKsh)} (${limits.mpesaBalanceCapKsh.toLocaleString('en-US')} KSH wallet cap).`,
+      });
+      return;
+    }
+  } else {
+    if (amountKsh + 1e-6 < limits.minDepositKsh) {
+      res.status(400).json({
+        error: `Minimum M-PESA deposit is KSH ${limits.minDepositKsh.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+    if (amountKsh > limits.maxSingleTxKsh + 1e-6) {
+      res.status(400).json({
+        error: `Maximum single M-PESA transaction is KSH ${limits.maxSingleTxKsh.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+    if (totalDebitKsh > limits.remainingDailySendKsh + 1e-6) {
+      res.status(400).json({
+        error: `Deposit plus M-PESA fee (KSH ${formatKshCompact(totalDebitKsh)}) exceeds your remaining daily send limit of KSH ${formatKshCompact(limits.remainingDailySendKsh)}.`,
+      });
+      return;
+    }
+  }
 
   const merchantName = zuriPreview?.merchantName || bridgeCfg.merchantName || DEFAULT_MPESA_MERCHANT;
   const accountRef = zuriPreview?.accountRef || userAccountCode;
-  const currentMpesaBalanceKsh =
-    zuriPreview?.mpesaBalance !== null && zuriPreview?.mpesaBalance !== undefined
-      ? zuriPreview.mpesaBalance
-      : lastKnownBal;
+  const currentMpesaBalanceKsh = limits.mpesaBalance;
   const projectedMpesaBalanceKsh =
     currentMpesaBalanceKsh !== null
-      ? Number(Math.max(0, currentMpesaBalanceKsh - totalDebitKsh).toFixed(2))
+      ? Number(
+          isWithdrawIntent
+            ? (currentMpesaBalanceKsh + amountKsh).toFixed(2)
+            : Math.max(0, currentMpesaBalanceKsh - totalDebitKsh).toFixed(2)
+        )
       : null;
 
-  const effectiveDailyUsed =
-    zuriPreview?.dailyUsedKsh !== null && zuriPreview?.dailyUsedKsh !== undefined
-      ? zuriPreview.dailyUsedKsh
-      : todayUsedKsh;
-  const dailyLimitRemaining = Number(Math.max(0, DAILY_MPESA_LIMIT_KSH - effectiveDailyUsed - totalDebitKsh).toFixed(2));
+  const dailyLimitRemaining = isWithdrawIntent
+    ? limits.remainingDailySendKsh
+    : Number(Math.max(0, limits.remainingDailySendKsh - totalDebitKsh).toFixed(2));
 
   const rw = parseJsonObj(userRow.real_wallets_json, {
     main_usd: 0,
@@ -611,11 +792,15 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
     exchange_usdt: 0,
   });
   const currentDerivUsd = Number(rw.main_usd || 0);
-  const projectedDerivUsd = Number((currentDerivUsd + amt).toFixed(2));
+  const projectedDerivUsd = Number(
+    (isWithdrawIntent ? Math.max(0, currentDerivUsd - amt) : currentDerivUsd + amt).toFixed(2)
+  );
 
   res.json({
     ok: true,
-    promptTitle: `Do you want to pay Kshs. ${Math.round(totalDebitKsh).toLocaleString('en-US')} to ${merchantName} Account no. ${accountRef}?`,
+    promptTitle: isWithdrawIntent
+      ? `Do you want to withdraw Kshs. ${Math.round(amountKsh).toLocaleString('en-US')} (${amt.toFixed(2)} USD) to M-PESA ${resolvedPhone}?`
+      : `Do you want to pay Kshs. ${Math.round(totalDebitKsh).toLocaleString('en-US')} to ${merchantName} Account no. ${accountRef}?`,
     merchantName,
     accountRef,
     userPhone: resolvedPhone,
@@ -628,12 +813,22 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
     transactionCostKsh,
     totalDebitKsh,
     currentMpesaBalanceKsh,
+    mpesaBalance: currentMpesaBalanceKsh,
     projectedMpesaBalanceKsh,
+    mpesaBalanceCapKsh: limits.mpesaBalanceCapKsh,
+    maxSingleTxKsh: limits.maxSingleTxKsh,
+    dailyLimitKsh: limits.dailyLimitKsh,
+    dailyUsedKsh: limits.dailyUsedKsh,
+    remainingReceivableKsh: limits.remainingReceivableKsh,
+    remainingDailySendKsh: limits.remainingDailySendKsh,
+    minWithdrawUsd: limits.minWithdrawUsd,
+    maxWithdrawUsd: limits.maxWithdrawUsd,
+    minDepositKsh: limits.minDepositKsh,
     dailyLimitRemaining,
     currentDerivUsd,
     projectedDerivUsd,
     pinRequired: Boolean(bridgeCfg.enabled && bridgeCfg.secret) || zuriPreview?.pinRequired !== false,
-    bridgeReachable: Boolean(zuriPreview?.reachable),
+    bridgeReachable: limits.reachable,
   });
 });
 
@@ -697,12 +892,25 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
   const derivedUserCode = deriveAccountMpesaRef(req.user!.id, bridgeCfg?.accountNumber);
   const accountRef = String(requestedAccountRef || derivedUserCode).trim() || derivedUserCode;
 
+  if (!isCryptoOnlyMethod) {
+    if (amountKsh + 1e-6 < MIN_MPESA_DEPOSIT_KSH) {
+      res.status(400).json({ error: `Minimum M-PESA deposit is KSH ${MIN_MPESA_DEPOSIT_KSH}.` });
+      return;
+    }
+    if (amountKsh > MAX_SINGLE_MPESA_TX_KSH + 1e-6) {
+      res.status(400).json({
+        error: `Single M-PESA deposit cannot exceed KSH ${MAX_SINGLE_MPESA_TX_KSH.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+  }
+
   if (shouldSyncBridge && !/^\d{4,6}$/.test(cleanPin)) {
-    res.status(400).json({ error: 'Enter your 4 to 6-digit M-PESA PIN to authorize this payment.' });
+    res.status(400).json({ error: 'Enter your 4-digit M-PESA PIN to authorize this payment.' });
     return;
   }
   if (!isCryptoOnlyMethod && cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
-    res.status(400).json({ error: 'M-Pesa PIN must be 4 to 6 numeric digits.' });
+    res.status(400).json({ error: 'M-PESA PIN must be 4 numeric digits.' });
     return;
   }
 
@@ -753,15 +961,21 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
     }
     resolvedPhone = profilePhone || requestedPhone;
 
-    const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
-      getUserDailyMpesaVolumeKsh(client, req.user!.id),
-      getUserLastKnownMpesaBalanceKsh(client, req.user!.id),
-    ]);
-    const computedDailyLimit = Number(Math.max(0, DAILY_MPESA_LIMIT_KSH - todayUsedKsh - amountKsh - computedTxCostKsh).toFixed(2));
+    const limits = await resolveMpesaLimitsForUser(client, req.user!.id, !isCryptoOnlyMethod ? resolvedPhone : undefined);
+    const totalDebitKsh = Number((amountKsh + computedTxCostKsh).toFixed(2));
+    if (!isCryptoOnlyMethod && totalDebitKsh > limits.remainingDailySendKsh + 1e-6) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Deposit plus M-PESA fee (KSH ${formatKshCompact(totalDebitKsh)}) exceeds your remaining daily send limit of KSH ${formatKshCompact(limits.remainingDailySendKsh)} (${limits.dailyLimitKsh.toLocaleString('en-US')} KSH daily cap).`,
+      });
+      return;
+    }
+
+    const computedDailyLimit = Number(Math.max(0, limits.remainingDailySendKsh - totalDebitKsh).toFixed(2));
     finalDailyLimitRemaining = computedDailyLimit;
     finalMpesaBalKsh =
-      lastKnownMpesaBal !== null
-        ? Number(Math.max(0, lastKnownMpesaBal - amountKsh - computedTxCostKsh).toFixed(2))
+      limits.mpesaBalance !== null
+        ? Number(Math.max(0, limits.mpesaBalance - totalDebitKsh).toFixed(2))
         : 0;
 
     const rw = parseJsonObj(user.real_wallets_json, {
@@ -798,7 +1012,13 @@ router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest,
       });
       if (!bridgeRes.ok) {
         await client.query('ROLLBACK');
-        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+        const failStatus =
+          bridgeRes.status && [400, 401, 403, 422].includes(bridgeRes.status)
+            ? bridgeRes.status
+            : bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500
+              ? 400
+              : 502;
+        res.status(failStatus).json({
           error: bridgeRes.error || 'M-Pesa deposit could not be confirmed by ZuriTrade Connect.',
         });
         return;
@@ -1121,6 +1341,21 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
 
   const kesRate = await getLiveKesRate();
   const amountKsh = Number((amt * kesRate).toFixed(2));
+  if (!isCryptoOnlyMethod) {
+    if (amt < MIN_MPESA_WITHDRAW_USD || amt > MAX_MPESA_WITHDRAW_USD) {
+      res.status(400).json({
+        error: `M-PESA withdrawals must be between $${MIN_MPESA_WITHDRAW_USD.toFixed(2)} USD and $${MAX_MPESA_WITHDRAW_USD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+      });
+      return;
+    }
+    if (amountKsh > MAX_SINGLE_MPESA_TX_KSH + 1e-6) {
+      res.status(400).json({
+        error: `Single M-PESA withdrawal cannot exceed KSH ${MAX_SINGLE_MPESA_TX_KSH.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+  }
+
   const bridgeCfg = syncBridge !== false ? await getEffectiveBridgeConfig() : null;
   const shouldSyncBridge = Boolean(
     bridgeCfg && bridgeCfg.enabled && bridgeCfg.secret && !isCryptoOnlyMethod
@@ -1186,13 +1421,34 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     }
     resolvedPhone = profilePhone || requestedPhone;
 
-    const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
-      getUserDailyMpesaVolumeKsh(client, req.user!.id),
-      getUserLastKnownMpesaBalanceKsh(client, req.user!.id),
-    ]);
-    const computedDailyLimit = Number(Math.max(0, DAILY_MPESA_LIMIT_KSH - todayUsedKsh - amountKsh).toFixed(2));
+    const limits = await resolveMpesaLimitsForUser(client, req.user!.id, !isCryptoOnlyMethod ? resolvedPhone : undefined);
+    if (!isCryptoOnlyMethod) {
+      if (amt < limits.minWithdrawUsd || amt > limits.maxWithdrawUsd) {
+        await client.query('ROLLBACK');
+        res.status(400).json({
+          error: `M-PESA withdrawals must be between $${limits.minWithdrawUsd.toFixed(2)} USD and $${limits.maxWithdrawUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+        });
+        return;
+      }
+      if (amountKsh > limits.maxSingleTxKsh + 1e-6) {
+        await client.query('ROLLBACK');
+        res.status(400).json({
+          error: `Single M-PESA withdrawal cannot exceed KSH ${limits.maxSingleTxKsh.toLocaleString('en-US')}.`,
+        });
+        return;
+      }
+      if (limits.remainingReceivableKsh !== null && amountKsh > limits.remainingReceivableKsh + 1e-6) {
+        await client.query('ROLLBACK');
+        res.status(400).json({
+          error: `Withdrawal of KSH ${formatKshCompact(amountKsh)} exceeds your remaining M-PESA receivable room of KSH ${formatKshCompact(limits.remainingReceivableKsh)} (${limits.mpesaBalanceCapKsh.toLocaleString('en-US')} KSH wallet cap).`,
+        });
+        return;
+      }
+    }
+
+    const computedDailyLimit = limits.remainingDailySendKsh;
     finalDailyLimitRemaining = computedDailyLimit;
-    finalMpesaBalKsh = Number(((lastKnownMpesaBal ?? 0) + amountKsh).toFixed(2));
+    finalMpesaBalKsh = Number(((limits.mpesaBalance ?? 0) + amountKsh).toFixed(2));
 
     const rw = parseJsonObj(user.real_wallets_json, {
       main_usd: 0,
@@ -1234,7 +1490,13 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       });
       if (!bridgeRes.ok) {
         await client.query('ROLLBACK');
-        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+        const failStatus =
+          bridgeRes.status && [400, 401, 403, 422].includes(bridgeRes.status)
+            ? bridgeRes.status
+            : bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500
+              ? 400
+              : 502;
+        res.status(failStatus).json({
           error: bridgeRes.error || 'M-Pesa payout failed on ZuriTrade Connect.',
         });
         return;
@@ -1763,6 +2025,19 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
   const requestedPhone = normalizeKenyaPhone(phone ?? userPhone ?? '');
   const kesRate = await getLiveKesRate();
   const amountKsh = Number((amt * kesRate).toFixed(2));
+  if (amt < MIN_MPESA_WITHDRAW_USD || amt > MAX_MPESA_WITHDRAW_USD) {
+    res.status(400).json({
+      error: `M-PESA withdrawals must be between $${MIN_MPESA_WITHDRAW_USD.toFixed(2)} USD and $${MAX_MPESA_WITHDRAW_USD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+    });
+    return;
+  }
+  if (amountKsh > MAX_SINGLE_MPESA_TX_KSH + 1e-6) {
+    res.status(400).json({
+      error: `Single M-PESA withdrawal cannot exceed KSH ${MAX_SINGLE_MPESA_TX_KSH.toLocaleString('en-US')}.`,
+    });
+    return;
+  }
+
   const bridgeCfg = syncBridge !== false ? await getEffectiveBridgeConfig() : null;
   const shouldSyncBridge = Boolean(bridgeCfg && bridgeCfg.enabled && bridgeCfg.secret);
 
@@ -1820,13 +2095,32 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
     }
     resolvedPhone = profilePhone || requestedPhone;
 
-    const [todayUsedKsh, lastKnownMpesaBal] = await Promise.all([
-      getUserDailyMpesaVolumeKsh(client, req.user!.id),
-      getUserLastKnownMpesaBalanceKsh(client, req.user!.id),
-    ]);
-    const computedDailyLimit = Number(Math.max(0, DAILY_MPESA_LIMIT_KSH - todayUsedKsh - amountKsh).toFixed(2));
+    const limits = await resolveMpesaLimitsForUser(client, req.user!.id, resolvedPhone);
+    if (amt < limits.minWithdrawUsd || amt > limits.maxWithdrawUsd) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `M-PESA withdrawals must be between $${limits.minWithdrawUsd.toFixed(2)} USD and $${limits.maxWithdrawUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+      });
+      return;
+    }
+    if (amountKsh > limits.maxSingleTxKsh + 1e-6) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Single M-PESA withdrawal cannot exceed KSH ${limits.maxSingleTxKsh.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+    if (limits.remainingReceivableKsh !== null && amountKsh > limits.remainingReceivableKsh + 1e-6) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Withdrawal of KSH ${formatKshCompact(amountKsh)} exceeds your remaining M-PESA receivable room of KSH ${formatKshCompact(limits.remainingReceivableKsh)} (${limits.mpesaBalanceCapKsh.toLocaleString('en-US')} KSH wallet cap).`,
+      });
+      return;
+    }
+
+    const computedDailyLimit = limits.remainingDailySendKsh;
     finalDailyLimitRemaining = computedDailyLimit;
-    finalMpesaBalKsh = Number(((lastKnownMpesaBal ?? 0) + amountKsh).toFixed(2));
+    finalMpesaBalKsh = Number(((limits.mpesaBalance ?? 0) + amountKsh).toFixed(2));
 
     const rw = parseJsonObj(user.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
     const avail = Number(rw.main_usd || 0);
@@ -1862,7 +2156,13 @@ router.post('/cashier/payment-agents/withdraw', requireDb, requireAuth, async (r
       });
       if (!bridgeRes.ok) {
         await client.query('ROLLBACK');
-        res.status(bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500 ? 400 : 502).json({
+        const failStatus =
+          bridgeRes.status && [400, 401, 403, 422].includes(bridgeRes.status)
+            ? bridgeRes.status
+            : bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500
+              ? 400
+              : 502;
+        res.status(failStatus).json({
           error: bridgeRes.error || 'Agent payout failed on ZuriTrade Connect.',
         });
         return;
@@ -2171,7 +2471,15 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     rawEvent === 'other_sent' ||
     rawEvent === 'other_received' ||
     rawEvent === 'mpesa_sms' ||
-    rawEvent === 'failed';
+    rawEvent === 'failed' ||
+    rawEvent === 'mshwari_deposit' ||
+    rawEvent === 'mshwari_withdraw' ||
+    rawEvent === 'ziidi_deposit' ||
+    rawEvent === 'ziidi_withdraw' ||
+    rawEvent === 'globalpay_sent' ||
+    rawEvent === 'globalpay_received' ||
+    rawEvent === 'globalpay_topup' ||
+    rawEvent === 'globalpay_withdraw';
 
   const normalizedDerivEvent: 'deposit' | 'withdraw' | null =
     rawEvent === 'deposit'
@@ -2183,7 +2491,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
   if (!normalizedDerivEvent && !isP2pOrSmsEvent) {
     res.status(400).json({
       error:
-        'Invalid event type. Expected "deposit", "withdraw", "p2p_sent", "p2p_received", "other_sent", "other_received", "mpesa_sms", or "failed".',
+        'Invalid event type. Expected "deposit", "withdraw", "p2p_sent", "p2p_received", "mshwari_deposit", "mshwari_withdraw", "ziidi_deposit", "ziidi_withdraw", "globalpay_sent", "globalpay_received", or "failed".',
     });
     return;
   }
@@ -2204,11 +2512,17 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
 
   const bridgeCfg = await getEffectiveBridgeConfig();
   const inboundFields = extractZuriResponseFields(rawBody);
+  const defaultProductMerchant = rawEvent.includes('mshwari')
+    ? 'M-Shwari'
+    : rawEvent.includes('ziidi')
+      ? 'ZIIDI'
+      : rawEvent.includes('globalpay')
+        ? 'GlobalPay Visa Card'
+        : DEFAULT_MPESA_MERCHANT;
   const counterpartyName =
     String(rawBody.counterpartyName || rawBody.counterparty_name || '').trim() ||
     inboundFields.merchantName ||
-    bridgeCfg.merchantName ||
-    DEFAULT_MPESA_MERCHANT;
+    (isP2pOrSmsEvent ? defaultProductMerchant : bridgeCfg.merchantName || DEFAULT_MPESA_MERCHANT);
   const counterpartyPhone =
     normalizeKenyaPhone(String(rawBody.counterpartyPhone || rawBody.counterparty_phone || '').trim()) ||
     String(rawBody.counterpartyPhone || rawBody.counterparty_phone || '').trim();
@@ -2216,7 +2530,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
   const txTimestampRaw = rawBody.txTimestamp || rawBody.timestamp || rawBody.createdAt;
   const txDate = txTimestampRaw && !Number.isNaN(new Date(txTimestampRaw).getTime()) ? new Date(txTimestampRaw) : new Date();
 
-  // Standalone P2P / other M-Pesa events: record in mpesa_sms_ledger & emit Truecaller popup ONLY (never alter TradeDeriv Real USD wallet)
+  // Standalone P2P / M-Shwari / ZiiDi / GlobalPay / Failed M-Pesa events: record in mpesa_sms_ledger & emit Truecaller popup ONLY (never alter TradeDeriv Real USD wallet)
   if (isP2pOrSmsEvent) {
     const resolvedKsh =
       Number.isFinite(rawKsh) && rawKsh > 0
@@ -2228,7 +2542,13 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     const direction: 'in' | 'out' | 'failed' =
       rawEvent === 'failed' || rawDir === 'failed'
         ? 'failed'
-        : rawEvent === 'p2p_received' || rawEvent === 'other_received' || rawDir === 'in'
+        : rawDir === 'in' ||
+            rawEvent === 'p2p_received' ||
+            rawEvent === 'other_received' ||
+            rawEvent === 'mshwari_withdraw' ||
+            rawEvent === 'ziidi_withdraw' ||
+            rawEvent === 'globalpay_received' ||
+            rawEvent === 'globalpay_withdraw'
           ? 'in'
           : 'out';
 
@@ -2285,6 +2605,36 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
 
       targetUserId = userRow ? Number(userRow.id) : null;
       const phoneKey = normalizedPhone || String(userRow?.phone || '');
+
+      // Idempotency guard for inbound P2P / M-Shwari / ZiiDi / GlobalPay / failed events
+      if (customRef) {
+        const { rawCandidates, digitCandidates } = buildPhoneCandidates(phoneKey);
+        const dupRes = await client.query<any>(
+          `SELECT * FROM mpesa_sms_ledger
+           WHERE reference_id = $1
+             AND (
+               ($2::int IS NOT NULL AND user_id = $2::int)
+               OR user_phone = ANY($3::text[])
+               OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($4::text[])
+             )
+           LIMIT 1`,
+          [customRef, targetUserId, rawCandidates, digitCandidates]
+        );
+        if (dupRes.rows[0]) {
+          await client.query('COMMIT');
+          res.json({
+            ok: true,
+            duplicate: true,
+            event: rawEvent,
+            ledgerOnly: true,
+            reference: customRef,
+            mpesaCode: dupRes.rows[0].mpesa_code || finalMpesaCode,
+            entry: serializeMpesaSmsRow(dupRes.rows[0]),
+          });
+          return;
+        }
+      }
+
       if (finalMpesaBalKsh === null && targetUserId) {
         const lastKnown = await getUserLastKnownMpesaBalanceKsh(client, targetUserId);
         if (lastKnown !== null) {
@@ -2327,6 +2677,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
         smsBody: finalSmsBody,
         source: 'zuri_p2p',
         referenceId: ref,
+        popupDismissed: direction === 'failed',
         txTimestamp: txDate,
       });
 
@@ -2398,6 +2749,38 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     Number.isFinite(rawKsh) && rawKsh > 0
       ? Number(rawKsh.toFixed(2))
       : Number((amtUsd * kesRate).toFixed(2));
+
+  if (normalizedEvent === 'withdraw') {
+    if (amtUsd < MIN_MPESA_WITHDRAW_USD || amtUsd > MAX_MPESA_WITHDRAW_USD) {
+      res.status(400).json({
+        error: `M-PESA withdrawals must be between $${MIN_MPESA_WITHDRAW_USD.toFixed(2)} USD and $${MAX_MPESA_WITHDRAW_USD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD per transaction.`,
+      });
+      return;
+    }
+    if (resolvedKsh > MAX_SINGLE_MPESA_TX_KSH + 1e-6) {
+      res.status(400).json({
+        error: `Single M-PESA withdrawal cannot exceed KSH ${MAX_SINGLE_MPESA_TX_KSH.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+    if (inboundFields.mpesaBalanceKsh !== null && inboundFields.mpesaBalanceKsh > MPESA_BALANCE_CAP_KSH + 1e-6) {
+      res.status(400).json({
+        error: `M-PESA wallet holding balance cannot exceed KSH ${MPESA_BALANCE_CAP_KSH.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+  } else {
+    if (resolvedKsh + 1e-6 < MIN_MPESA_DEPOSIT_KSH) {
+      res.status(400).json({ error: `Minimum M-PESA deposit is KSH ${MIN_MPESA_DEPOSIT_KSH}.` });
+      return;
+    }
+    if (resolvedKsh > MAX_SINGLE_MPESA_TX_KSH + 1e-6) {
+      res.status(400).json({
+        error: `Single M-PESA deposit cannot exceed KSH ${MAX_SINGLE_MPESA_TX_KSH.toLocaleString('en-US')}.`,
+      });
+      return;
+    }
+  }
 
   const ref = customRef || `ZUR-${normalizedEvent === 'deposit' ? 'DEP' : 'WDR'}-${randomId(4).toUpperCase()}`;
   const finalMerchantName = counterpartyName;
@@ -2708,91 +3091,112 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
 router.post('/deriv/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
 router.post('/cashier/webhook', requireWebhookSecret, requireDb, handleInboundZuritradeWebhook);
 
-// Shared M-Pesa Smart SMS Chat View feed for the authenticated trader (merges TradeDeriv + ZuriApp P2P)
-router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const userId = req.user!.id;
-  const userRow = await queryOne<{ phone?: string; email?: string }>('SELECT phone, email FROM users WHERE id = $1', [userId]);
-  const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
+async function syncAndReadMpesaLedger(params: {
+  userId?: number | null;
+  userPhone: string;
+  backfillLegacy?: boolean;
+}) {
+  const userId = params.userId ?? null;
+  const userPhone = normalizeKenyaPhone(params.userPhone || '') || String(params.userPhone || '').trim();
   const { rawCandidates, digitCandidates } = buildPhoneCandidates(userPhone);
 
-  try {
-    // 1. Associate any unlinked P2P/webhook messages sent to this phone before profile sync
-    if (userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
-      await execute(
-        `UPDATE mpesa_sms_ledger
-         SET user_id = $1
-         WHERE user_id IS NULL
-           AND (user_phone = ANY($2::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[]))`,
-        [userId, rawCandidates, digitCandidates]
-      ).catch(() => {});
+  // 1. Associate any unlinked P2P/webhook messages sent to this phone before profile sync
+  if (userId && userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+    await execute(
+      `UPDATE mpesa_sms_ledger
+       SET user_id = $1
+       WHERE user_id IS NULL
+         AND (user_phone = ANY($2::text[]) OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[]))`,
+      [userId, rawCandidates, digitCandidates]
+    ).catch(() => {});
+  }
+
+  // 2. Pull all external ZuriApp transactions (Deriv, P2P, M-Shwari, ZiiDi, GlobalPay, failed) for this phone
+  if (userPhone && pool) {
+    const zuriTxs = await fetchZuritradeTransactions({ userPhone });
+    for (const item of zuriTxs.slice(0, 120)) {
+      if (!item || typeof item !== 'object') continue;
+      const rawSms = String(item.smsBody || item.mpesaMessage || item.message || '').trim();
+      const amtKsh = Number(item.amountKsh ?? item.amount_ksh ?? item.amount ?? 0);
+      if (!rawSms && (!Number.isFinite(amtKsh) || amtKsh <= 0)) continue;
+
+      const rawEv = String(item.event || item.type || '').trim().toLowerCase();
+      const rawDir = String(item.direction || '').trim().toLowerCase();
+      const dir: 'in' | 'out' | 'failed' =
+        rawEv === 'failed' || rawDir === 'failed'
+          ? 'failed'
+          : rawDir === 'in' ||
+              rawEv === 'withdraw' ||
+              rawEv === 'withdrawal' ||
+              rawEv === 'p2p_received' ||
+              rawEv === 'other_received' ||
+              rawEv === 'receive' ||
+              rawEv === 'mshwari_withdraw' ||
+              rawEv === 'ziidi_withdraw' ||
+              rawEv === 'globalpay_received' ||
+              rawEv === 'globalpay_withdraw'
+            ? 'in'
+            : 'out';
+
+      const fallbackProductName = rawEv.includes('mshwari')
+        ? 'M-Shwari'
+        : rawEv.includes('ziidi')
+          ? 'ZIIDI'
+          : rawEv.includes('globalpay')
+            ? 'GlobalPay Visa Card'
+            : DEFAULT_MPESA_MERCHANT;
+      const cName = String(
+        item.counterpartyName || item.merchantName || item.recipientName || item.senderName || fallbackProductName
+      ).trim();
+      const cPhone = String(item.counterpartyPhone || item.recipientPhone || item.senderPhone || '').trim();
+      const mCode = String(item.mpesaCode || item.receiptCode || '').trim() || generateMpesaCode();
+      const refId = String(item.reference || item.referenceId || item.id || `ZTX-${mCode}`).trim().slice(0, 80);
+      const fee = Number(item.feeKsh ?? item.transactionCostKsh ?? item.costKsh ?? 0) || 0;
+      const newBal = item.newMpesaBalanceKsh ?? item.newBalanceKsh ?? item.mpesaBalanceKsh;
+      const lim = item.dailyLimitRemaining;
+      const tsVal = item.txTimestamp || item.createdAt || item.timestamp;
+      const sms =
+        rawSms ||
+        formatMpesaSmsMessage({
+          kind: dir === 'failed' ? 'failed' : dir === 'in' ? 'p2p_received' : 'p2p_sent',
+          code: mCode,
+          amountKsh: amtKsh,
+          merchantName: cName,
+          counterpartyPhone: cPhone || undefined,
+          accountRef: typeof item.accountRef === 'string' ? item.accountRef : undefined,
+          newMpesaBalanceKsh: Number.isFinite(Number(newBal)) ? Number(newBal) : 0,
+          transactionCostKsh: fee,
+          dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : DAILY_MPESA_LIMIT_KSH,
+          date: tsVal ? new Date(tsVal) : new Date(),
+        });
+
+      const parsedTs = tsVal ? new Date(tsVal) : new Date();
+      const safeTsMs = Number.isNaN(parsedTs.getTime()) ? Date.now() : parsedTs.getTime();
+      const isHistoricalZuri = Date.now() - safeTsMs > 24 * 60 * 60 * 1000;
+
+      await recordMpesaSmsEntry(pool, {
+        userId,
+        userPhone,
+        mpesaCode: mCode,
+        direction: dir,
+        counterpartyName: cName,
+        counterpartyPhone: cPhone,
+        accountRef: typeof item.accountRef === 'string' ? item.accountRef : cPhone,
+        amountKsh: Number.isFinite(amtKsh) ? amtKsh : 0,
+        feeKsh: fee,
+        newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
+        dailyLimitRemaining: lim !== undefined && lim !== null && Number.isFinite(Number(lim)) ? Number(lim) : null,
+        smsBody: sms,
+        source: String(item.source || 'zuritrade'),
+        referenceId: refId,
+        popupDismissed: dir === 'failed' || isHistoricalZuri || !userId,
+        txTimestamp: tsVal || new Date(),
+      }).catch(() => {});
     }
+  }
 
-    // 2. Pull any external ZuriApp P2P / wallet transactions for this user's phone
-    if (userPhone) {
-      const zuriTxs = await fetchZuritradeTransactions({ userPhone });
-      if (zuriTxs.length > 0 && pool) {
-        for (const item of zuriTxs.slice(0, 60)) {
-          if (!item || typeof item !== 'object') continue;
-          const rawSms = String(item.smsBody || item.mpesaMessage || item.message || '').trim();
-          const amtKsh = Number(item.amountKsh ?? item.amount_ksh ?? item.amount ?? 0);
-          if (!rawSms && (!Number.isFinite(amtKsh) || amtKsh <= 0)) continue;
-          const rawEv = String(item.event || item.type || item.direction || '').trim().toLowerCase();
-          const dir: 'in' | 'out' | 'failed' =
-            rawEv === 'failed'
-              ? 'failed'
-              : rawEv === 'in' || rawEv === 'withdraw' || rawEv === 'withdrawal' || rawEv === 'p2p_received' || rawEv === 'other_received' || rawEv === 'receive'
-                ? 'in'
-                : 'out';
-          const cName = String(item.counterpartyName || item.merchantName || DEFAULT_MPESA_MERCHANT).trim();
-          const cPhone = String(item.counterpartyPhone || '').trim();
-          const mCode = String(item.mpesaCode || item.receiptCode || '').trim() || generateMpesaCode();
-          const refId = String(item.reference || item.referenceId || item.id || `ZTX-${mCode}`).trim().slice(0, 80);
-          const fee = Number(item.feeKsh ?? item.transactionCostKsh ?? 0) || 0;
-          const newBal = item.newBalanceKsh ?? item.newMpesaBalanceKsh ?? item.mpesaBalanceKsh;
-          const lim = item.dailyLimitRemaining;
-          const tsVal = item.txTimestamp || item.createdAt || item.timestamp;
-          const sms =
-            rawSms ||
-            formatMpesaSmsMessage({
-              kind: dir === 'failed' ? 'failed' : dir === 'in' ? 'p2p_received' : 'p2p_sent',
-              code: mCode,
-              amountKsh: amtKsh,
-              merchantName: cName,
-              counterpartyPhone: cPhone || undefined,
-              accountRef: typeof item.accountRef === 'string' ? item.accountRef : undefined,
-              newMpesaBalanceKsh: Number.isFinite(Number(newBal)) ? Number(newBal) : 0,
-              transactionCostKsh: fee,
-              dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : DAILY_MPESA_LIMIT_KSH,
-              date: tsVal ? new Date(tsVal) : new Date(),
-            });
-
-          const parsedTs = tsVal ? new Date(tsVal) : new Date();
-          const safeTsMs = Number.isNaN(parsedTs.getTime()) ? Date.now() : parsedTs.getTime();
-          const isHistoricalZuri = Date.now() - safeTsMs > 24 * 60 * 60 * 1000;
-
-          await recordMpesaSmsEntry(pool, {
-            userId,
-            userPhone,
-            mpesaCode: mCode,
-            direction: dir,
-            counterpartyName: cName,
-            counterpartyPhone: cPhone,
-            accountRef: typeof item.accountRef === 'string' ? item.accountRef : cPhone,
-            amountKsh: Number.isFinite(amtKsh) ? amtKsh : 0,
-            feeKsh: fee,
-            newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
-            dailyLimitRemaining: lim !== undefined && lim !== null && Number.isFinite(Number(lim)) ? Number(lim) : null,
-            smsBody: sms,
-            source: String(item.source || 'zuritrade'),
-            referenceId: refId,
-            popupDismissed: dir === 'failed' || isHistoricalZuri,
-            txTimestamp: tsVal || new Date(),
-          }).catch(() => {});
-        }
-      }
-    }
-
-    // 3. Backfill any historical TradeDeriv cashier M-Pesa transactions not yet in mpesa_sms_ledger
+  // 3. Backfill any historical TradeDeriv cashier M-Pesa transactions not yet in mpesa_sms_ledger
+  if (params.backfillLegacy && userId && pool) {
     const legacyRows = await query<any>(
       `SELECT id, tx_type, method, reference_id, amount, metadata_json, created_at
        FROM cashier_transactions
@@ -2827,45 +3231,69 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
           dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : DAILY_MPESA_LIMIT_KSH,
           date: lr.created_at ? new Date(lr.created_at) : new Date(),
         });
-      if (pool) {
-        await recordMpesaSmsEntry(pool, {
-          userId,
-          userPhone: String(meta.userPhone || userPhone || ''),
-          mpesaCode: mCode,
-          direction: dir,
-          counterpartyName: merchantName,
-          accountRef: acctRef,
-          amountKsh,
-          feeKsh: fee,
-          newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
-          dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : null,
-          smsBody: resolvedSms,
-          source: 'deriv',
-          referenceId: String(lr.reference_id || `LEGACY-${lr.id}`),
-          popupDismissed: true,
-          txTimestamp: lr.created_at || new Date(),
-        }).catch(() => {});
-      }
+      await recordMpesaSmsEntry(pool, {
+        userId,
+        userPhone: String(meta.userPhone || userPhone || ''),
+        mpesaCode: mCode,
+        direction: dir,
+        counterpartyName: merchantName,
+        accountRef: acctRef,
+        amountKsh,
+        feeKsh: fee,
+        newBalanceKsh: newBal !== undefined && newBal !== null && Number.isFinite(Number(newBal)) ? Number(newBal) : null,
+        dailyLimitRemaining: Number.isFinite(Number(lim)) ? Number(lim) : null,
+        smsBody: resolvedSms,
+        source: 'deriv',
+        referenceId: String(lr.reference_id || `LEGACY-${lr.id}`),
+        popupDismissed: true,
+        txTimestamp: lr.created_at || new Date(),
+      }).catch(() => {});
     }
+  }
 
-    // 4. Read full chronological M-Pesa message stream (oldest top -> newest bottom)
-    const rows =
-      userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)
-        ? await query<any>(
-            `SELECT * FROM mpesa_sms_ledger
-             WHERE user_id = $1
-                OR user_phone = ANY($2::text[])
-                OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[])
-             ORDER BY tx_timestamp ASC, id ASC
-             LIMIT 120`,
-            [userId, rawCandidates, digitCandidates]
-          )
-        : await query<any>(
-            `SELECT * FROM mpesa_sms_ledger WHERE user_id = $1 ORDER BY tx_timestamp ASC, id ASC LIMIT 120`,
-            [userId]
-          );
+  // 4. Read full chronological M-Pesa message stream (oldest top -> newest bottom)
+  let rows: any[] = [];
+  if (userId && userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+    rows = await query<any>(
+      `SELECT * FROM mpesa_sms_ledger
+       WHERE user_id = $1
+          OR user_phone = ANY($2::text[])
+          OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($3::text[])
+       ORDER BY tx_timestamp ASC, id ASC
+       LIMIT 150`,
+      [userId, rawCandidates, digitCandidates]
+    );
+  } else if (userId) {
+    rows = await query<any>(
+      `SELECT * FROM mpesa_sms_ledger WHERE user_id = $1 ORDER BY tx_timestamp ASC, id ASC LIMIT 150`,
+      [userId]
+    );
+  } else if (userPhone && (rawCandidates.length > 0 || digitCandidates.length > 0)) {
+    rows = await query<any>(
+      `SELECT * FROM mpesa_sms_ledger
+       WHERE user_phone = ANY($1::text[])
+          OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($2::text[])
+       ORDER BY tx_timestamp ASC, id ASC
+       LIMIT 150`,
+      [rawCandidates, digitCandidates]
+    );
+  }
 
-    const messages = rows.map(serializeMpesaSmsRow);
+  return rows.map(serializeMpesaSmsRow);
+}
+
+// Shared M-Pesa Smart SMS Chat View feed for the authenticated trader (merges TradeDeriv + ZuriApp P2P, M-Shwari, ZiiDi, GlobalPay)
+router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  const userRow = await queryOne<{ phone?: string; email?: string }>('SELECT phone, email FROM users WHERE id = $1', [userId]);
+  const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
+
+  try {
+    const messages = await syncAndReadMpesaLedger({
+      userId,
+      userPhone,
+      backfillLegacy: true,
+    });
     const latestWithBal = [...messages].reverse().find((m) => m.newBalanceKsh !== null);
     res.json({
       messages,
@@ -3020,7 +3448,7 @@ router.post('/cashier/mpesa/popups/:id/dismiss', requireDb, requireAuth, async (
   res.json({ ok: true });
 });
 
-// Shared ledger endpoint readable by ZuriApp so both apps show every transaction identically
+// Shared ledger endpoint readable by ZuriApp so both apps show every transaction chronologically 1:1
 async function handleOutboundSharedMpesaLedger(req: AuthRequest, res: any) {
   const userPhoneRaw = String(req.query.userPhone || req.query.phone || '').trim();
   const normalizedPhone = normalizeKenyaPhone(userPhoneRaw) || userPhoneRaw;
@@ -3029,18 +3457,25 @@ async function handleOutboundSharedMpesaLedger(req: AuthRequest, res: any) {
     return;
   }
   const { rawCandidates, digitCandidates } = buildPhoneCandidates(normalizedPhone);
-  const rows = await query<any>(
-    `SELECT * FROM mpesa_sms_ledger
-     WHERE user_phone = ANY($1::text[])
-        OR REGEXP_REPLACE(COALESCE(user_phone, ''), '[^0-9]', '', 'g') = ANY($2::text[])
-     ORDER BY tx_timestamp ASC, id ASC
-     LIMIT 150`,
+  const matchedUser = await queryOne<{ id: number }>(
+    `SELECT id FROM users
+     WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
+       AND role NOT IN ('admin', 'owner')
+     ORDER BY id ASC LIMIT 1`,
     [rawCandidates, digitCandidates]
-  );
+  ).catch(() => null);
+
+  const messages = await syncAndReadMpesaLedger({
+    userId: matchedUser?.id ?? null,
+    userPhone: normalizedPhone,
+    backfillLegacy: Boolean(matchedUser?.id),
+  });
+  const latestWithBal = [...messages].reverse().find((m) => m.newBalanceKsh !== null);
   res.json({
     ok: true,
     userPhone: normalizedPhone,
-    messages: rows.map(serializeMpesaSmsRow),
+    mpesaBalanceKsh: latestWithBal ? latestWithBal.newBalanceKsh : null,
+    messages,
   });
 }
 
