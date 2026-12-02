@@ -2133,6 +2133,131 @@ interface TransferTargetItem {
   icon: React.ReactNode;
 }
 
+interface CompletedTransferInfo {
+  amountText: string;
+  destinationText: string;
+  fromLabel: string;
+  toLabel: string;
+  toId: string;
+  referenceId: string;
+  createdAt: string;
+  accountMode: 'real' | 'demo';
+}
+
+const TransferSuccessArtwork: React.FC = () => (
+  <svg
+    viewBox="0 0 220 220"
+    className="w-[188px] h-[188px] sm:w-[204px] sm:h-[204px] select-none drop-shadow-[0_18px_28px_rgba(0,0,0,0.48)]"
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="tdNoteBackFace" x1="0%" y1="15%" x2="100%" y2="85%">
+        <stop offset="0%" stopColor="#9FA5B2" />
+        <stop offset="35%" stopColor="#EBEEF3" />
+        <stop offset="68%" stopColor="#C8CDD7" />
+        <stop offset="100%" stopColor="#7E8491" />
+      </linearGradient>
+      <linearGradient id="tdNoteBackBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stopColor="#E63442" />
+        <stop offset="55%" stopColor="#BA2230" />
+        <stop offset="100%" stopColor="#8E1924" />
+      </linearGradient>
+      <linearGradient id="tdNoteFrontFace" x1="5%" y1="10%" x2="95%" y2="90%">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="55%" stopColor="#F3F5F8" />
+        <stop offset="100%" stopColor="#D6DBE3" />
+      </linearGradient>
+      <linearGradient id="tdNoteFrontBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stopColor="#FF525D" />
+        <stop offset="60%" stopColor="#F13847" />
+        <stop offset="100%" stopColor="#C82231" />
+      </linearGradient>
+      <linearGradient id="tdSpiralSilver" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="55%" stopColor="#CBD1DB" />
+        <stop offset="100%" stopColor="#6E7480" />
+      </linearGradient>
+      <linearGradient id="tdSpiralRed" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stopColor="#FF5964" />
+        <stop offset="50%" stopColor="#C82735" />
+        <stop offset="100%" stopColor="#6D121B" />
+      </linearGradient>
+      <filter id="tdNoteShadow" x="-20%" y="-20%" width="140%" height="140%">
+        <feDropShadow dx="0" dy="8" stdDeviation="6" floodColor="#07090E" floodOpacity="0.55" />
+      </filter>
+    </defs>
+
+    {/* Top-left confetti: curved crimson ribbon + tilted white diamond + red dot */}
+    <path
+      d="M52 24 C45 31, 61 36, 55 44 C50 51, 65 55, 59 64"
+      fill="none"
+      stroke="url(#tdSpiralRed)"
+      strokeWidth="4.6"
+      strokeLinecap="round"
+    />
+    <path
+      d="M52 24 C45 31, 61 36, 55 44"
+      fill="none"
+      stroke="#FF707A"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      opacity="0.7"
+    />
+    <polygon points="88,43 93,40 96,46 90,49" fill="#F4F6FA" />
+    <circle cx="48" cy="54" r="2.2" fill="#D93240" />
+
+    {/* Back curved banknote */}
+    <g transform="translate(94 128) rotate(-30)" filter="url(#tdNoteShadow)">
+      <path
+        d="M-54 -22 Q0 -40 54 -22 L52 24 Q0 8 -52 24 Z"
+        fill="#7C141F"
+        transform="translate(0, 4)"
+      />
+      <path
+        d="M-54 -22 Q0 -40 54 -22 L52 24 Q0 8 -52 24 Z"
+        fill="url(#tdNoteBackBorder)"
+      />
+      <path
+        d="M-44 -15 Q0 -30 44 -15 L42 17 Q0 4 -42 17 Z"
+        fill="url(#tdNoteBackFace)"
+      />
+      <ellipse cx="0" cy="-4" rx="14.5" ry="12.5" fill="#B72331" />
+      <ellipse cx="-1" cy="-5" rx="13" ry="11" fill="#D12D3C" opacity="0.85" />
+    </g>
+
+    {/* Front overlapping curved banknote */}
+    <g transform="translate(116 94) rotate(18)" filter="url(#tdNoteShadow)">
+      <path
+        d="M-56 -22 Q0 -42 56 -22 L54 25 Q0 7 -54 25 Z"
+        fill="#8E1622"
+        transform="translate(0, 4.5)"
+      />
+      <path
+        d="M-56 -22 Q0 -42 56 -22 L54 25 Q0 7 -54 25 Z"
+        fill="url(#tdNoteFrontBorder)"
+      />
+      <path
+        d="M-45 -15 Q0 -31 45 -15 L43 18 Q0 3 -43 18 Z"
+        fill="url(#tdNoteFrontFace)"
+      />
+      <ellipse cx="0" cy="-4" rx="15" ry="13" fill="#E13241" />
+      <ellipse cx="-1.5" cy="-5.5" rx="12" ry="10" fill="#F24351" opacity="0.7" />
+    </g>
+
+    {/* Bottom-right confetti: silver spiral ribbon + small flecks */}
+    <path
+      d="M142 138 C153 142, 138 153, 151 157 C163 161, 149 172, 161 177"
+      fill="none"
+      stroke="url(#tdSpiralSilver)"
+      strokeWidth="4.4"
+      strokeLinecap="round"
+    />
+    <polygon points="154,185 159,182 161,188 155,190" fill="#B52B37" />
+    <circle cx="134" cy="177" r="2.1" fill="#C7CCD6" opacity="0.85" />
+    <circle cx="168" cy="147" r="1.8" fill="#D63240" opacity="0.9" />
+  </svg>
+);
+
 export const TransferScreen: React.FC<{
   open: boolean;
   onClose: () => void;
@@ -2148,13 +2273,15 @@ export const TransferScreen: React.FC<{
   initialToId = 'cfds-std2',
   accountMode: accountModeProp = 'real',
 }) => {
-  const { user, accounts, refreshAll, showToast } = useApp();
+  const { user, accounts, refreshAll, showToast, setActiveTab } = useApp();
   const [fromId, setFromId] = useState(initialFromId);
   const [toId, setToId] = useState(initialToId);
   const [amount, setAmount] = useState('');
   const [selectorMode, setSelectorMode] = useState<'from' | 'to' | null>(null);
   const [search, setSearch] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [completedTransfer, setCompletedTransfer] = useState<CompletedTransferInfo | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -2162,6 +2289,11 @@ export const TransferScreen: React.FC<{
       setToId(initialToId);
       setAmount('');
       setSelectorMode(null);
+      setCompletedTransfer(null);
+      setShowDetails(false);
+    } else {
+      setCompletedTransfer(null);
+      setShowDetails(false);
     }
   }, [open, initialFromId, initialToId]);
 
@@ -2316,7 +2448,7 @@ export const TransferScreen: React.FC<{
     if (!canTransfer) return;
     setSubmitting(true);
     try {
-      await apiFetch('/api/cashier/transfer', {
+      const res = await apiFetch<{ transaction?: CashierTransaction }>('/api/cashier/transfer', {
         method: 'POST',
         body: JSON.stringify({
           account_from: fromItem.backendKey,
@@ -2328,16 +2460,175 @@ export const TransferScreen: React.FC<{
           accountMode: effectiveMode,
         }),
       });
-      await refreshAll();
-      showToast(`Transferred ${numericAmount.toFixed(2)} USD to ${toItem.label}`, 'success');
+      const formattedAmt =
+        fromItem.currency === 'USD'
+          ? `${numericAmount.toFixed(2)} USD`
+          : `${numericAmount.toFixed(fromItem.decimals)} ${fromItem.currency}`;
+      const destPhrase =
+        toItem.group === 'Trading' ? `your ${toItem.label} account` : `your ${toItem.label} wallet`;
+      setCompletedTransfer({
+        amountText: formattedAmt,
+        destinationText: destPhrase,
+        fromLabel: fromItem.label,
+        toLabel: toItem.label,
+        toId: toItem.id,
+        referenceId: res?.transaction?.reference_id || `TRF-${Date.now().toString(36).toUpperCase().slice(-6)}`,
+        createdAt: res?.transaction?.created_at || new Date().toISOString(),
+        accountMode: effectiveMode,
+      });
       setAmount('');
-      onClose();
+      await refreshAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Transfer failed', 'error');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleStartTrading = () => {
+    const destId = completedTransfer?.toId || toItem.id;
+    setShowDetails(false);
+    setCompletedTransfer(null);
+    onClose();
+    if (destId === 'options') {
+      setActiveTab('options');
+    } else if (destId.startsWith('cfds-') || destId === 'ctrader') {
+      setActiveTab('cfds');
+    } else if (destId.startsWith('wallet-') && destId !== 'wallet-usd') {
+      setActiveTab('exchange');
+    } else {
+      setActiveTab('home');
+    }
+  };
+
+  if (completedTransfer) {
+    const formattedTimestamp = (() => {
+      const dt = new Date(completedTransfer.createdAt);
+      if (Number.isNaN(dt.getTime())) return 'Just now';
+      return dt.toLocaleString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    })();
+
+    return (
+      <div className="fixed inset-0 z-50 text-white flex flex-col bg-[#11141D] bg-[radial-gradient(ellipse_95%_52%_at_50%_24%,rgba(128,35,44,0.44)_0%,rgba(58,22,29,0.36)_40%,rgba(17,20,29,0.98)_76%)]">
+        <div className="max-w-md w-full mx-auto flex-1 flex flex-col justify-between px-5 pt-10 pb-8">
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-3 -mt-6">
+            <TransferSuccessArtwork />
+            <h1 className="mt-5 font-display text-[24px] font-bold tracking-tight text-white">
+              Transfer successful
+            </h1>
+            <p className="mt-3 text-[15px] leading-[1.45] text-[#B8C0CC] max-w-[290px] font-normal tabular-nums">
+              {completedTransfer.amountText} transferred to {completedTransfer.destinationText}
+            </p>
+          </div>
+
+          <div className="w-full space-y-3.5 pt-4">
+            <button
+              type="button"
+              onClick={handleStartTrading}
+              className="w-full h-[52px] rounded-full bg-[#FF444F] hover:bg-[#EB3B46] active:scale-[0.99] text-white text-[15.5px] font-bold transition-all cursor-pointer"
+            >
+              Start Trading
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDetails(true)}
+              className="w-full h-[52px] rounded-full bg-transparent hover:bg-white/[0.05] active:scale-[0.99] text-white border border-white/75 text-[15.5px] font-bold transition-all cursor-pointer"
+            >
+              View details
+            </button>
+          </div>
+        </div>
+
+        {showDetails && (
+          <div
+            className="fixed inset-0 z-60 bg-black/75 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+            onClick={() => setShowDetails(false)}
+          >
+            <div
+              className="w-full sm:max-w-md bg-[#181B22] text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-white/[0.08]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-4 sm:hidden" />
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display text-[17px] font-bold">Transfer details</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowDetails(false)}
+                  aria-label="Close transfer details"
+                  className="min-h-[44px] min-w-[44px] -mr-2 rounded-full flex items-center justify-center text-[#9BA3B0] hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="py-3 border-b border-white/[0.08] flex items-center justify-between">
+                <span className="text-[13px] text-[#9BA3B0]">Amount</span>
+                <span className="text-[16px] font-bold text-white font-mono-num tabular-nums">
+                  {completedTransfer.amountText}
+                </span>
+              </div>
+              <div className="divide-y divide-white/[0.08] text-[13.5px]">
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">Status</span>
+                  <span className="text-[#17B978] font-semibold inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Completed
+                  </span>
+                </div>
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">From</span>
+                  <span className="font-medium text-white text-right">{completedTransfer.fromLabel}</span>
+                </div>
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">To</span>
+                  <span className="font-medium text-white text-right">{completedTransfer.toLabel}</span>
+                </div>
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">Account mode</span>
+                  <span className="font-medium text-white capitalize">{completedTransfer.accountMode}</span>
+                </div>
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">Reference</span>
+                  <span className="font-mono-num text-white tabular-nums">{completedTransfer.referenceId}</span>
+                </div>
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#9BA3B0]">Date</span>
+                  <span className="text-white tabular-nums">{formattedTimestamp}</span>
+                </div>
+              </div>
+
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDetails(false);
+                    setCompletedTransfer(null);
+                    onClose();
+                  }}
+                  className="h-[46px] rounded-full border border-white/30 hover:border-white/60 text-white text-[14px] font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartTrading}
+                  className="h-[46px] rounded-full bg-[#FF444F] hover:bg-[#EB3B46] text-white text-[14px] font-semibold cursor-pointer"
+                >
+                  Start Trading
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const filteredSelectorItems = items.filter(
     (item) =>

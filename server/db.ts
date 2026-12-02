@@ -1143,6 +1143,7 @@ async function runSchemaAndSeed(): Promise<void> {
           'users.view',
           'users.create',
           'users.edit',
+          'users.delete',
           'users.search',
           'users.export',
           'clients.view',

@@ -47,6 +47,8 @@ import {
   Sun,
   Moon,
   EyeOff,
+  ChevronRight,
+  UserMinus,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 import { useApp } from '../context/AppContext';
@@ -209,6 +211,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
   // Full User & Order Edit Modals, Filters, Balance Adjust & Activity Inspection
   const [editingUser, setEditingUser] = useState<any | null>(null);
+  const [editingUserActivity, setEditingUserActivity] = useState<any | null>(null);
+  const [editingUserActivityLoading, setEditingUserActivityLoading] = useState(false);
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended' | 'trading_frozen'>('all');
@@ -1355,7 +1359,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {/* 1b. Super Admin: Administrator Management & Dynamic RBAC Matrix */}
           {activeTab === 'admins' && isSuperAdmin && (
             <div className="space-y-6">
-              {/* Create Delegated Administrator */}
+              {/* Add Existing Email as Administrator (Owner Only) */}
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1363,23 +1367,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     await adminFetch('/api/admin/admins', {
                       method: 'POST',
                       body: JSON.stringify({
-                        full_name: createAdminName || 'Delegated Operator',
-                        username: createAdminUsername || undefined,
-                        email: createAdminEmail,
-                        password: createAdminPassword,
+                        email: createAdminEmail.trim(),
                         admin_role_id: createAdminRoleId ? Number(createAdminRoleId) : undefined,
                         deviceIds: createAdminDeviceIds,
                         notes: createAdminNotes,
                       }),
                     });
                     setCreateAdminEmail('');
-                    setCreateAdminName('');
-                    setCreateAdminUsername('');
-                    setCreateAdminPassword('');
                     setCreateAdminDeviceIds([]);
                     setCreateAdminNotes('');
                     await loadAllAdminData();
-                    flash('Delegated administrator created with assigned RBAC role & devices');
+                    flash('Existing account promoted to delegated administrator');
                   });
                 }}
                 className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-5 space-y-4 text-xs"
@@ -1387,60 +1385,56 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <UserPlus className="w-4 h-4 text-[#FF444F]" /> Create Delegated Administrator
+                      <UserPlus className="w-4 h-4 text-[#FF444F]" /> Add Existing Email as Administrator (Owner Only)
                     </h2>
                     <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                      Assign an RBAC role and explicit verified devices. Delegated administrators can only access their assigned device &amp; client scope.
+                      Only the Owner can grant admin privileges to an existing registered user email, or remove admin privileges so they revert to trading only.
                     </p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Full Name"
-                    value={createAdminName}
-                    onChange={(e) => setCreateAdminName(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Username"
-                    value={createAdminUsername}
-                    onChange={(e) => setCreateAdminUsername(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
-                  />
-                  <input
-                    type="email"
-                    required
-                    placeholder="Admin Email"
-                    value={createAdminEmail}
-                    onChange={(e) => setCreateAdminEmail(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    placeholder="Password (min 8 chars)"
-                    value={createAdminPassword}
-                    onChange={(e) => setCreateAdminPassword(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
-                  />
-                  <select
-                    value={createAdminRoleId}
-                    onChange={(e) => setCreateAdminRoleId(e.target.value)}
-                    className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
-                  >
-                    {rolesList
-                      .filter((r: any) => r.slug !== 'super_admin')
-                      .map((r: any) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Existing Registered User Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      list="existing-trader-emails"
+                      placeholder="Select or enter existing user email"
+                      value={createAdminEmail}
+                      onChange={(e) => setCreateAdminEmail(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
+                    />
+                    <datalist id="existing-trader-emails">
+                      {(overview?.users || [])
+                        .filter((u: any) => !['admin', 'owner'].includes(String(u.role || '').toLowerCase()))
+                        .map((u: any) => (
+                          <option key={u.id} value={u.email}>
+                            {u.full_name} ({u.email})
+                          </option>
+                        ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Assign RBAC Role
+                    </label>
+                    <select
+                      value={createAdminRoleId}
+                      onChange={(e) => setCreateAdminRoleId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
+                    >
+                      {rolesList
+                        .filter((r: any) => r.slug !== 'super_admin')
+                        .map((r: any) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
 
                 {devicesList.length > 0 && (
@@ -1486,7 +1480,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white outline-none focus:border-[#FF444F]"
                   />
                   <button type="submit" className="px-5 py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer transition-colors whitespace-nowrap">
-                    Create Delegated Admin
+                    Add Existing Email as Admin
                   </button>
                 </div>
               </form>
@@ -1657,6 +1651,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               >
                                 Revoke Sessions
                               </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runWithReauth(async () => {
+                                    await adminFetch(`/api/admin/admins/${adm.id}/demote`, { method: 'POST' });
+                                    await loadAllAdminData();
+                                    flash(`Removed admin privileges for ${adm.email} (reverted to standard trader account)`);
+                                  })
+                                }
+                                title="Remove admin privileges so this user just trades"
+                                className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <UserMinus className="w-3 h-3" /> Remove Admin
+                              </button>
                             </>
                           )}
                           {isSuperAdmin && adm.id !== adminUser?.id && (
@@ -1669,7 +1677,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   flash(`Deleted administrator ${adm.email} (client profiles preserved as Verified)`);
                                 })
                               }
-                              title="Delete administrator"
+                              title="Delete account permanently"
                               className="p-1.5 rounded-lg text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/15 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5 inline" />
@@ -2754,7 +2762,38 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   }
                 };
                 const demoMain = Number(u.virtual_workspace_balance ?? 10000);
-                const parsedReal = parseJson(u.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
+                const parsedDemoExch = parseJson(u.exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
+                const parsedRealExch = parseJson(u.real_exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
+                const parsedDemoRaw = parseJson(u.demo_wallets_json, {
+                  main_usd: demoMain,
+                  options: 0,
+                  mt5_standard: 0,
+                  mt5_gold: 0,
+                  exchange_usdt: 0,
+                });
+                const parsedRealRaw = parseJson(u.real_wallets_json, {
+                  main_usd: 0,
+                  options: 0,
+                  mt5_standard: 0,
+                  mt5_gold: 0,
+                  exchange_usdt: 0,
+                });
+                const demoWalletsNorm = {
+                  ...parsedDemoRaw,
+                  main_usd: demoMain,
+                  options: Number(parsedDemoRaw.options ?? 0),
+                  mt5_standard: Number(parsedDemoRaw.mt5_standard ?? 0),
+                  mt5_gold: Number(parsedDemoRaw.mt5_gold ?? 0),
+                  exchange_usdt: Number(parsedDemoExch.USDT ?? parsedDemoRaw.exchange_usdt ?? 0),
+                };
+                const realWalletsNorm = {
+                  ...parsedRealRaw,
+                  main_usd: Number(parsedRealRaw.main_usd ?? 0),
+                  options: Number(parsedRealRaw.options ?? 0),
+                  mt5_standard: Number(parsedRealRaw.mt5_standard ?? 0),
+                  mt5_gold: Number(parsedRealRaw.mt5_gold ?? 0),
+                  exchange_usdt: Number(parsedRealExch.USDT ?? parsedRealRaw.exchange_usdt ?? 0),
+                };
                 setEditingUser({
                   ...u,
                   poi_status: String(u.poi_status || 'verified').toLowerCase(),
@@ -2763,13 +2802,22 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   ownership_verification_status: String(u.ownership_verification_status || 'verified').toLowerCase(),
                   password: '',
                   origDemoMain: demoMain,
-                  origRealMain: Number(parsedReal.main_usd ?? 0),
+                  origRealMain: Number(realWalletsNorm.main_usd ?? 0),
+                  origDemoWallets: { ...demoWalletsNorm },
+                  origRealWallets: { ...realWalletsNorm },
                   origStatus: String(u.status || 'active'),
-                  demo_wallets: parseJson(u.demo_wallets_json, { main_usd: demoMain, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
-                  real_wallets: parsedReal,
-                  exchange_balances: parseJson(u.exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 }),
-                  real_exchange_balances: parseJson(u.real_exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 }),
+                  virtual_workspace_balance: demoMain,
+                  demo_wallets: demoWalletsNorm,
+                  real_wallets: realWalletsNorm,
+                  exchange_balances: parsedDemoExch,
+                  real_exchange_balances: parsedRealExch,
                 });
+                setEditingUserActivity(null);
+                setEditingUserActivityLoading(true);
+                adminFetch(`/api/admin/users/${u.id}/activity`)
+                  .then((act) => setEditingUserActivity(act))
+                  .catch(() => setEditingUserActivity(null))
+                  .finally(() => setEditingUserActivityLoading(false));
               };
 
               const toggleTradingFreeze = (u: any) =>
@@ -3097,936 +3145,36 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </div>
                   </div>
 
-                  {/* Mobile Responsive Cards for Users CRUD */}
-                  <div className="md:hidden space-y-3">
+                  {/* Compact Users CRUD Directory — Names & Last Login Only (Tap to inspect & manage everything) */}
+                  <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <span>Name</span>
+                      <span>Last Login</span>
+                    </div>
                     {filteredUsers.length === 0 ? (
-                      <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none text-center text-xs text-slate-500 dark:text-slate-400">
+                      <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
                         No trader accounts match your filter.
                       </div>
                     ) : (
-                      filteredUsers.map((u: any) => {
-                        const rwParsed = parseWalletJson(u.real_wallets_json, 0);
-                        const dwParsed = parseWalletJson(u.demo_wallets_json, Number(u.virtual_workspace_balance ?? 0));
-                        const matchedAccounts = (overview?.connectedAccounts || []).filter((a: any) => a.user_id === u.id);
-                        const matchedReal = matchedAccounts.filter((a: any) => !a.is_virtual);
-                        const matchedDemo = matchedAccounts.filter((a: any) => Boolean(a.is_virtual));
-
-                        const realIsLocked =
-                          Boolean(rwParsed.db_locked) ||
-                          (matchedReal.length === 0
-                            ? true
-                            : matchedReal.every((a: any) => Boolean(a.balance_locked_by_admin)));
-                        const demoIsLocked =
-                          Boolean(dwParsed.db_locked) ||
-                          (matchedDemo.length === 0
-                            ? true
-                            : matchedDemo.every((a: any) => Boolean(a.balance_locked_by_admin)));
-
-                        const realDerivSum = matchedReal.reduce(
-                          (s: number, a: any) => s + Number(a.last_known_balance ?? a.balance ?? 0),
-                          0
-                        );
-                        const demoDerivSum = matchedDemo.reduce(
-                          (s: number, a: any) => s + Number(a.last_known_balance ?? a.balance ?? 0),
-                          0
-                        );
-
-                        return (
-                          <div key={u.id} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none space-y-3 text-xs">
-                            {/* Top Identity + Status */}
-                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-[#262C3A]">
-                              <div className="min-w-0 flex-1 space-y-1.5">
-                                {hasPerm('users.edit') ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="text"
-                                      value={userNames[u.id] ?? u.full_name ?? ''}
-                                      onChange={(e) => setUserNames((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                      placeholder="Display Profile Name"
-                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-bold text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `uname-${u.id}`}
-                                      onClick={async () => {
-                                        const nextName = String(userNames[u.id] ?? u.full_name ?? '').trim();
-                                        if (!nextName) {
-                                          flash('Display profile name cannot be empty', 'err');
-                                          return;
-                                        }
-                                        setBusyAction(`uname-${u.id}`);
-                                        try {
-                                          await adminFetch(`/api/admin/users/${u.id}`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({ full_name: nextName }),
-                                          });
-                                          await loadAllAdminData();
-                                          flash(`Display name updated to "${nextName}"`);
-                                        } catch (err) {
-                                          flash(err instanceof Error ? err.message : 'Failed to save name', 'err');
-                                        } finally {
-                                          setBusyAction(null);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
-                                    >
-                                      {busyAction === `uname-${u.id}` ? '...' : 'Save Name'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.full_name}</p>
-                                )}
-                                <p className="text-slate-600 dark:text-slate-300 truncate">
-                                  {u.email} · {u.preferred_currency || 'USD'}
-                                </p>
-                                {hasPerm('users.edit') ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="tel"
-                                      value={userPhones[u.id] ?? u.phone ?? ''}
-                                      onChange={(e) => setUserPhones((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                      placeholder="M-Pesa Phone (07XXXXXXXX)"
-                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `uphone-${u.id}`}
-                                      onClick={async () => {
-                                        const nextPhone = String(userPhones[u.id] ?? u.phone ?? '').trim();
-                                        setBusyAction(`uphone-${u.id}`);
-                                        try {
-                                          await adminFetch(`/api/admin/users/${u.id}`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({ phone: nextPhone }),
-                                          });
-                                          await loadAllAdminData();
-                                          flash(nextPhone ? `Phone updated for ${u.email}` : `Phone cleared for ${u.email}`);
-                                        } catch (err) {
-                                          flash(err instanceof Error ? err.message : 'Failed to save phone', 'err');
-                                        } finally {
-                                          setBusyAction(null);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
-                                    >
-                                      {busyAction === `uphone-${u.id}` ? '...' : 'Save Phone'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
-                                    Phone: {u.phone || 'Not set'}
-                                  </p>
-                                )}
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                                  Last login: {formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}
-                                  {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  <span
-                                    className={
-                                      (u.profile_verification_status || 'verified') === 'verified'
-                                        ? 'text-[#00A878] font-semibold'
-                                        : (u.profile_verification_status === 'pending' || u.profile_verification_status === 'pending_verification')
-                                          ? 'text-amber-600 dark:text-amber-300 font-semibold'
-                                          : 'text-[#FF444F] font-semibold'
-                                    }
-                                  >
-                                    {(u.profile_verification_status || 'verified') === 'verified'
-                                      ? 'Verified'
-                                      : u.profile_verification_status === 'pending_verification'
-                                        ? 'Pending'
-                                        : String(u.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
-                                  </span>
-                                  {u.originating_device_uid ? ` · ${u.originating_device_uid}` : ''}
-                                  {u.assigned_admin_email ? ` · ${u.assigned_admin_email}` : ''}
-                                </p>
-                              </div>
-                              <div className="flex flex-col items-end gap-1 shrink-0">
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                                    u.status === 'active'
-                                      ? 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/15'
-                                      : 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/15'
-                                  }`}
-                                >
-                                  {u.status}
-                                </span>
-                                {u.trading_suspended && (
-                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
-                                    FROZEN
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Real Account Section */}
-                            <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/25 space-y-2.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="min-w-0">
-                                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#FF444F] block">
-                                    Real Mode ({matchedReal.length} Deriv)
-                                  </span>
-                                  <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                                    {matchedReal.length > 0
-                                      ? `Deriv Total: $${realDerivSum.toFixed(2)}`
-                                      : 'No Real Deriv linked'}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span
-                                    className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
-                                      !realIsLocked && matchedReal.length > 0
-                                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    {!realIsLocked && matchedReal.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
-                                  </span>
-                                  {hasPerm('users.edit') && (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `modelock-real-${u.id}`}
-                                      onClick={() => handleToggleTradingModeLock(u.id, 'real', !realIsLocked, u.email)}
-                                      className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                                        realIsLocked
-                                          ? 'bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 dark:text-sky-300'
-                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300'
-                                      }`}
-                                    >
-                                      {realIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                      {realIsLocked ? 'Unlock Live' : 'Lock Mock'}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="space-y-1">
-                                <label className="block text-[10px] text-slate-500 dark:text-slate-400">
-                                  Main USD Wallet (DB Mock Override)
-                                </label>
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    disabled={!hasPerm('users.edit')}
-                                    value={realBalances[u.id] ?? rwParsed.main_usd.toFixed(2)}
-                                    onChange={(e) => setRealBalances((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
-                                  />
-                                  {hasPerm('users.edit') && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `real-${u.id}`}
-                                        onClick={async () => {
-                                          const val = Number(realBalances[u.id] ?? rwParsed.main_usd);
-                                          if (Number.isNaN(val) || val < 0) {
-                                            flash('Enter a valid non-negative Real balance', 'err');
-                                            return;
-                                          }
-                                          setBusyAction(`real-${u.id}`);
-                                          await runWithReauth(async () => {
-                                            await adminFetch(`/api/admin/users/${u.id}/real-balance`, {
-                                              method: 'PATCH',
-                                              body: JSON.stringify({ balance: val }),
-                                            });
-                                            await loadAllAdminData();
-                                            flash(`Saved Real Main USD ($${val.toFixed(2)}) & activated Mock mode for ${u.email}`);
-                                          });
-                                          setBusyAction(null);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer whitespace-nowrap"
-                                      >
-                                        {busyAction === `real-${u.id}` ? '...' : 'Save & Lock'}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `usync-real-${u.id}`}
-                                        onClick={() => handleSyncUserDeriv(u.id, 'real', u.email)}
-                                        title="Unlock DB lock, preload live Deriv balance, and clear cached overrides"
-                                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                      >
-                                        <RefreshCw className={`w-3 h-3 ${busyAction === `usync-real-${u.id}` ? 'animate-spin' : ''}`} />
-                                        Sync Live
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-
-                              {matchedReal.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {matchedReal.map((a: any) => (
-                                    <button
-                                      key={a.id}
-                                      type="button"
-                                      disabled={busyAction === `accsync-${a.id}`}
-                                      onClick={() => handleSyncSingleConnectedAcc(a)}
-                                      title="Tap to unlock & sync this Real account from live Deriv"
-                                      className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                    >
-                                      <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
-                                      {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Demo Account Section */}
-                            <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#00A878]/25 space-y-2.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="min-w-0">
-                                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#00A878] block">
-                                    Demo Mode ({matchedDemo.length} Deriv)
-                                  </span>
-                                  <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                                    {matchedDemo.length > 0
-                                      ? `Deriv Total: $${demoDerivSum.toFixed(2)}`
-                                      : 'Local Demo Workspace'}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span
-                                    className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
-                                      !demoIsLocked && matchedDemo.length > 0
-                                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    {!demoIsLocked && matchedDemo.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
-                                  </span>
-                                  {hasPerm('users.edit') && (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `modelock-demo-${u.id}`}
-                                      onClick={() => handleToggleTradingModeLock(u.id, 'demo', !demoIsLocked, u.email)}
-                                      className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                                        demoIsLocked
-                                          ? 'bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 dark:text-sky-300'
-                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300'
-                                      }`}
-                                    >
-                                      {demoIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                      {demoIsLocked ? 'Unlock Live' : 'Lock Mock'}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="space-y-1">
-                                <label className="block text-[10px] text-slate-500 dark:text-slate-400">
-                                  Main USD Wallet (DB Mock Override)
-                                </label>
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    disabled={!hasPerm('users.edit')}
-                                    value={userBalances[u.id] ?? Number(u.virtual_workspace_balance ?? 0).toFixed(2)}
-                                    onChange={(e) => setUserBalances((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
-                                  />
-                                  {hasPerm('users.edit') && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `user-${u.id}`}
-                                        onClick={async () => {
-                                          const val = Number(userBalances[u.id] ?? u.virtual_workspace_balance);
-                                          if (Number.isNaN(val) || val < 0) {
-                                            flash('Enter a valid non-negative Demo balance', 'err');
-                                            return;
-                                          }
-                                          setBusyAction(`user-${u.id}`);
-                                          await runWithReauth(async () => {
-                                            await adminFetch(`/api/admin/users/${u.id}/virtual-balance`, {
-                                              method: 'PATCH',
-                                              body: JSON.stringify({ balance: val }),
-                                            });
-                                            await loadAllAdminData();
-                                            flash(`Saved Demo Main USD ($${val.toFixed(2)}) & activated Mock mode for ${u.email}`);
-                                          });
-                                          setBusyAction(null);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer whitespace-nowrap"
-                                      >
-                                        {busyAction === `user-${u.id}` ? '...' : 'Save & Lock'}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `usync-demo-${u.id}`}
-                                        onClick={() => handleSyncUserDeriv(u.id, 'demo', u.email)}
-                                        title="Unlock DB lock, preload live Demo Deriv balance, and clear cached overrides"
-                                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                      >
-                                        <RefreshCw className={`w-3 h-3 ${busyAction === `usync-demo-${u.id}` ? 'animate-spin' : ''}`} />
-                                        Sync Live
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-
-                              {matchedDemo.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {matchedDemo.map((a: any) => (
-                                    <button
-                                      key={a.id}
-                                      type="button"
-                                      disabled={busyAction === `accsync-${a.id}`}
-                                      onClick={() => handleSyncSingleConnectedAcc(a)}
-                                      title="Tap to unlock & sync this Demo account from live Deriv"
-                                      className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-[#00A878]/10 dark:hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                    >
-                                      <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
-                                      {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Symmetrical Card Actions Grid */}
-                            <div className="pt-2 border-t border-slate-200 dark:border-[#262C3A] grid grid-cols-2 gap-2">
-                              {hasPerm('users.edit') && (
-                                <button
-                                  type="button"
-                                  disabled={busyAction === `usync-all-${u.id}`}
-                                  onClick={() => handleSyncUserDeriv(u.id, 'all', u.email)}
-                                  className="px-3 py-2 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                >
-                                  <RefreshCw className={`w-3 h-3 ${busyAction === `usync-all-${u.id}` ? 'animate-spin' : ''}`} />
-                                  Sync All Live
-                                </button>
-                              )}
-                              {hasPerm('users.edit') && (
-                                <button
-                                  type="button"
-                                  onClick={() => openAdjustModal(u)}
-                                  className="px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  <Sliders className="w-3 h-3" /> Adjust +/-
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openUserActivity(u.id)}
-                                className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                              >
-                                <Eye className="w-3 h-3" /> Activity
-                              </button>
-                              {hasPerm('users.edit') && (
-                                <button
-                                  type="button"
-                                  onClick={() => openFullEditModal(u)}
-                                  className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  <Edit3 className="w-3 h-3" /> Edit Profile &amp; Wallets
-                                </button>
-                              )}
-                              {hasPerm('users.edit') && (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleTradingFreeze(u)}
-                                  className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  {u.trading_suspended ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
-                                  {u.trading_suspended ? 'Unfreeze Trade' : 'Freeze Trade'}
-                                </button>
-                              )}
-                              {hasPerm('users.edit') && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    runWithReauth(async () => {
-                                      await adminFetch(`/api/admin/users/${u.id}/status`, {
-                                        method: 'PATCH',
-                                        body: JSON.stringify({ status: u.status === 'active' ? 'suspended' : 'active' }),
-                                      });
-                                      await loadAllAdminData();
-                                      flash(`Updated user status for ${u.email}`);
-                                    })
-                                  }
-                                  className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  {u.status === 'active' ? <Ban className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
-                                  {u.status === 'active' ? 'Suspend' : 'Activate'}
-                                </button>
-                              )}
-                              {hasPerm('users.delete') && u.id !== adminUser?.id && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    runWithReauth(async () => {
-                                      await adminFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-                                      await loadAllAdminData();
-                                      flash(`Deleted account ${u.email}`);
-                                    })
-                                  }
-                                  className="col-span-2 px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete Account
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
+                      <div className="divide-y divide-slate-200 dark:divide-[#262C3A]">
+                        {filteredUsers.map((u: any) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => openFullEditModal(u)}
+                            className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                          >
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {u.full_name || 'Unnamed Trader'}
+                            </span>
+                            <span className="inline-flex items-center gap-2 shrink-0 text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                              <span>{formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}</span>
+                              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
-                  </div>
-
-                  {/* Desktop Table for Users CRUD */}
-                  <div className="hidden md:block bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
-                          <th className="text-left px-4 py-3">Trader Identity</th>
-                          <th className="text-left px-4 py-3">Status &amp; Scope</th>
-                          <th className="text-right px-4 py-3 text-[#FF444F]">Real Mode · Main USD / Live</th>
-                          <th className="text-right px-4 py-3 text-[#00A878]">Demo Mode · Main USD / Live</th>
-                          <th className="text-right px-4 py-3">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
-                        {filteredUsers.map((u: any) => {
-                          const rwParsed = parseWalletJson(u.real_wallets_json, 0);
-                          const dwParsed = parseWalletJson(u.demo_wallets_json, Number(u.virtual_workspace_balance ?? 0));
-                          const matchedAccounts = (overview?.connectedAccounts || []).filter((a: any) => a.user_id === u.id);
-                          const matchedReal = matchedAccounts.filter((a: any) => !a.is_virtual);
-                          const matchedDemo = matchedAccounts.filter((a: any) => Boolean(a.is_virtual));
-
-                          const realIsLocked =
-                            Boolean(rwParsed.db_locked) ||
-                            (matchedReal.length === 0
-                              ? true
-                              : matchedReal.every((a: any) => Boolean(a.balance_locked_by_admin)));
-                          const demoIsLocked =
-                            Boolean(dwParsed.db_locked) ||
-                            (matchedDemo.length === 0
-                              ? true
-                              : matchedDemo.every((a: any) => Boolean(a.balance_locked_by_admin)));
-
-                          const realDerivSum = matchedReal.reduce(
-                            (s: number, a: any) => s + Number(a.last_known_balance ?? a.balance ?? 0),
-                            0
-                          );
-                          const demoDerivSum = matchedDemo.reduce(
-                            (s: number, a: any) => s + Number(a.last_known_balance ?? a.balance ?? 0),
-                            0
-                          );
-
-                          return (
-                            <tr key={u.id} className="align-top hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                              <td className="px-4 py-3 min-w-[230px]">
-                                {hasPerm('users.edit') ? (
-                                  <div className="flex items-center gap-1.5 mb-1">
-                                    <input
-                                      type="text"
-                                      value={userNames[u.id] ?? u.full_name ?? ''}
-                                      onChange={(e) => setUserNames((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                      placeholder="Display Profile Name"
-                                      className="w-40 px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-bold text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `uname-${u.id}`}
-                                      onClick={async () => {
-                                        const nextName = String(userNames[u.id] ?? u.full_name ?? '').trim();
-                                        if (!nextName) {
-                                          flash('Display profile name cannot be empty', 'err');
-                                          return;
-                                        }
-                                        setBusyAction(`uname-${u.id}`);
-                                        try {
-                                          await adminFetch(`/api/admin/users/${u.id}`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({ full_name: nextName }),
-                                          });
-                                          await loadAllAdminData();
-                                          flash(`Display profile name updated for ${u.email}`);
-                                        } catch (err) {
-                                          flash(err instanceof Error ? err.message : 'Failed to save name', 'err');
-                                        } finally {
-                                          setBusyAction(null);
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer whitespace-nowrap"
-                                    >
-                                      {busyAction === `uname-${u.id}` ? '...' : 'Save'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <p className="font-bold text-slate-900 dark:text-white mb-0.5">{u.full_name}</p>
-                                )}
-                                <p className="text-slate-600 dark:text-slate-300">
-                                  {u.email}
-                                  {u.deriv_nickname ? ` · @${u.deriv_nickname}` : ''}
-                                </p>
-                                {hasPerm('users.edit') ? (
-                                  <div className="flex items-center gap-1.5 mt-1">
-                                    <input
-                                      type="tel"
-                                      value={userPhones[u.id] ?? u.phone ?? ''}
-                                      onChange={(e) => setUserPhones((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                                      placeholder="M-Pesa Phone (07XXXXXXXX)"
-                                      className="w-40 px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `uphone-${u.id}`}
-                                      onClick={async () => {
-                                        const nextPhone = String(userPhones[u.id] ?? u.phone ?? '').trim();
-                                        setBusyAction(`uphone-${u.id}`);
-                                        try {
-                                          await adminFetch(`/api/admin/users/${u.id}`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({ phone: nextPhone }),
-                                          });
-                                          await loadAllAdminData();
-                                          flash(nextPhone ? `Phone updated for ${u.email}` : `Phone cleared for ${u.email}`);
-                                        } catch (err) {
-                                          flash(err instanceof Error ? err.message : 'Failed to save phone', 'err');
-                                        } finally {
-                                          setBusyAction(null);
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white font-semibold cursor-pointer whitespace-nowrap"
-                                    >
-                                      {busyAction === `uphone-${u.id}` ? '...' : 'Save Phone'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
-                                    Phone: {u.phone || 'Not set'}
-                                  </p>
-                                )}
-                                <p className="text-[10px] text-slate-500 font-mono-num mt-0.5">
-                                  Login: {formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}
-                                  {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
-                                </p>
-                              </td>
-                              <td className="px-4 py-3">
-                                <div className="flex flex-col gap-1 items-start">
-                                  <span className={u.status === 'active' ? 'text-[#00A878] font-semibold uppercase text-[11px]' : 'text-[#FF444F] font-semibold uppercase text-[11px]'}>
-                                    {u.status}
-                                  </span>
-                                  <span
-                                    className={`text-[10px] font-semibold ${
-                                      (u.profile_verification_status || 'verified') === 'verified'
-                                        ? 'text-[#00A878]'
-                                        : (u.profile_verification_status === 'pending' || u.profile_verification_status === 'pending_verification')
-                                          ? 'text-amber-600 dark:text-amber-300'
-                                          : 'text-[#FF444F]'
-                                    }`}
-                                  >
-                                    {(u.profile_verification_status || 'verified') === 'verified'
-                                      ? 'Verified Profile'
-                                      : u.profile_verification_status === 'pending_verification'
-                                        ? 'Pending Verification'
-                                        : String(u.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
-                                  </span>
-                                  {u.originating_device_uid && (
-                                    <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                                      {u.originating_device_uid}
-                                    </span>
-                                  )}
-                                  {u.assigned_admin_email && (
-                                    <span className="text-[10px] text-slate-500 truncate max-w-[160px]">
-                                      {u.assigned_admin_email}
-                                    </span>
-                                  )}
-                                  {u.trading_suspended && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 text-[10px] font-bold">
-                                      TRADING FROZEN
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="inline-flex flex-col items-end gap-1.5">
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
-                                        !realIsLocked && matchedReal.length > 0
-                                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                                          : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                                      }`}
-                                    >
-                                      {!realIsLocked && matchedReal.length > 0
-                                        ? `Live Deriv · $${realDerivSum.toFixed(2)}`
-                                        : 'DB Locked · Mock'}
-                                    </span>
-                                    {hasPerm('users.edit') && (
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `modelock-real-${u.id}`}
-                                        onClick={() => handleToggleTradingModeLock(u.id, 'real', !realIsLocked, u.email)}
-                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      >
-                                        {realIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                        {realIsLocked ? 'Unlock' : 'Lock'}
-                                      </button>
-                                    )}
-                                  </div>
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      disabled={!hasPerm('users.edit')}
-                                      title="Main USD Wallet (DB Mock Override)"
-                                      value={realBalances[u.id] ?? rwParsed.main_usd.toFixed(2)}
-                                      onChange={(e) =>
-                                        setRealBalances((prev) => ({ ...prev, [u.id]: e.target.value }))
-                                      }
-                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
-                                    />
-                                    {hasPerm('users.edit') && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={busyAction === `real-${u.id}`}
-                                          onClick={async () => {
-                                            const val = Number(realBalances[u.id] ?? rwParsed.main_usd);
-                                            if (Number.isNaN(val) || val < 0) {
-                                              flash('Enter a valid non-negative Real balance', 'err');
-                                              return;
-                                            }
-                                            setBusyAction(`real-${u.id}`);
-                                            await runWithReauth(async () => {
-                                              await adminFetch(`/api/admin/users/${u.id}/real-balance`, {
-                                                method: 'PATCH',
-                                                body: JSON.stringify({ balance: val }),
-                                              });
-                                              await loadAllAdminData();
-                                              flash(`Saved Real Main USD ($${val.toFixed(2)}) & activated Mock mode for ${u.email}`);
-                                            });
-                                            setBusyAction(null);
-                                          }}
-                                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer whitespace-nowrap"
-                                        >
-                                          {busyAction === `real-${u.id}` ? '...' : 'Save Mock'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={busyAction === `usync-real-${u.id}`}
-                                          onClick={() => handleSyncUserDeriv(u.id, 'real', u.email)}
-                                          title="Unlock DB lock, sync live Real Deriv, clear cached Main USD"
-                                          className="px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                        >
-                                          <RefreshCw className={`w-3 h-3 ${busyAction === `usync-real-${u.id}` ? 'animate-spin' : ''}`} />
-                                          Sync
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                  {matchedReal.length > 0 && (
-                                    <div className="flex flex-wrap justify-end gap-1">
-                                      {matchedReal.map((a: any) => (
-                                        <button
-                                          key={a.id}
-                                          type="button"
-                                          disabled={busyAction === `accsync-${a.id}`}
-                                          onClick={() => handleSyncSingleConnectedAcc(a)}
-                                          title="Unlock & sync this Real account from Deriv"
-                                          className="px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 border border-[#FF444F]/25 text-[#FF444F] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                        >
-                                          <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
-                                          {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="inline-flex flex-col items-end gap-1.5">
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
-                                        !demoIsLocked && matchedDemo.length > 0
-                                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                                          : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                                      }`}
-                                    >
-                                      {!demoIsLocked && matchedDemo.length > 0
-                                        ? `Live Deriv · $${demoDerivSum.toFixed(2)}`
-                                        : 'DB Locked · Mock'}
-                                    </span>
-                                    {hasPerm('users.edit') && (
-                                      <button
-                                        type="button"
-                                        disabled={busyAction === `modelock-demo-${u.id}`}
-                                        onClick={() => handleToggleTradingModeLock(u.id, 'demo', !demoIsLocked, u.email)}
-                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      >
-                                        {demoIsLocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                        {demoIsLocked ? 'Unlock' : 'Lock'}
-                                      </button>
-                                    )}
-                                  </div>
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      disabled={!hasPerm('users.edit')}
-                                      title="Main USD Wallet (DB Mock Override)"
-                                      value={userBalances[u.id] ?? Number(u.virtual_workspace_balance ?? 0).toFixed(2)}
-                                      onChange={(e) =>
-                                        setUserBalances((prev) => ({ ...prev, [u.id]: e.target.value }))
-                                      }
-                                      className="w-24 px-2 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs disabled:opacity-70"
-                                    />
-                                    {hasPerm('users.edit') && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={busyAction === `user-${u.id}`}
-                                          onClick={async () => {
-                                            const val = Number(userBalances[u.id] ?? u.virtual_workspace_balance);
-                                            if (Number.isNaN(val) || val < 0) {
-                                              flash('Enter a valid non-negative balance', 'err');
-                                              return;
-                                            }
-                                            setBusyAction(`user-${u.id}`);
-                                            await runWithReauth(async () => {
-                                              await adminFetch(`/api/admin/users/${u.id}/virtual-balance`, {
-                                                method: 'PATCH',
-                                                body: JSON.stringify({ balance: val }),
-                                              });
-                                              await loadAllAdminData();
-                                              flash(`Saved Demo Main USD ($${val.toFixed(2)}) & activated Mock mode for ${u.email}`);
-                                            });
-                                            setBusyAction(null);
-                                          }}
-                                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer whitespace-nowrap"
-                                        >
-                                          {busyAction === `user-${u.id}` ? '...' : 'Save Mock'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={busyAction === `usync-demo-${u.id}`}
-                                          onClick={() => handleSyncUserDeriv(u.id, 'demo', u.email)}
-                                          title="Unlock DB lock, sync live Demo Deriv, clear cached Main USD"
-                                          className="px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                        >
-                                          <RefreshCw className={`w-3 h-3 ${busyAction === `usync-demo-${u.id}` ? 'animate-spin' : ''}`} />
-                                          Sync
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                  {matchedDemo.length > 0 && (
-                                    <div className="flex flex-wrap justify-end gap-1">
-                                      {matchedDemo.map((a: any) => (
-                                        <button
-                                          key={a.id}
-                                          type="button"
-                                          disabled={busyAction === `accsync-${a.id}`}
-                                          onClick={() => handleSyncSingleConnectedAcc(a)}
-                                          title="Unlock & sync this Demo account from Deriv"
-                                          className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-[#00A878]/10 dark:hover:bg-[#00A878]/20 border border-[#00A878]/25 text-[#00A878] text-[10px] font-mono-num inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                        >
-                                          <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `accsync-${a.id}` ? 'animate-spin' : ''}`} />
-                                          {a.deriv_login_id || a.deriv_account_id} · ${Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="inline-flex flex-wrap justify-end gap-1.5 max-w-[260px]">
-                                  {hasPerm('users.edit') && (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction === `usync-all-${u.id}`}
-                                      onClick={() => handleSyncUserDeriv(u.id, 'all', u.email)}
-                                      className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                    >
-                                      <RefreshCw className={`w-3 h-3 ${busyAction === `usync-all-${u.id}` ? 'animate-spin' : ''}`} />
-                                      Sync Live
-                                    </button>
-                                  )}
-                                  {hasPerm('users.edit') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openAdjustModal(u)}
-                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold cursor-pointer whitespace-nowrap"
-                                    >
-                                      Adjust +/-
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => openUserActivity(u.id)}
-                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Eye className="w-3 h-3" /> Activity
-                                  </button>
-                                  {hasPerm('users.edit') && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => openFullEditModal(u)}
-                                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      >
-                                        <Edit3 className="w-3 h-3" /> Profile &amp; Wallets
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleTradingFreeze(u)}
-                                        title={u.trading_suspended ? 'Restore Trading Access' : 'Freeze Trading Access'}
-                                        className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      >
-                                        {u.trading_suspended ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
-                                        {u.trading_suspended ? 'Unfreeze' : 'Freeze'}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          runWithReauth(async () => {
-                                            await adminFetch(`/api/admin/users/${u.id}/status`, {
-                                              method: 'PATCH',
-                                              body: JSON.stringify({ status: u.status === 'active' ? 'suspended' : 'active' }),
-                                            });
-                                            await loadAllAdminData();
-                                            flash(`Updated user status for ${u.email}`);
-                                          })
-                                        }
-                                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 cursor-pointer whitespace-nowrap"
-                                      >
-                                        {u.status === 'active' ? 'Suspend' : 'Activate'}
-                                      </button>
-                                    </>
-                                  )}
-                                  {hasPerm('users.delete') && u.id !== adminUser?.id && (
-                                    <button
-                                      type="button"
-                                      title="Delete Account"
-                                      onClick={() =>
-                                        runWithReauth(async () => {
-                                          await adminFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-                                          await loadAllAdminData();
-                                          flash(`Deleted account ${u.email}`);
-                                        })
-                                      }
-                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                    >
-                                      <Trash2 className="w-3 h-3" /> Delete
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
                   </div>
                 </div>
               );
@@ -5155,10 +4303,26 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               <KeyRound className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          {adminUser.role === 'owner' && adm.role === 'admin' && adm.id !== adminUser.id && (
+                            <button
+                              type="button"
+                              title="Remove admin privileges (keep as trader)"
+                              onClick={() =>
+                                runWithReauth(async () => {
+                                  await adminFetch(`/api/admin/admins/${adm.id}/demote`, { method: 'POST' });
+                                  await loadAllAdminData();
+                                  flash(`Removed admin privileges from ${adm.email} (now trades as standard user)`);
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <UserMinus className="w-3 h-3" /> Remove Admin
+                            </button>
+                          )}
                           {adminUser.role === 'owner' && adm.id !== adminUser.id && (
                             <button
                               type="button"
-                              title="Delete Admin"
+                              title="Delete account permanently"
                               onClick={() =>
                                 runWithReauth(async () => {
                                   await adminFetch(`/api/admin/admins/${adm.id}`, { method: 'DELETE' });
@@ -5184,50 +4348,53 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           await adminFetch('/api/admin/admins', {
                             method: 'POST',
                             body: JSON.stringify({
-                              email: createAdminEmail,
-                              full_name: createAdminName || 'Operations Admin',
-                              password: createAdminPassword,
+                              email: createAdminEmail.trim(),
+                              admin_role_id: createAdminRoleId ? Number(createAdminRoleId) : undefined,
                             }),
                           });
                           setCreateAdminEmail('');
-                          setCreateAdminName('');
-                          setCreateAdminPassword('');
                           await loadAllAdminData();
-                          flash('New administrator provisioned');
+                          flash('Existing account promoted to administrator');
                         });
                       }}
                       className="pt-3 border-t border-slate-200 dark:border-[#262C3A] space-y-3 text-xs"
                     >
-                      <p className="font-bold text-slate-800 dark:text-slate-200">Provision New Operations Admin (Owner Only)</p>
+                      <p className="font-bold text-slate-800 dark:text-slate-200">Add Existing Email as Admin (Owner Only)</p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          required
-                          placeholder="Full Name"
-                          value={createAdminName}
-                          onChange={(e) => setCreateAdminName(e.target.value)}
-                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                        />
                         <input
                           type="email"
                           required
-                          placeholder="Admin Email"
+                          list="existing-trader-emails-settings"
+                          placeholder="Existing registered user email"
                           value={createAdminEmail}
                           onChange={(e) => setCreateAdminEmail(e.target.value)}
                           className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                         />
+                        <select
+                          value={createAdminRoleId}
+                          onChange={(e) => setCreateAdminRoleId(e.target.value)}
+                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                        >
+                          {rolesList
+                            .filter((r: any) => r.slug !== 'super_admin')
+                            .map((r: any) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
+                        </select>
                       </div>
-                      <input
-                        type="password"
-                        required
-                        minLength={8}
-                        placeholder="Strong Initial Password (min 8 chars)"
-                        value={createAdminPassword}
-                        onChange={(e) => setCreateAdminPassword(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                      />
+                      <datalist id="existing-trader-emails-settings">
+                        {(overview?.users || [])
+                          .filter((u: any) => !['admin', 'owner'].includes(String(u.role || '').toLowerCase()))
+                          .map((u: any) => (
+                            <option key={u.id} value={u.email}>
+                              {u.full_name} ({u.email})
+                            </option>
+                          ))}
+                      </datalist>
                       <button type="submit" className="px-5 py-2 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer">
-                        Create Admin Operator
+                        Add Existing Email as Admin
                       </button>
                     </form>
                   )}
@@ -6415,549 +5582,1017 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
         </main>
       </div>
 
-      {/* Full User Profile & All-Wallets Edit Modal */}
-      {editingUser && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Edit Trader Profile &amp; All Wallets</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">#{editingUser.id} · {editingUser.email}</p>
-                <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
-                  <span
-                    className={`px-1.5 py-0.5 rounded font-bold ${
-                      (editingUser.profile_verification_status || 'verified') === 'verified'
-                        ? 'bg-[#00A878]/15 text-[#00A878]'
-                        : (editingUser.profile_verification_status === 'pending' || editingUser.profile_verification_status === 'pending_verification')
-                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                          : 'bg-[#FF444F]/15 text-[#FF444F]'
-                    }`}
-                  >
-                    {(editingUser.profile_verification_status || 'verified') === 'verified'
-                      ? 'Verified Profile'
-                      : editingUser.profile_verification_status === 'pending_verification'
-                        ? 'Pending Verification'
-                        : String(editingUser.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
-                  </span>
-                  {editingUser.originating_device_uid && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300 font-mono-num">
-                      Device: {editingUser.originating_device_uid}
-                    </span>
-                  )}
-                  {editingUser.assigned_admin_email && (
-                    <span className="text-slate-500 dark:text-slate-400">Assigned Admin: {editingUser.assigned_admin_email}</span>
-                  )}
-                </div>
-              </div>
-              <button type="button" onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            {!isSuperAdmin && (
-              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-700 dark:text-amber-200">
-                Ownership &amp; device binding are read-only for delegated administrators. Only the Super Admin can reassign clients or devices.
-              </div>
-            )}
+      {/* Full User Profile, Verifications & All-Wallets CRUD Modal */}
+      {editingUser && (() => {
+        const isCreatorAdmin = Boolean(
+          adminUser?.id && Number(editingUser.created_by_admin_id) === Number(adminUser.id)
+        );
+        const canManageThisUser = isSuperAdmin || isCreatorAdmin || hasPerm('users.edit');
+        const canDeleteThisUser = (isSuperAdmin || isCreatorAdmin || hasPerm('users.delete')) && editingUser.id !== adminUser?.id;
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const nextDemoMain = Number(editingUser.virtual_workspace_balance ?? 0);
-                const nextRealMain = Number(editingUser.real_wallets?.main_usd ?? 0);
-                if (Number.isNaN(nextDemoMain) || nextDemoMain < 0 || Number.isNaN(nextRealMain) || nextRealMain < 0) {
-                  flash('Enter valid non-negative wallet balances', 'err');
-                  return;
-                }
-                const demoChanged = Math.abs(nextDemoMain - Number(editingUser.origDemoMain ?? nextDemoMain)) > 1e-6;
-                const realChanged = Math.abs(nextRealMain - Number(editingUser.origRealMain ?? nextRealMain)) > 1e-6;
-                const hasPwReset = Boolean(editingUser.password && editingUser.password.trim().length >= 6);
-                const statusSensitive =
-                  editingUser.status !== editingUser.origStatus &&
-                  (editingUser.status === 'suspended' || editingUser.status === 'closed');
-                const needsReauth = demoChanged || realChanged || hasPwReset || statusSensitive;
+        const parseModalWallet = (raw: any, defMain = 0) => {
+          const def = { main_usd: defMain, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, db_locked: false };
+          try {
+            const p = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {};
+            return { ...def, ...p, db_locked: Boolean(p.db_locked) };
+          } catch {
+            return def;
+          }
+        };
 
-                const performUpdate = async () => {
-                  const payload: Record<string, any> = {
-                    full_name: editingUser.full_name,
-                    deriv_nickname: editingUser.deriv_nickname || '',
-                    deriv_client_id: editingUser.deriv_client_id || '',
-                    preferred_currency: editingUser.preferred_currency || 'USD',
-                    email: editingUser.email,
-                    phone: editingUser.phone ?? '',
-                    country: editingUser.country || '',
-                    role: editingUser.role || 'user',
-                    status: editingUser.status || 'active',
-                    poi_status: editingUser.poi_status || 'verified',
-                    poa_status: editingUser.poa_status || 'verified',
-                    profile_verification_status: editingUser.profile_verification_status || 'verified',
-                    ...(isSuperAdmin
-                      ? { ownership_verification_status: editingUser.ownership_verification_status || 'verified' }
-                      : {}),
-                  };
-                  if (hasPwReset) {
-                    payload.password = editingUser.password.trim();
-                  }
-                  if (demoChanged) {
-                    payload.virtual_workspace_balance = nextDemoMain;
-                  }
-                  if (realChanged) {
-                    payload.real_wallets = {
-                      ...editingUser.real_wallets,
-                      main_usd: nextRealMain,
-                    };
-                  }
+        const userAccounts = (overview?.connectedAccounts || []).filter((a: any) => a.user_id === editingUser.id);
+        const realMatched = userAccounts.filter((a: any) => !a.is_virtual);
+        const demoMatched = userAccounts.filter((a: any) => Boolean(a.is_virtual));
 
-                  await adminFetch(`/api/admin/users/${editingUser.id}`, {
-                    method: 'PATCH',
-                    body: JSON.stringify(payload),
-                  });
-                  const updatedId = editingUser.id;
-                  setEditingUser(null);
-                  if (realChanged) {
-                    setRealBalances((prev) => {
-                      const next = { ...prev };
-                      delete next[updatedId];
-                      return next;
-                    });
-                  }
-                  if (demoChanged) {
-                    setUserBalances((prev) => {
-                      const next = { ...prev };
-                      delete next[updatedId];
-                      return next;
-                    });
-                  }
-                  await loadAllAdminData();
-                  flash(
-                    demoChanged || realChanged
-                      ? 'Trader profile & Main USD Wallet updated (DB locked in Mock mode)'
-                      : 'Trader profile & phone updated successfully'
-                  );
-                };
+        const rwFlags = parseModalWallet(editingUser.real_wallets_json, 0);
+        const dwFlags = parseModalWallet(editingUser.demo_wallets_json, Number(editingUser.virtual_workspace_balance ?? 0));
+        const realIsLocked =
+          Boolean(rwFlags.db_locked) ||
+          (realMatched.length === 0 ? true : realMatched.every((a: any) => Boolean(a.balance_locked_by_admin)));
+        const demoIsLocked =
+          Boolean(dwFlags.db_locked) ||
+          (demoMatched.length === 0 ? true : demoMatched.every((a: any) => Boolean(a.balance_locked_by_admin)));
 
-                setBusyAction('edit-user-modal');
+        const walletBuckets = ['main_usd', 'options', 'mt5_standard', 'mt5_gold', 'exchange_usdt'] as const;
+        const demoChanged = walletBuckets.some(
+          (k) => Math.abs(Number(editingUser.demo_wallets?.[k] ?? 0) - Number(editingUser.origDemoWallets?.[k] ?? 0)) > 1e-6
+        );
+        const realChanged = walletBuckets.some(
+          (k) => Math.abs(Number(editingUser.real_wallets?.[k] ?? 0) - Number(editingUser.origRealWallets?.[k] ?? 0)) > 1e-6
+        );
+        const walletEdited = demoChanged || realChanged;
+
+        const reloadEditingUserActivity = async (userId: number) => {
+          setEditingUserActivityLoading(true);
+          try {
+            const act = await adminFetch(`/api/admin/users/${userId}/activity`);
+            setEditingUserActivity(act);
+          } catch {
+            // ignore
+          } finally {
+            setEditingUserActivityLoading(false);
+          }
+        };
+
+        const runAccountQuickSync = async (mode: 'all' | 'real' | 'demo') => {
+          setBusyAction(`modal-sync-${mode}-${editingUser.id}`);
+          try {
+            await adminFetch(`/api/admin/users/${editingUser.id}/sync-deriv`, {
+              method: 'POST',
+              body: JSON.stringify({ mode }),
+            });
+            await Promise.all([loadAllAdminData(), reloadEditingUserActivity(editingUser.id)]);
+            const refreshed = await adminFetch(`/api/admin/users/${editingUser.id}/activity`);
+            if (refreshed?.user) {
+              const u = refreshed.user;
+              const parseJ = (raw: any, d: any) => {
                 try {
-                  if (needsReauth) {
-                    await runWithReauth(performUpdate);
-                  } else {
-                    await performUpdate();
-                  }
-                } catch (err) {
-                  flash(err instanceof Error ? err.message : 'Failed to update trader profile', 'err');
-                } finally {
-                  setBusyAction(null);
+                  return { ...d, ...(typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {}) };
+                } catch {
+                  return d;
                 }
-              }}
-              className="space-y-4 text-xs"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Display Profile Name (Full Name)</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingUser.full_name || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, full_name: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Nickname / Handle</label>
-                  <input
-                    type="text"
-                    value={editingUser.deriv_nickname || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_nickname: e.target.value }))}
-                    placeholder="e.g. TraderPro"
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Email</label>
-                  <input
-                    type="email"
-                    required
-                    value={editingUser.email || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, email: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Preferred Currency</label>
-                  <select
-                    value={editingUser.preferred_currency || 'USD'}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, preferred_currency: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  >
-                    <option value="USD">USD (US Dollar)</option>
-                    <option value="KSH">KSH (Kenyan Shilling)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Registered M-Pesa Phone Number</label>
-                  <input
-                    type="tel"
-                    placeholder="07XXXXXXXX or +2547XXXXXXXX"
-                    value={editingUser.phone || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, phone: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
-                  />
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Used to validate M-Pesa deposits &amp; withdrawals when trader enters their phone.
-                  </p>
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Country</label>
-                  <input
-                    type="text"
-                    value={editingUser.country || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, country: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Status</label>
-                  <select
-                    value={editingUser.status || 'active'}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, status: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  >
-                    <option value="active">Active</option>
-                    <option value="suspended">Suspended</option>
-                    <option value="closed">Closed</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Client ID</label>
-                  <input
-                    type="text"
-                    value={editingUser.deriv_client_id || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_client_id: e.target.value }))}
-                    placeholder="e.g. CR7087887"
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Reset Password (optional, min 6 chars)</label>
-                  <input
-                    type="password"
-                    placeholder="Leave blank to keep unchanged"
-                    value={editingUser.password || ''}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, password: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Profile Verification Status</label>
-                  <select
-                    value={editingUser.profile_verification_status || 'verified'}
-                    onChange={(e) =>
-                      setEditingUser((p: any) => ({ ...p, profile_verification_status: e.target.value }))
+              };
+              const dw = parseJ(u.demo_wallets_json, { main_usd: Number(u.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
+              const rw = parseJ(u.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
+              const dex = parseJ(u.exchange_balances_json, { USDT: 0 });
+              const rex = parseJ(u.real_exchange_balances_json, { USDT: 0 });
+              const dNorm = { ...dw, main_usd: Number(u.virtual_workspace_balance ?? dw.main_usd ?? 0), exchange_usdt: Number(dex.USDT ?? dw.exchange_usdt ?? 0) };
+              const rNorm = { ...rw, exchange_usdt: Number(rex.USDT ?? rw.exchange_usdt ?? 0) };
+              setEditingUser((prev: any) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...u,
+                      demo_wallets: dNorm,
+                      real_wallets: rNorm,
+                      origDemoWallets: { ...dNorm },
+                      origRealWallets: { ...rNorm },
                     }
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  >
-                    <option value="verified">Verified</option>
-                    <option value="pending">Pending</option>
-                    <option value="unverified">Unverified</option>
-                    <option value="rejected">Rejected</option>
-                  </select>
-                </div>
+                  : prev
+              );
+            }
+            flash(`Synced ${mode.toUpperCase()} accounts from live Deriv for ${editingUser.email}`);
+          } catch (err) {
+            flash(err instanceof Error ? err.message : 'Sync failed', 'err');
+          } finally {
+            setBusyAction(null);
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto bg-white border border-slate-200 shadow-xl dark:bg-[#161A23] dark:border-[#262C3A] rounded-2xl p-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Identity (POI)</label>
-                  <select
-                    value={editingUser.poi_status || 'verified'}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, poi_status: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  >
-                    <option value="verified">Verified</option>
-                    <option value="pending">Pending</option>
-                    <option value="unverified">Unverified</option>
-                    <option value="rejected">Rejected</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Address (POA)</label>
-                  <select
-                    value={editingUser.poa_status || 'verified'}
-                    onChange={(e) => setEditingUser((p: any) => ({ ...p, poa_status: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
-                  >
-                    <option value="verified">Verified</option>
-                    <option value="pending">Pending</option>
-                    <option value="unverified">Unverified</option>
-                    <option value="rejected">Rejected</option>
-                  </select>
-                </div>
-                {isSuperAdmin && (
-                  <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Ownership Scope Status</label>
-                    <select
-                      value={editingUser.ownership_verification_status || 'verified'}
-                      onChange={(e) =>
-                        setEditingUser((p: any) => ({ ...p, ownership_verification_status: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    {editingUser.full_name || 'Trader Account'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    #{editingUser.id} · {editingUser.email} · Last login: {formatLoginTime(editingUser.last_login_at || editingUser.updated_at || editingUser.created_at)}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px]">
+                    <span
+                      className={`px-2 py-0.5 rounded font-bold uppercase ${
+                        editingUser.status === 'active'
+                          ? 'bg-[#00A878]/15 text-[#00A878]'
+                          : 'bg-[#FF444F]/15 text-[#FF444F]'
+                      }`}
                     >
-                      <option value="verified">Verified</option>
-                      <option value="pending_verification">Pending Verification</option>
+                      {editingUser.status || 'active'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-bold ${
+                        (editingUser.profile_verification_status || 'verified') === 'verified'
+                          ? 'bg-[#00A878]/15 text-[#00A878]'
+                          : (editingUser.profile_verification_status === 'pending' || editingUser.profile_verification_status === 'pending_verification')
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                            : 'bg-[#FF444F]/15 text-[#FF444F]'
+                      }`}
+                    >
+                      {(editingUser.profile_verification_status || 'verified') === 'verified'
+                        ? 'Verified Profile'
+                        : editingUser.profile_verification_status === 'pending_verification'
+                          ? 'Pending Verification'
+                          : String(editingUser.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
+                    </span>
+                    {editingUser.trading_suspended && (
+                      <span className="px-2 py-0.5 rounded font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                        TRADING FROZEN
+                      </span>
+                    )}
+                    {editingUser.originating_device_uid && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300 font-mono-num">
+                        Device: {editingUser.originating_device_uid}
+                      </span>
+                    )}
+                    {editingUser.assigned_admin_email && (
+                      <span className="text-slate-500 dark:text-slate-400">Admin: {editingUser.assigned_admin_email}</span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUser(null);
+                    setEditingUserActivity(null);
+                  }}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Quick CRUD Operations Bar */}
+              {(canManageThisUser || canDeleteThisUser) && (
+                <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs">
+                  {canManageThisUser && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyAction === `modal-sync-all-${editingUser.id}`}
+                        onClick={() => runAccountQuickSync('all')}
+                        className="px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busyAction === `modal-sync-all-${editingUser.id}` ? 'animate-spin' : ''}`} />
+                        Sync Live Deriv
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdjustTarget({
+                            user: editingUser,
+                            accountMode: 'real',
+                            walletBucket: 'main_usd',
+                            operation: 'credit',
+                            amount: '100',
+                            reason: 'Administrative balance adjustment',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/15 dark:hover:bg-[#00A878]/25 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sliders className="w-3.5 h-3.5" /> Adjust Wallet +/-
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWithReauth(async () => {
+                            const nextFrozen = !editingUser.trading_suspended;
+                            await adminFetch(`/api/admin/users/${editingUser.id}/trading-access`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ trading_suspended: nextFrozen }),
+                            });
+                            setEditingUser((p: any) => (p ? { ...p, trading_suspended: nextFrozen } : p));
+                            await loadAllAdminData();
+                            flash(nextFrozen ? `Trading frozen for ${editingUser.email}` : `Trading restored for ${editingUser.email}`);
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {editingUser.trading_suspended ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+                        {editingUser.trading_suspended ? 'Unfreeze Trading' : 'Freeze Trading'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWithReauth(async () => {
+                            const nextStatus = editingUser.status === 'active' ? 'suspended' : 'active';
+                            await adminFetch(`/api/admin/users/${editingUser.id}/status`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ status: nextStatus }),
+                            });
+                            setEditingUser((p: any) => (p ? { ...p, status: nextStatus, origStatus: nextStatus } : p));
+                            await loadAllAdminData();
+                            flash(`Account ${editingUser.email} set to ${nextStatus}`);
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {editingUser.status === 'active' ? <Ban className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                        {editingUser.status === 'active' ? 'Suspend Account' : 'Activate Account'}
+                      </button>
+                    </>
+                  )}
+                  {canDeleteThisUser && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWithReauth(async () => {
+                          await adminFetch(`/api/admin/users/${editingUser.id}`, { method: 'DELETE' });
+                          const removedEmail = editingUser.email;
+                          setEditingUser(null);
+                          setEditingUserActivity(null);
+                          await loadAllAdminData();
+                          flash(`Deleted account ${removedEmail}`);
+                        })
+                      }
+                      className="ml-auto px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete Account
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const allWalletVals = [
+                    ...walletBuckets.map((k) => Number(editingUser.demo_wallets?.[k] ?? 0)),
+                    ...walletBuckets.map((k) => Number(editingUser.real_wallets?.[k] ?? 0)),
+                  ];
+                  if (allWalletVals.some((v) => !Number.isFinite(v) || v < 0)) {
+                    flash('Enter valid non-negative balances across all wallets', 'err');
+                    return;
+                  }
+                  const hasPwReset = Boolean(editingUser.password && editingUser.password.trim().length >= 6);
+                  const statusSensitive =
+                    editingUser.status !== editingUser.origStatus &&
+                    (editingUser.status === 'suspended' || editingUser.status === 'closed');
+                  const needsReauth = walletEdited || hasPwReset || statusSensitive;
+
+                  const performUpdate = async () => {
+                    const nextDemoWalletsPayload = {
+                      main_usd: Number(editingUser.demo_wallets?.main_usd ?? 0),
+                      options: Number(editingUser.demo_wallets?.options ?? 0),
+                      mt5_standard: Number(editingUser.demo_wallets?.mt5_standard ?? 0),
+                      mt5_gold: Number(editingUser.demo_wallets?.mt5_gold ?? 0),
+                      exchange_usdt: Number(editingUser.demo_wallets?.exchange_usdt ?? 0),
+                    };
+                    const nextRealWalletsPayload = {
+                      main_usd: Number(editingUser.real_wallets?.main_usd ?? 0),
+                      options: Number(editingUser.real_wallets?.options ?? 0),
+                      mt5_standard: Number(editingUser.real_wallets?.mt5_standard ?? 0),
+                      mt5_gold: Number(editingUser.real_wallets?.mt5_gold ?? 0),
+                      exchange_usdt: Number(editingUser.real_wallets?.exchange_usdt ?? 0),
+                    };
+                    const payload: Record<string, any> = {
+                      full_name: editingUser.full_name,
+                      deriv_nickname: editingUser.deriv_nickname || '',
+                      deriv_client_id: editingUser.deriv_client_id || '',
+                      preferred_currency: editingUser.preferred_currency || 'USD',
+                      email: editingUser.email,
+                      phone: editingUser.phone ?? '',
+                      country: editingUser.country || '',
+                      role: editingUser.role || 'user',
+                      status: editingUser.status || 'active',
+                      poi_status: editingUser.poi_status || 'verified',
+                      poa_status: editingUser.poa_status || 'verified',
+                      profile_verification_status: editingUser.profile_verification_status || 'verified',
+                      ...(isSuperAdmin
+                        ? { ownership_verification_status: editingUser.ownership_verification_status || 'verified' }
+                        : {}),
+                    };
+                    if (hasPwReset) {
+                      payload.password = editingUser.password.trim();
+                    }
+                    if (demoChanged) {
+                      payload.virtual_workspace_balance = nextDemoWalletsPayload.main_usd;
+                      payload.demo_wallets = nextDemoWalletsPayload;
+                    }
+                    if (realChanged) {
+                      payload.real_wallets = nextRealWalletsPayload;
+                    }
+
+                    await adminFetch(`/api/admin/users/${editingUser.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify(payload),
+                    });
+                    const updatedId = editingUser.id;
+                    setEditingUser(null);
+                    setEditingUserActivity(null);
+                    if (realChanged) {
+                      setRealBalances((prev) => {
+                        const next = { ...prev };
+                        delete next[updatedId];
+                        return next;
+                      });
+                    }
+                    if (demoChanged) {
+                      setUserBalances((prev) => {
+                        const next = { ...prev };
+                        delete next[updatedId];
+                        return next;
+                      });
+                    }
+                    await loadAllAdminData();
+                    flash(
+                      walletEdited
+                        ? 'Account details, verifications & all edited wallets updated'
+                        : 'Account details & verifications updated successfully'
+                    );
+                  };
+
+                  setBusyAction('edit-user-modal');
+                  try {
+                    if (needsReauth) {
+                      await runWithReauth(performUpdate);
+                    } else {
+                      await performUpdate();
+                    }
+                  } catch (err) {
+                    flash(err instanceof Error ? err.message : 'Failed to update trader account', 'err');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                className="space-y-4 text-xs"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Display Profile Name (Full Name)</label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!canManageThisUser}
+                      value={editingUser.full_name || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, full_name: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Nickname / Handle</label>
+                    <input
+                      type="text"
+                      disabled={!canManageThisUser}
+                      value={editingUser.deriv_nickname || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_nickname: e.target.value }))}
+                      placeholder="e.g. TraderPro"
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Email</label>
+                    <input
+                      type="email"
+                      required
+                      disabled={!canManageThisUser}
+                      value={editingUser.email || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, email: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Registered M-Pesa Phone Number</label>
+                    <input
+                      type="tel"
+                      disabled={!canManageThisUser}
+                      placeholder="07XXXXXXXX or +2547XXXXXXXX"
+                      value={editingUser.phone || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, phone: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Country</label>
+                    <input
+                      type="text"
+                      disabled={!canManageThisUser}
+                      value={editingUser.country || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, country: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Preferred Currency</label>
+                    <select
+                      disabled={!canManageThisUser}
+                      value={editingUser.preferred_currency || 'USD'}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, preferred_currency: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    >
+                      <option value="USD">USD (US Dollar)</option>
+                      <option value="KSH">KSH (Kenyan Shilling)</option>
                     </select>
                   </div>
-                )}
-              </div>
-
-              {(() => {
-                const userAccounts = (overview?.connectedAccounts || []).filter((a: any) => a.user_id === editingUser.id);
-                const realMatched = userAccounts.filter((a: any) => !a.is_virtual);
-                const demoMatched = userAccounts.filter((a: any) => Boolean(a.is_virtual));
-
-                return (
-                  <div className="space-y-4">
-                    <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/30 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <p className="font-bold text-[#FF444F]">Real Wallets &amp; Matched Real Accounts (USD)</p>
-                        <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">{realMatched.length} connected</span>
-                      </div>
-
-                      {realMatched.length > 0 && (
-                        <div className="space-y-2 pb-2 border-b border-slate-200 dark:border-white/[0.06]">
-                          {realMatched.map((a: any) => (
-                            <div key={a.id} className="flex items-center gap-2">
-                              <span className="px-2 py-1 rounded bg-[#FF444F]/15 text-[#FF444F] font-mono-num text-[10px] font-bold shrink-0">
-                                {a.deriv_login_id || a.deriv_account_id}
-                              </span>
-                              <input
-                                type="text"
-                                value={accountNames[a.id] ?? a.account_type ?? ''}
-                                onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                                className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
-                              />
-                              <span className="text-slate-500 dark:text-slate-400 font-mono-num text-[11px] shrink-0">
-                                {Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)} {a.currency || 'USD'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const nextType = String(accountNames[a.id] ?? a.account_type ?? '').trim();
-                                  if (!nextType) return;
-                                  await adminFetch(`/api/admin/connected-accounts/${a.id}`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({ account_type: nextType }),
-                                  });
-                                  await loadAllAdminData();
-                                  flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
-                                }}
-                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
-                              >
-                                Save Name
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] text-[#FF444F] font-semibold mb-1">Main USD Wallet (Editable)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={editingUser.real_wallets?.main_usd ?? 0}
-                            onChange={(e) =>
-                              setEditingUser((p: any) => ({
-                                ...p,
-                                real_wallets: { ...p.real_wallets, main_usd: e.target.value },
-                              }))
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#FF444F]/50 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Options Real (Transfer)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.real_wallets?.options ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Standard Real</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.real_wallets?.mt5_standard ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Gold Real</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.real_wallets?.mt5_gold ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Exchange USDT Real</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.real_wallets?.exchange_usdt ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                      </div>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Only Main USD Wallet is editable by admin; funds move to Options, CFDs, and Exchange exclusively via trader Transfers.
-                      </p>
-                    </div>
-
-                    <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#00A878]/30 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <p className="font-bold text-[#00A878]">Demo Wallets &amp; Matched Demo Accounts (USD)</p>
-                        <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">{demoMatched.length} connected</span>
-                      </div>
-
-                      {demoMatched.length > 0 && (
-                        <div className="space-y-2 pb-2 border-b border-slate-200 dark:border-white/[0.06]">
-                          {demoMatched.map((a: any) => (
-                            <div key={a.id} className="flex items-center gap-2">
-                              <span className="px-2 py-1 rounded bg-[#00A878]/15 text-[#00A878] font-mono-num text-[10px] font-bold shrink-0">
-                                {a.deriv_login_id || a.deriv_account_id}
-                              </span>
-                              <input
-                                type="text"
-                                value={accountNames[a.id] ?? a.account_type ?? ''}
-                                onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                                className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
-                              />
-                              <span className="text-slate-500 dark:text-slate-400 font-mono-num text-[11px] shrink-0">
-                                {Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2)} {a.currency || 'USD'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const nextType = String(accountNames[a.id] ?? a.account_type ?? '').trim();
-                                  if (!nextType) return;
-                                  await adminFetch(`/api/admin/connected-accounts/${a.id}`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({ account_type: nextType }),
-                                  });
-                                  await loadAllAdminData();
-                                  flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
-                                }}
-                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
-                              >
-                                Save Name
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] text-[#00A878] font-semibold mb-1">Main USD Demo (Editable)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={editingUser.virtual_workspace_balance ?? 0}
-                            onChange={(e) => setEditingUser((p: any) => ({ ...p, virtual_workspace_balance: e.target.value }))}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#00A878]/50 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Options Demo (Transfer)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.demo_wallets?.options ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Standard Demo</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.demo_wallets?.mt5_standard ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">MT5 Gold Demo</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.demo_wallets?.mt5_gold ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Exchange USDT Demo</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            disabled
-                            value={editingUser.demo_wallets?.exchange_usdt ?? 0}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-slate-300 font-mono-num opacity-75 cursor-not-allowed"
-                          />
-                        </div>
-                      </div>
-                    </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Client ID</label>
+                    <input
+                      type="text"
+                      disabled={!canManageThisUser}
+                      value={editingUser.deriv_client_id || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_client_id: e.target.value }))}
+                      placeholder="e.g. CR7087887"
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num disabled:opacity-70"
+                    />
                   </div>
-                );
-              })()}
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Account Status</label>
+                    <select
+                      disabled={!canManageThisUser}
+                      value={editingUser.status || 'active'}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, status: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    >
+                      <option value="active">Active</option>
+                      <option value="suspended">Suspended</option>
+                      <option value="closed">Closed</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Reset Password (optional, min 6 chars)</label>
+                    <input
+                      type="password"
+                      disabled={!canManageThisUser}
+                      placeholder="Leave blank to keep unchanged"
+                      value={editingUser.password || ''}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, password: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Profile Verification</label>
+                    <select
+                      disabled={!canManageThisUser}
+                      value={editingUser.profile_verification_status || 'verified'}
+                      onChange={(e) =>
+                        setEditingUser((p: any) => ({ ...p, profile_verification_status: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    >
+                      <option value="verified">Verified</option>
+                      <option value="pending">Pending</option>
+                      <option value="unverified">Unverified</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Identity (POI)</label>
+                    <select
+                      disabled={!canManageThisUser}
+                      value={editingUser.poi_status || 'verified'}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, poi_status: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    >
+                      <option value="verified">Verified</option>
+                      <option value="pending">Pending</option>
+                      <option value="unverified">Unverified</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Address (POA)</label>
+                    <select
+                      disabled={!canManageThisUser}
+                      value={editingUser.poa_status || 'verified'}
+                      onChange={(e) => setEditingUser((p: any) => ({ ...p, poa_status: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white disabled:opacity-70"
+                    >
+                      <option value="verified">Verified</option>
+                      <option value="pending">Pending</option>
+                      <option value="unverified">Unverified</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  </div>
+                  {isSuperAdmin && (
+                    <div>
+                      <label className="block text-slate-500 dark:text-slate-400 mb-1">Ownership Scope Status</label>
+                      <select
+                        value={editingUser.ownership_verification_status || 'verified'}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({ ...p, ownership_verification_status: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                      >
+                        <option value="verified">Verified</option>
+                        <option value="pending_verification">Pending Verification</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                {(() => {
-                  const demoChanged =
-                    Math.abs(Number(editingUser.virtual_workspace_balance ?? 0) - Number(editingUser.origDemoMain ?? 0)) > 1e-6;
-                  const realChanged =
-                    Math.abs(Number(editingUser.real_wallets?.main_usd ?? 0) - Number(editingUser.origRealMain ?? 0)) > 1e-6;
-                  const walletEdited = demoChanged || realChanged;
-                  return (
-                    <>
-                      <span className={`text-[11px] ${walletEdited ? 'text-amber-600 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
-                        {walletEdited
-                          ? 'Wallet change detected: saving will lock Main USD into Mock mode until synced from Deriv.'
-                          : 'Editing profile & phone only — connected Deriv wallet balances remain untouched.'}
+                {/* All Real Wallets One-by-One + Connected Real Accounts */}
+                <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/30 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="font-bold text-[#FF444F]">Real Wallets (All Buckets Editable)</p>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          !realIsLocked && realMatched.length > 0
+                            ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                            : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                        }`}
+                      >
+                        {!realIsLocked && realMatched.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
                       </span>
-                      <div className="flex items-center gap-2">
+                    </div>
+                    {canManageThisUser && (
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setEditingUser(null)}
-                          className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                          onClick={async () => {
+                            await adminFetch(`/api/admin/users/${editingUser.id}/trading-mode-lock`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ mode: 'real', locked: !realIsLocked }),
+                            });
+                            await runAccountQuickSync('real');
+                          }}
+                          className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-slate-800 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          Cancel
+                          {realIsLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                          {realIsLocked ? 'Unlock Live' : 'Lock Mock'}
                         </button>
                         <button
-                          type="submit"
-                          disabled={busyAction === 'edit-user-modal'}
-                          className="px-5 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer whitespace-nowrap"
+                          type="button"
+                          disabled={busyAction === `modal-sync-real-${editingUser.id}`}
+                          onClick={() => runAccountQuickSync('real')}
+                          className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          {busyAction === 'edit-user-modal'
-                            ? 'Saving...'
-                            : walletEdited
-                              ? 'Save & Lock DB (Mock Mode)'
-                              : 'Save Client Profile'}
+                          <RefreshCw className={`w-3 h-3 ${busyAction === `modal-sync-real-${editingUser.id}` ? 'animate-spin' : ''}`} />
+                          Sync Real
                         </button>
                       </div>
-                    </>
-                  );
-                })()}
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-[#FF444F] font-semibold mb-1">USD Wallet</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.real_wallets?.main_usd ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            real_wallets: { ...p.real_wallets, main_usd: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#FF444F]/40 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">Options Real</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.real_wallets?.options ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            real_wallets: { ...p.real_wallets, options: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">CFDs Standard</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.real_wallets?.mt5_standard ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            real_wallets: { ...p.real_wallets, mt5_standard: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">CFDs Gold</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.real_wallets?.mt5_gold ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            real_wallets: { ...p.real_wallets, mt5_gold: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">Exchange USDT</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.real_wallets?.exchange_usdt ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            real_wallets: { ...p.real_wallets, exchange_usdt: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  {realMatched.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-white/[0.06]">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Connected Real Deriv / CFD Accounts ({realMatched.length})
+                      </p>
+                      {realMatched.map((a: any) => (
+                        <div key={a.id} className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-1 rounded bg-[#FF444F]/15 text-[#FF444F] font-mono-num text-[10px] font-bold shrink-0">
+                            {a.deriv_login_id || a.deriv_account_id}
+                          </span>
+                          <input
+                            type="text"
+                            disabled={!canManageThisUser}
+                            value={accountNames[a.id] ?? a.account_type ?? ''}
+                            onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
+                          />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={!canManageThisUser}
+                            value={accountBalances[a.id] ?? String(Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2))}
+                            onChange={(e) => setAccountBalances((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                            className="w-24 px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
+                          />
+                          {canManageThisUser && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextType = String(accountNames[a.id] ?? a.account_type ?? '').trim();
+                                  if (!nextType) return;
+                                  await adminFetch(`/api/admin/connected-accounts/${a.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ account_type: nextType }),
+                                  });
+                                  await loadAllAdminData();
+                                  flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
+                              >
+                                Save Name
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const val = Number(accountBalances[a.id] ?? a.last_known_balance ?? a.balance ?? 0);
+                                  if (!Number.isFinite(val) || val < 0) return;
+                                  await runWithReauth(async () => {
+                                    await adminFetch(`/api/admin/connected-accounts/${a.id}/balance`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ balance: val }),
+                                    });
+                                    await loadAllAdminData();
+                                    flash(`Updated ${a.deriv_login_id || a.deriv_account_id} to $${val.toFixed(2)}`);
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/20 dark:hover:bg-[#FF444F]/30 font-semibold cursor-pointer shrink-0"
+                              >
+                                Save Bal
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* All Demo Wallets One-by-One + Connected Demo Accounts */}
+                <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#00A878]/30 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="font-bold text-[#00A878]">Demo Wallets (All Buckets Editable)</p>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          !demoIsLocked && demoMatched.length > 0
+                            ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                            : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                        }`}
+                      >
+                        {!demoIsLocked && demoMatched.length > 0 ? 'Live Deriv' : 'DB Locked · Mock'}
+                      </span>
+                    </div>
+                    {canManageThisUser && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await adminFetch(`/api/admin/users/${editingUser.id}/trading-mode-lock`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ mode: 'demo', locked: !demoIsLocked }),
+                            });
+                            await runAccountQuickSync('demo');
+                          }}
+                          className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-slate-800 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {demoIsLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                          {demoIsLocked ? 'Unlock Live' : 'Lock Mock'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction === `modal-sync-demo-${editingUser.id}`}
+                          onClick={() => runAccountQuickSync('demo')}
+                          className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${busyAction === `modal-sync-demo-${editingUser.id}` ? 'animate-spin' : ''}`} />
+                          Sync Demo
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-[#00A878] font-semibold mb-1">USD Wallet Demo</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.demo_wallets?.main_usd ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            virtual_workspace_balance: e.target.value,
+                            demo_wallets: { ...p.demo_wallets, main_usd: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#00A878]/40 text-slate-900 dark:bg-[#161A23] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">Options Demo</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.demo_wallets?.options ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            demo_wallets: { ...p.demo_wallets, options: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">CFDs Standard Demo</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.demo_wallets?.mt5_standard ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            demo_wallets: { ...p.demo_wallets, mt5_standard: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">CFDs Gold Demo</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.demo_wallets?.mt5_gold ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            demo_wallets: { ...p.demo_wallets, mt5_gold: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 dark:text-slate-300 font-semibold mb-1">Exchange USDT Demo</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!canManageThisUser}
+                        value={editingUser.demo_wallets?.exchange_usdt ?? 0}
+                        onChange={(e) =>
+                          setEditingUser((p: any) => ({
+                            ...p,
+                            demo_wallets: { ...p.demo_wallets, exchange_usdt: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  {demoMatched.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-white/[0.06]">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Connected Demo Deriv / CFD Accounts ({demoMatched.length})
+                      </p>
+                      {demoMatched.map((a: any) => (
+                        <div key={a.id} className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-1 rounded bg-[#00A878]/15 text-[#00A878] font-mono-num text-[10px] font-bold shrink-0">
+                            {a.deriv_login_id || a.deriv_account_id}
+                          </span>
+                          <input
+                            type="text"
+                            disabled={!canManageThisUser}
+                            value={accountNames[a.id] ?? a.account_type ?? ''}
+                            onChange={(e) => setAccountNames((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white text-xs"
+                          />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={!canManageThisUser}
+                            value={accountBalances[a.id] ?? String(Number(a.last_known_balance ?? a.balance ?? 0).toFixed(2))}
+                            onChange={(e) => setAccountBalances((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                            className="w-24 px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num text-right text-xs"
+                          />
+                          {canManageThisUser && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextType = String(accountNames[a.id] ?? a.account_type ?? '').trim();
+                                  if (!nextType) return;
+                                  await adminFetch(`/api/admin/connected-accounts/${a.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ account_type: nextType }),
+                                  });
+                                  await loadAllAdminData();
+                                  flash(`Renamed ${a.deriv_login_id || a.deriv_account_id}`);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white font-semibold cursor-pointer shrink-0"
+                              >
+                                Save Name
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const val = Number(accountBalances[a.id] ?? a.last_known_balance ?? a.balance ?? 0);
+                                  if (!Number.isFinite(val) || val < 0) return;
+                                  await runWithReauth(async () => {
+                                    await adminFetch(`/api/admin/connected-accounts/${a.id}/balance`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ balance: val }),
+                                    });
+                                    await loadAllAdminData();
+                                    flash(`Updated ${a.deriv_login_id || a.deriv_account_id} to $${val.toFixed(2)}`);
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] dark:bg-[#00A878]/20 dark:hover:bg-[#00A878]/30 font-semibold cursor-pointer shrink-0"
+                              >
+                                Save Bal
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className={`text-[11px] ${walletEdited ? 'text-amber-600 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                    {walletEdited
+                      ? 'Wallet changes detected across edited buckets — saving locks modified mode into DB Mock until synced live.'
+                      : 'All Real & Demo wallets (USD, Options, CFDs Standard, CFDs Gold, Exchange USDT) are individually editable.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingUser(null);
+                        setEditingUserActivity(null);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Close
+                    </button>
+                    {canManageThisUser && (
+                      <button
+                        type="submit"
+                        disabled={busyAction === 'edit-user-modal'}
+                        className="px-5 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {busyAction === 'edit-user-modal'
+                          ? 'Saving...'
+                          : walletEdited
+                            ? 'Save All Changes & Wallets'
+                            : 'Save Account Changes'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </form>
+
+              {/* Recent Orders & Cashier Ledger Activity inside Account Modal */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-200 dark:border-[#262C3A]">
+                <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+                  <p className="font-bold text-slate-800 dark:text-slate-200">
+                    Recent Trades ({(editingUserActivity?.orders || []).length})
+                  </p>
+                  {editingUserActivityLoading ? (
+                    <p className="text-slate-500 dark:text-slate-400">Loading trades...</p>
+                  ) : (editingUserActivity?.orders || []).length === 0 ? (
+                    <p className="text-slate-500 dark:text-slate-400">No trades recorded yet.</p>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
+                      {editingUserActivity.orders.map((ord: any) => (
+                        <div key={ord.id} className="py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            #{ord.id} {ord.symbol} ({ord.side} · {(ord.account_mode || 'demo').toUpperCase()} · {ord.status})
+                          </span>
+                          <span className={`font-mono-num font-bold shrink-0 ${Number(ord.pnl) >= 0 ? 'text-[#00A878]' : 'text-[#FF444F]'}`}>
+                            ${Number(ord.stake || 0).toFixed(2)} · {Number(ord.pnl) >= 0 ? '+' : ''}${Number(ord.pnl || 0).toFixed(2)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] space-y-2">
+                  <p className="font-bold text-slate-800 dark:text-slate-200">
+                    Cashier &amp; Wallet Ledger ({(editingUserActivity?.transactions || []).length})
+                  </p>
+                  {editingUserActivityLoading ? (
+                    <p className="text-slate-500 dark:text-slate-400">Loading ledger...</p>
+                  ) : (editingUserActivity?.transactions || []).length === 0 ? (
+                    <p className="text-slate-500 dark:text-slate-400">No transactions recorded yet.</p>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
+                      {editingUserActivity.transactions.map((tx: any) => (
+                        <div key={tx.id} className="py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            {tx.reference_id} · {tx.tx_type} ({tx.account_mode || 'demo'})
+                          </span>
+                          <strong className="font-mono-num text-slate-900 dark:text-white shrink-0">
+                            ${Number(tx.amount || 0).toFixed(2)} {tx.currency}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Immutable Order Audit Inspection & Admin Notes Modal */}
       {editingOrder && (
@@ -7144,11 +6779,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 <div>
                   <label className="block text-slate-500 dark:text-slate-400 mb-1">Wallet Bucket</label>
                   <select
-                    value="main_usd"
-                    disabled
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-slate-300 opacity-80"
+                    value={adjustTarget.walletBucket}
+                    onChange={(e) => setAdjustTarget((p) => (p ? { ...p, walletBucket: e.target.value as any } : p))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   >
-                    <option value="main_usd">Main USD Wallet (USD)</option>
+                    <option value="main_usd">USD Wallet (USD)</option>
+                    <option value="options">Options Wallet (USD)</option>
+                    <option value="mt5_standard">CFDs MT5 Standard (USD)</option>
+                    <option value="mt5_gold">CFDs MT5 Gold (USD)</option>
+                    <option value="exchange_usdt">Exchange USDT (USDT)</option>
                   </select>
                 </div>
               </div>

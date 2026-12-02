@@ -59,6 +59,7 @@ import {
   resolveVerifiedDevice,
   revokeAdminSessionByJti,
   revokeAllSessionsForAdmin,
+  type PermissionKey,
 } from '../rbac-device.ts';
 
 const router = Router();
@@ -129,6 +130,61 @@ function checkReauthHeader(req: AuthRequest, res: Response): boolean {
     return false;
   }
   return true;
+}
+
+const WALLET_BUCKET_META: Record<
+  'main_usd' | 'options' | 'mt5_standard' | 'mt5_gold' | 'exchange_usdt',
+  { label: string; shortLabel: string; currency: string }
+> = {
+  main_usd: { label: 'USD Wallet', shortLabel: 'Main USD', currency: 'USD' },
+  options: { label: 'Options Wallet', shortLabel: 'Options', currency: 'USD' },
+  mt5_standard: { label: 'CFDs MT5 Standard', shortLabel: 'CFDs Standard', currency: 'USD' },
+  mt5_gold: { label: 'CFDs MT5 Gold', shortLabel: 'CFDs Gold', currency: 'USD' },
+  exchange_usdt: { label: 'Exchange USDT', shortLabel: 'Exchange USDT', currency: 'USDT' },
+};
+
+type WalletBucketKey = keyof typeof WALLET_BUCKET_META;
+const WALLET_BUCKET_KEYS = Object.keys(WALLET_BUCKET_META) as WalletBucketKey[];
+
+function parseSafeWalletJson(raw: unknown, defaults: Record<string, any>) {
+  if (!raw) return { ...defaults };
+  if (typeof raw === 'object') return { ...defaults, ...(raw as Record<string, any>) };
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' ? { ...defaults, ...parsed } : { ...defaults };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+async function authorizeUserOrCreator(
+  req: AuthRequest,
+  res: Response,
+  perm: PermissionKey,
+  targetUserId: number,
+  actionName: string
+): Promise<boolean> {
+  const ctx = getAdminRequestContext(req);
+  if (!ctx) {
+    res.status(401).json({ error: 'Administrator context missing' });
+    return false;
+  }
+  if (ctx.isSuperAdmin) return true;
+  if (!(await assertAdminCanAccessClient(req, res, targetUserId, actionName))) return false;
+  if (hasPermission(ctx, perm)) return true;
+  const row = await queryOne<{ created_by_admin_id: number | null }>(
+    'SELECT created_by_admin_id FROM users WHERE id = $1',
+    [targetUserId]
+  );
+  if (row && Number(row.created_by_admin_id) === ctx.userId) {
+    return true;
+  }
+  res.status(403).json({
+    error: `Permission '${perm}' is required for this operation.`,
+    code: 'PERMISSION_DENIED',
+    requiredPermission: perm,
+  });
+  return false;
 }
 
 router.get('/admin/bootstrap-status', requireDb, async (_req, res) => {
@@ -611,7 +667,7 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
                 u.email_verified, u.preferred_currency,
                 u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
                 u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id,
-                u.originating_device_id, u.assigned_admin_id,
+                u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
                 COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
                 COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
                 COALESCE(NULLIF(u.poa_status, ''), 'verified') as poa_status,
@@ -1239,13 +1295,13 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     return;
   }
   const cleanRole = String(role || 'user').trim().toLowerCase();
-  if (!ctx.isSuperAdmin && !['user', 'trader'].includes(cleanRole)) {
+  if (!['user', 'trader'].includes(cleanRole)) {
     await logAdminAction(ctx.userId, 'blocked_admin_escalation_create_user', 'users', String(email), { attemptedRole: cleanRole }, {
       ipAddress: reqIp(req),
       actionResult: 'denied',
       actorRole: ctx.adminRoleSlug,
     });
-    res.status(403).json({ error: 'Delegated administrators can only create standard trader client accounts.' });
+    res.status(403).json({ error: 'Only trader accounts can be created here. Only the Owner can add an existing email as Admin.' });
     return;
   }
 
@@ -1366,18 +1422,18 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
   }
 });
 
-router.get('/admin/users/:id/activity', requireDb, requireAdmin, requirePermission('users.view'), async (req: AuthRequest, res) => {
+router.get('/admin/users/:id/activity', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'view_user_activity'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.view', id, 'view_user_activity'))) return;
   const [user, accounts, orders, transactions] = await Promise.all([
     queryOne(
       `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status, COALESCE(u.trading_suspended, FALSE) as trading_suspended,
-              u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.deriv_client_id,
-              u.originating_device_id, u.assigned_admin_id,
+              u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_client_id,
+              u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
               COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
               COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
               COALESCE(NULLIF(u.poa_status, ''), 'verified') as poa_status,
@@ -1408,10 +1464,11 @@ router.get('/admin/users/:id/activity', requireDb, requireAdmin, requirePermissi
   res.json({ user, accounts, orders, transactions });
 });
 
-router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.post('/admin/balances/adjust', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const {
     userId,
     accountMode = 'demo',
+    walletBucket = 'main_usd',
     operation = 'credit',
     amount,
     reason = 'Administrative balance adjustment',
@@ -1422,7 +1479,7 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
     res.status(400).json({ error: 'Valid userId is required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, targetUserId, 'adjust_balance'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', targetUserId, 'adjust_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
 
   const rawAmt = Number(amount);
@@ -1433,50 +1490,62 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
   }
 
   const mode = accountMode === 'real' ? 'real' : 'demo';
-  const bucket = 'main_usd';
+  const requestedBucket = String(walletBucket || 'main_usd') as WalletBucketKey;
+  if (!WALLET_BUCKET_KEYS.includes(requestedBucket)) {
+    res.status(400).json({ error: 'Invalid walletBucket specified' });
+    return;
+  }
+  const bucket: WalletBucketKey = requestedBucket;
+  const bucketMeta = WALLET_BUCKET_META[bucket];
   const op = ['credit', 'debit', 'set'].includes(String(operation)) ? String(operation) : 'credit';
 
   try {
     const result = await withTransaction(async (client) => {
       const userRes = await client.query<any>(
-        `SELECT id, email, virtual_workspace_balance, demo_wallets_json, real_wallets_json
+        `SELECT id, email, virtual_workspace_balance, demo_wallets_json, real_wallets_json,
+                exchange_balances_json, real_exchange_balances_json
          FROM users WHERE id = $1 FOR UPDATE`,
         [targetUserId]
       );
       const u = userRes.rows[0];
       if (!u) throw new Error('Trader account not found');
 
-      const parseWallets = (raw: string | null | undefined, def: Record<string, number>) => {
-        try {
-          return { ...def, ...(JSON.parse(raw || '{}') || {}) };
-        } catch {
-          return { ...def };
-        }
-      };
-
-      const dw = parseWallets(u.demo_wallets_json, {
+      const dw = parseSafeWalletJson(u.demo_wallets_json, {
         main_usd: Number(u.virtual_workspace_balance ?? 0),
         options: 0,
         mt5_standard: 0,
         mt5_gold: 0,
         exchange_usdt: 0,
       });
-      const rw = parseWallets(u.real_wallets_json, {
+      const rw = parseSafeWalletJson(u.real_wallets_json, {
         main_usd: 0,
         options: 0,
         mt5_standard: 0,
         mt5_gold: 0,
         exchange_usdt: 0,
       });
+      const demoExch = parseSafeWalletJson(u.exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
+      const realExch = parseSafeWalletJson(u.real_exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
 
-      const currentCents = mode === 'demo' ? toCents(u.virtual_workspace_balance) : toCents(rw.main_usd);
+      const currentVal =
+        mode === 'demo'
+          ? bucket === 'main_usd'
+            ? u.virtual_workspace_balance ?? dw.main_usd ?? 0
+            : bucket === 'exchange_usdt'
+              ? demoExch.USDT ?? dw.exchange_usdt ?? 0
+              : dw[bucket] ?? 0
+          : bucket === 'exchange_usdt'
+            ? realExch.USDT ?? rw.exchange_usdt ?? 0
+            : rw[bucket] ?? 0;
+
+      const currentCents = toCents(currentVal);
 
       let nextCents = currentCents;
       if (op === 'credit') {
         nextCents = currentCents + amountCents;
       } else if (op === 'debit') {
         if (currentCents < amountCents) {
-          throw new Error(`Insufficient Main USD Wallet balance ($${fromCents(currentCents).toFixed(2)}) for debit of $${fromCents(amountCents).toFixed(2)}`);
+          throw new Error(`Insufficient ${bucketMeta.label} balance ($${fromCents(currentCents).toFixed(2)}) for debit of $${fromCents(amountCents).toFixed(2)}`);
         }
         nextCents = currentCents - amountCents;
       } else {
@@ -1488,22 +1557,38 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
       const nextBal = fromCents(nextCents);
 
       if (mode === 'demo') {
-        dw.main_usd = nextBal;
+        dw[bucket] = nextBal;
         dw.db_locked = true;
+        if (bucket === 'exchange_usdt') {
+          demoExch.USDT = nextBal;
+        }
+        const nextMain = bucket === 'main_usd' ? nextBal : fromCents(toCents(dw.main_usd ?? u.virtual_workspace_balance ?? 0));
         await client.query(
-          'UPDATE users SET virtual_workspace_balance = $1, demo_wallets_json = $2, updated_at = NOW() WHERE id = $3',
-          [nextBal, JSON.stringify(dw), targetUserId]
+          `UPDATE users
+           SET virtual_workspace_balance = $1,
+               demo_wallets_json = $2,
+               exchange_balances_json = $3,
+               updated_at = NOW()
+           WHERE id = $4`,
+          [nextMain, JSON.stringify(dw), JSON.stringify(demoExch), targetUserId]
         );
         await client.query(
           'UPDATE connected_accounts SET balance_locked_by_admin = TRUE, updated_at = NOW() WHERE user_id = $1 AND is_virtual = TRUE',
           [targetUserId]
         );
       } else {
-        rw.main_usd = nextBal;
+        rw[bucket] = nextBal;
         rw.db_locked = true;
+        if (bucket === 'exchange_usdt') {
+          realExch.USDT = nextBal;
+        }
         await client.query(
-          'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2',
-          [JSON.stringify(rw), targetUserId]
+          `UPDATE users
+           SET real_wallets_json = $1,
+               real_exchange_balances_json = $2,
+               updated_at = NOW()
+           WHERE id = $3`,
+          [JSON.stringify(rw), JSON.stringify(realExch), targetUserId]
         );
         await client.query(
           'UPDATE connected_accounts SET balance_locked_by_admin = TRUE, updated_at = NOW() WHERE user_id = $1 AND is_virtual = FALSE',
@@ -1512,14 +1597,14 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
       }
 
       const refId = `${deltaCents >= 0 ? 'DEP' : 'WDR'}-${randomId(4).toUpperCase()}`;
-      const bucketLabel = `${mode.toUpperCase()} Main USD Wallet`;
+      const bucketLabel = `${mode.toUpperCase()} ${bucketMeta.label}`;
 
       if (deltaCents !== 0) {
-        const txSpec = buildBalanceDeltaTx(deltaCents, 'USD Wallet');
+        const txSpec = buildBalanceDeltaTx(deltaCents, bucketMeta.label);
         await client.query(
           `INSERT INTO cashier_transactions
             (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', $8, 'completed', $9, $10)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed', $10, $11)`,
           [
             targetUserId,
             txSpec.txType,
@@ -1528,6 +1613,7 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
             txSpec.accountFrom,
             txSpec.accountTo,
             txSpec.amount,
+            bucketMeta.currency,
             txSpec.refId,
             mode,
             JSON.stringify({
@@ -1557,19 +1643,23 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
         ]
       );
 
-      return { targetUserId, mode, bucket, prevBal, nextBal, referenceId: refId, dw, rw };
+      return { targetUserId, mode, bucket, prevBal, nextBal, referenceId: refId, dw, rw, demoExch, realExch };
     });
 
     if (result.mode === 'demo') {
       derivWs.emitUserEvent(targetUserId, 'balance_updated', {
-        virtual_workspace_balance: result.nextBal,
+        virtual_workspace_balance: result.dw.main_usd,
         demo_wallets: result.dw,
         demoWallets: result.dw,
+        exchange_balances: result.demoExch,
+        exchangeBalances: result.demoExch,
       });
     } else {
       derivWs.emitUserEvent(targetUserId, 'balance_updated', {
         real_wallets: result.rw,
         realWallets: result.rw,
+        real_exchange_balances: result.realExch,
+        realExchangeBalances: result.realExch,
       });
     }
     derivWs.emitUserEvent(targetUserId, 'account_updated', { userId: targetUserId });
@@ -1581,14 +1671,14 @@ router.post('/admin/balances/adjust', requireDb, requireAdmin, requirePermission
   }
 });
 
-router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'edit_user'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'edit_user'))) return;
 
   const {
     email,
@@ -1666,6 +1756,8 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
     virtual_workspace_balance !== undefined ||
     demo_wallets !== undefined ||
     real_wallets !== undefined ||
+    exchange_balances !== undefined ||
+    real_exchange_balances !== undefined ||
     status === 'suspended' ||
     status === 'closed' ||
     trading_suspended !== undefined;
@@ -1687,6 +1779,8 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
 
   const parsedDemoWallets = parseWalletPayload(demo_wallets);
   const parsedRealWallets = parseWalletPayload(real_wallets);
+  const parsedDemoExchange = parseWalletPayload(exchange_balances);
+  const parsedRealExchange = parseWalletPayload(real_exchange_balances);
 
   let passwordHash: string | null = null;
   if (password && String(password).trim().length >= 6) {
@@ -1712,50 +1806,118 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
   const nextCurrency = preferred_currency
     ? String(preferred_currency).trim().toUpperCase().slice(0, 8)
     : null;
-  const nextDemoBal =
-    virtual_workspace_balance !== undefined
-      ? fromCents(Math.max(0, toCents(virtual_workspace_balance)))
-      : parsedDemoWallets?.main_usd !== undefined
-        ? fromCents(Math.max(0, toCents(parsedDemoWallets.main_usd)))
-        : null;
-  const nextRealMainBal =
-    parsedRealWallets?.main_usd !== undefined ? fromCents(Math.max(0, toCents(parsedRealWallets.main_usd))) : null;
+
+  const sanitizeWalletBucketVal = (val: unknown): number | null => {
+    if (val === undefined || val === null || String(val).trim() === '') return null;
+    const raw = Number(val);
+    const cents = toCents(raw);
+    if (!Number.isFinite(raw) || cents < 0 || raw > 100_000_000) {
+      throw new Error('All wallet balances must be non-negative finite numbers');
+    }
+    return fromCents(cents);
+  };
 
   try {
     const out = await withTransaction(async (client) => {
       const existingRes = await client.query<any>(
-        'SELECT id, status, virtual_workspace_balance, demo_wallets_json, real_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+        `SELECT id, role, status, virtual_workspace_balance, demo_wallets_json, real_wallets_json,
+                exchange_balances_json, real_exchange_balances_json
+         FROM users WHERE id = $1 FOR UPDATE`,
         [id]
       );
       const existing = existingRes.rows[0];
       if (!existing) throw new Error('User not found');
 
-      // Admin edits ONLY modify Main USD Wallet (main_usd / virtual_workspace_balance).
-      // All trading wallets (options, mt5_standard, mt5_gold, exchange_usdt, connected_accounts) remain untouched.
-      const prevDw = (() => {
-        try {
-          return {
-            main_usd: Number(existing.virtual_workspace_balance ?? 0),
-            options: 0,
-            mt5_standard: 0,
-            mt5_gold: 0,
-            exchange_usdt: 0,
-            ...JSON.parse(existing.demo_wallets_json || '{}'),
-          };
-        } catch {
-          return { main_usd: Number(existing.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+      if (role !== undefined && String(role).toLowerCase() !== String(existing.role || '').toLowerCase()) {
+        if (!['user', 'trader'].includes(String(role).toLowerCase())) {
+          throw new Error('Administrator promotion and removal must be performed by the Owner in Console Team / Admins & RBAC.');
         }
-      })();
-      const prevRw = (() => {
-        try {
-          return { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0, ...JSON.parse(existing.real_wallets_json || '{}') };
-        } catch {
-          return { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-        }
-      })();
+      }
 
-      const mergedDemoWallets = nextDemoBal !== null ? { ...prevDw, main_usd: nextDemoBal, db_locked: true } : null;
-      const mergedRealWallets = nextRealMainBal !== null ? { ...prevRw, main_usd: nextRealMainBal, db_locked: true } : null;
+      const prevDw = parseSafeWalletJson(existing.demo_wallets_json, {
+        main_usd: Number(existing.virtual_workspace_balance ?? 0),
+        options: 0,
+        mt5_standard: 0,
+        mt5_gold: 0,
+        exchange_usdt: 0,
+      });
+      const prevRw = parseSafeWalletJson(existing.real_wallets_json, {
+        main_usd: 0,
+        options: 0,
+        mt5_standard: 0,
+        mt5_gold: 0,
+        exchange_usdt: 0,
+      });
+      const prevDemoExch = parseSafeWalletJson(existing.exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
+      const prevRealExch = parseSafeWalletJson(existing.real_exchange_balances_json, { USDT: 0, USDC: 0, BTC: 0, ETH: 0 });
+
+      let demoEdited = false;
+      const nextDw: Record<string, any> = { ...prevDw };
+      if (virtual_workspace_balance !== undefined) {
+        const clean = sanitizeWalletBucketVal(virtual_workspace_balance);
+        if (clean !== null) {
+          if (toCents(clean) !== toCents(prevDw.main_usd ?? existing.virtual_workspace_balance ?? 0)) demoEdited = true;
+          nextDw.main_usd = clean;
+        }
+      }
+      if (parsedDemoWallets) {
+        for (const k of WALLET_BUCKET_KEYS) {
+          const clean = sanitizeWalletBucketVal(parsedDemoWallets[k]);
+          if (clean !== null) {
+            if (toCents(clean) !== toCents(prevDw[k] ?? 0)) demoEdited = true;
+            nextDw[k] = clean;
+          }
+        }
+      }
+
+      let realEdited = false;
+      const nextRw: Record<string, any> = { ...prevRw };
+      if (parsedRealWallets) {
+        for (const k of WALLET_BUCKET_KEYS) {
+          const clean = sanitizeWalletBucketVal(parsedRealWallets[k]);
+          if (clean !== null) {
+            if (toCents(clean) !== toCents(prevRw[k] ?? 0)) realEdited = true;
+            nextRw[k] = clean;
+          }
+        }
+      }
+
+      const nextDemoExch: Record<string, any> = { ...prevDemoExch };
+      if (parsedDemoExchange) {
+        for (const sym of Object.keys(parsedDemoExchange)) {
+          const clean = sanitizeWalletBucketVal(parsedDemoExchange[sym]);
+          if (clean !== null) nextDemoExch[sym] = clean;
+        }
+      }
+      if (demoEdited || toCents(nextDw.exchange_usdt ?? 0) !== toCents(prevDw.exchange_usdt ?? 0)) {
+        nextDemoExch.USDT = Number(nextDw.exchange_usdt ?? 0);
+      }
+
+      const nextRealExch: Record<string, any> = { ...prevRealExch };
+      if (parsedRealExchange) {
+        for (const sym of Object.keys(parsedRealExchange)) {
+          const clean = sanitizeWalletBucketVal(parsedRealExchange[sym]);
+          if (clean !== null) nextRealExch[sym] = clean;
+        }
+      }
+      if (realEdited || toCents(nextRw.exchange_usdt ?? 0) !== toCents(prevRw.exchange_usdt ?? 0)) {
+        nextRealExch.USDT = Number(nextRw.exchange_usdt ?? 0);
+      }
+
+      if (demoEdited) nextDw.db_locked = true;
+      if (realEdited) nextRw.db_locked = true;
+
+      const nextDemoMainForCol =
+        demoEdited || virtual_workspace_balance !== undefined || parsedDemoWallets?.main_usd !== undefined
+          ? Number(nextDw.main_usd ?? 0)
+          : null;
+      const mergedDemoWallets = demoEdited ? nextDw : null;
+      const mergedRealWallets = realEdited ? nextRw : null;
+      const mergedDemoExch = demoEdited || parsedDemoExchange ? nextDemoExch : null;
+      const mergedRealExch = realEdited || parsedRealExchange ? nextRealExch : null;
+
+      const safeNextRole =
+        role !== undefined && ['user', 'trader'].includes(String(role).toLowerCase()) ? 'user' : null;
 
       const updatedRes = await client.query<any>(
         `UPDATE users SET
@@ -1773,12 +1935,14 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
           virtual_workspace_balance = COALESCE($12, virtual_workspace_balance),
           demo_wallets_json = COALESCE($13, demo_wallets_json),
           real_wallets_json = COALESCE($14, real_wallets_json),
-          poi_status = COALESCE($15, poi_status),
-          poa_status = COALESCE($16, poa_status),
-          profile_verification_status = COALESCE($17, profile_verification_status),
-          ownership_verification_status = COALESCE($18, ownership_verification_status),
+          exchange_balances_json = COALESCE($15, exchange_balances_json),
+          real_exchange_balances_json = COALESCE($16, real_exchange_balances_json),
+          poi_status = COALESCE($17, poi_status),
+          poa_status = COALESCE($18, poa_status),
+          profile_verification_status = COALESCE($19, profile_verification_status),
+          ownership_verification_status = COALESCE($20, ownership_verification_status),
           updated_at = NOW()
-         WHERE id = $19
+         WHERE id = $21
          RETURNING id, email, full_name, deriv_nickname, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended,
                    locked_until, email_verified,
                    COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status,
@@ -1787,7 +1951,7 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
                    COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status,
                    preferred_currency, virtual_workspace_balance, demo_wallets_json,
                    real_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_client_id,
-                   originating_device_id, assigned_admin_id,
+                   originating_device_id, assigned_admin_id, created_by_admin_id,
                    COALESCE(last_login_at, updated_at, created_at) as last_login_at, created_at`,
         [
           nextEmail,
@@ -1797,13 +1961,15 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
           nextCurrency,
           nextPhone,
           nextCountry,
-          role ?? null,
+          safeNextRole,
           status ?? null,
           trading_suspended !== undefined ? Boolean(trading_suspended) : null,
           passwordHash,
-          nextDemoBal,
+          nextDemoMainForCol,
           mergedDemoWallets ? JSON.stringify(mergedDemoWallets) : null,
           mergedRealWallets ? JSON.stringify(mergedRealWallets) : null,
+          mergedDemoExch ? JSON.stringify(mergedDemoExch) : null,
+          mergedRealExch ? JSON.stringify(mergedRealExch) : null,
           nextPoiStatus,
           nextPoaStatus,
           nextProfileVerificationStatus,
@@ -1813,63 +1979,69 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
       );
       const updated = updatedRes.rows[0];
 
-      if (nextDemoBal !== null) {
+      if (demoEdited) {
         await client.query(
           'UPDATE connected_accounts SET balance_locked_by_admin = TRUE, updated_at = NOW() WHERE user_id = $1 AND is_virtual = TRUE',
           [id]
         );
+        for (const k of WALLET_BUCKET_KEYS) {
+          const prevVal = fromCents(toCents(prevDw[k] ?? 0));
+          const nextVal = fromCents(toCents(nextDw[k] ?? 0));
+          const deltaCents = toCents(nextVal) - toCents(prevVal);
+          if (deltaCents !== 0) {
+            const meta = WALLET_BUCKET_META[k];
+            const txSpec = buildBalanceDeltaTx(deltaCents, meta.label);
+            await client.query(
+              `INSERT INTO cashier_transactions
+                (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed', 'demo', $10)`,
+              [
+                id,
+                txSpec.txType,
+                txSpec.method,
+                txSpec.provider,
+                txSpec.accountFrom,
+                txSpec.accountTo,
+                txSpec.amount,
+                meta.currency,
+                txSpec.refId,
+                JSON.stringify({ adminUserId: req.user!.id, walletBucket: k, previousBalance: prevVal, newBalance: nextVal }),
+              ]
+            );
+          }
+        }
       }
-      if (nextRealMainBal !== null) {
+
+      if (realEdited) {
         await client.query(
           'UPDATE connected_accounts SET balance_locked_by_admin = TRUE, updated_at = NOW() WHERE user_id = $1 AND is_virtual = FALSE',
           [id]
         );
-      }
-
-      if (nextDemoBal !== null) {
-        const deltaCents = toCents(nextDemoBal) - toCents(existing.virtual_workspace_balance);
-        if (deltaCents !== 0) {
-          const txSpec = buildBalanceDeltaTx(deltaCents, 'USD Wallet');
-          await client.query(
-            `INSERT INTO cashier_transactions
-              (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', $8, 'completed', 'demo', $9)`,
-            [
-              id,
-              txSpec.txType,
-              txSpec.method,
-              txSpec.provider,
-              txSpec.accountFrom,
-              txSpec.accountTo,
-              txSpec.amount,
-              txSpec.refId,
-              JSON.stringify({ adminUserId: req.user!.id, walletBucket: 'main_usd', previousBalance: fromCents(toCents(existing.virtual_workspace_balance)), newBalance: nextDemoBal }),
-            ]
-          );
-        }
-      }
-
-      if (nextRealMainBal !== null) {
-        const prevRealMainCents = toCents(prevRw.main_usd ?? 0);
-        const realDeltaCents = toCents(nextRealMainBal) - prevRealMainCents;
-        if (realDeltaCents !== 0) {
-          const txSpec = buildBalanceDeltaTx(realDeltaCents, 'USD Wallet');
-          await client.query(
-            `INSERT INTO cashier_transactions
-              (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', $8, 'completed', 'real', $9)`,
-            [
-              id,
-              txSpec.txType,
-              txSpec.method,
-              txSpec.provider,
-              txSpec.accountFrom,
-              txSpec.accountTo,
-              txSpec.amount,
-              txSpec.refId,
-              JSON.stringify({ adminUserId: req.user!.id, walletBucket: 'main_usd', previousBalance: fromCents(prevRealMainCents), newBalance: nextRealMainBal }),
-            ]
-          );
+        for (const k of WALLET_BUCKET_KEYS) {
+          const prevVal = fromCents(toCents(prevRw[k] ?? 0));
+          const nextVal = fromCents(toCents(nextRw[k] ?? 0));
+          const deltaCents = toCents(nextVal) - toCents(prevVal);
+          if (deltaCents !== 0) {
+            const meta = WALLET_BUCKET_META[k];
+            const txSpec = buildBalanceDeltaTx(deltaCents, meta.label);
+            await client.query(
+              `INSERT INTO cashier_transactions
+                (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed', 'real', $10)`,
+              [
+                id,
+                txSpec.txType,
+                txSpec.method,
+                txSpec.provider,
+                txSpec.accountFrom,
+                txSpec.accountTo,
+                txSpec.amount,
+                meta.currency,
+                txSpec.refId,
+                JSON.stringify({ adminUserId: req.user!.id, walletBucket: k, previousBalance: prevVal, newBalance: nextVal }),
+              ]
+            );
+          }
         }
       }
 
@@ -1880,30 +2052,32 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
         [
           req.user!.id,
           String(id),
-          `status:${existing.status}, demo_main:$${Number(existing.virtual_workspace_balance || 0).toFixed(2)}, real_main:$${Number(prevRw.main_usd || 0).toFixed(2)}`,
-          `status:${updated.status}, demo_main:$${Number(updated.virtual_workspace_balance || 0).toFixed(2)}, real_main:$${Number((mergedRealWallets ?? prevRw).main_usd || 0).toFixed(2)}`,
+          `status:${existing.status}, demo_main:$${Number(prevDw.main_usd || 0).toFixed(2)}, real_main:$${Number(prevRw.main_usd || 0).toFixed(2)}`,
+          `status:${updated.status}, demo_main:$${Number(nextDw.main_usd || 0).toFixed(2)}, real_main:$${Number(nextRw.main_usd || 0).toFixed(2)}`,
           reqIp(req),
-          JSON.stringify({ email: updated.email }),
+          JSON.stringify({ email: updated.email, demoEdited, realEdited }),
           ctx.deviceId,
           ctx.sessionJti,
           ctx.adminRoleSlug,
         ]
       );
 
-      return { updated, mergedDemoWallets, mergedRealWallets };
+      return { updated, mergedDemoWallets, mergedRealWallets, mergedDemoExch, mergedRealExch };
     });
 
-    if (nextDemoBal !== null) {
+    if (out.mergedDemoWallets) {
       derivWs.emitUserEvent(id, 'balance_updated', {
-        virtual_workspace_balance: nextDemoBal,
+        virtual_workspace_balance: Number(out.mergedDemoWallets.main_usd ?? out.updated.virtual_workspace_balance ?? 0),
         demo_wallets: out.mergedDemoWallets,
         demoWallets: out.mergedDemoWallets,
+        ...(out.mergedDemoExch ? { exchange_balances: out.mergedDemoExch, exchangeBalances: out.mergedDemoExch } : {}),
       });
     }
     if (out.mergedRealWallets) {
       derivWs.emitUserEvent(id, 'balance_updated', {
         real_wallets: out.mergedRealWallets,
         realWallets: out.mergedRealWallets,
+        ...(out.mergedRealExch ? { real_exchange_balances: out.mergedRealExch, realExchangeBalances: out.mergedRealExch } : {}),
       });
     }
     derivWs.emitUserEvent(id, 'account_updated', { userId: id });
@@ -1954,13 +2128,13 @@ router.patch('/admin/users/:id/role', requireDb, requireAdmin, requireSuperAdmin
   res.json({ ok: true });
 });
 
-router.patch('/admin/users/:id/status', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id/status', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'update_user_status'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'update_user_status'))) return;
   const status = String(req.body?.status || 'active').trim().toLowerCase();
   if (!ALLOWED_USER_STATUSES.has(status)) {
     res.status(400).json({ error: 'Invalid user status specified.' });
@@ -1985,13 +2159,13 @@ router.patch('/admin/users/:id/status', requireDb, requireAdmin, requirePermissi
   res.json({ ok: true });
 });
 
-router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'freeze_user_trading'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'freeze_user_trading'))) return;
   if (!checkReauthHeader(req, res)) return;
   const { trading_suspended, locked_until } = req.body || {};
   const prev = await queryOne<{ trading_suspended: boolean; locked_until: string | null }>(
@@ -2025,13 +2199,13 @@ router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, require
   res.json({ ok: true, trading_suspended: nextSuspended, locked_until: nextLocked });
 });
 
-router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'update_virtual_balance'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'update_virtual_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
   const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
@@ -2119,13 +2293,13 @@ router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, requir
   }
 });
 
-router.patch('/admin/users/:id/real-balance', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id/real-balance', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'update_real_balance'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'update_real_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
   const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
@@ -2573,13 +2747,13 @@ router.post('/admin/users/bulk-sync-deriv', requireDb, requireAdmin, requirePerm
   });
 });
 
-router.post('/admin/users/:id/sync-deriv', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.post('/admin/users/:id/sync-deriv', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'sync_user_deriv_accounts'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'sync_user_deriv_accounts'))) return;
   const rawMode = String(req.body?.mode || 'all').toLowerCase();
   const modeFilter: 'all' | 'real' | 'demo' =
     rawMode === 'real' || rawMode === 'demo' ? rawMode : 'all';
@@ -2599,13 +2773,13 @@ router.post('/admin/users/:id/sync-deriv', requireDb, requireAdmin, requirePermi
   res.json({ ok: true, ...summary });
 });
 
-router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, requirePermission('users.edit'), async (req: AuthRequest, res) => {
+router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'toggle_trading_mode_lock'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.edit', id, 'toggle_trading_mode_lock'))) return;
   const mode: 'real' | 'demo' = req.body?.mode === 'real' ? 'real' : 'demo';
   const locked = Boolean(req.body?.locked);
 
@@ -2664,7 +2838,7 @@ router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, requ
   res.json({ ok: true, mode, locked: true });
 });
 
-router.delete('/admin/users/:id', requireDb, requireAdmin, requirePermission('users.delete'), async (req: AuthRequest, res) => {
+router.delete('/admin/users/:id', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
@@ -2675,7 +2849,7 @@ router.delete('/admin/users/:id', requireDb, requireAdmin, requirePermission('us
     res.status(400).json({ error: 'Cannot delete currently signed-in owner account' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, id, 'delete_user'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'users.delete', id, 'delete_user'))) return;
   if (!checkReauthHeader(req, res)) return;
   const prev = await queryOne<{ email: string; role: string }>('SELECT email, role FROM users WHERE id = $1', [id]);
   if (!prev) {
@@ -2811,7 +2985,7 @@ router.post('/admin/connected-accounts/connect', requireDb, requireAdmin, requir
   }
 });
 
-router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
+router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid account ID required' });
@@ -2822,7 +2996,7 @@ router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, r
     res.status(404).json({ error: 'Connected account not found' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, accOwner.user_id, 'adjust_account_balance'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'clients.manage', accOwner.user_id, 'adjust_account_balance'))) return;
   if (!checkReauthHeader(req, res)) return;
   const rawBal = Number(req.body?.balance);
   const nextCents = toCents(req.body?.balance);
@@ -3048,7 +3222,7 @@ router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, r
   }
 });
 
-router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
+router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
@@ -3065,7 +3239,7 @@ router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePe
     res.status(404).json({ error: 'Connected account not found' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, existing.user_id, 'update_connected_account'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'clients.manage', existing.user_id, 'update_connected_account'))) return;
   if (balance !== undefined && !checkReauthHeader(req, res)) return;
 
   const cleanType =
@@ -3281,7 +3455,7 @@ router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, requirePe
   res.json({ ok: true, account: updated });
 });
 
-router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
+router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid account ID required' });
@@ -3300,7 +3474,7 @@ router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, re
     res.status(404).json({ error: 'Connected account not found' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, prev.user_id, 'update_connected_account_status'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'clients.manage', prev.user_id, 'update_connected_account_status'))) return;
 
   await execute('UPDATE connected_accounts SET status = $1, updated_at = NOW() WHERE id = $2', [nextStatus, id]);
   await logAdminAction(
@@ -3319,7 +3493,7 @@ router.patch('/admin/connected-accounts/:id/status', requireDb, requireAdmin, re
   res.json({ ok: true, status: nextStatus });
 });
 
-router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
+router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async (req: AuthRequest, res) => {
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid account ID required' });
@@ -3334,7 +3508,7 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, requi
     res.status(404).json({ error: 'Connected account not found' });
     return;
   }
-  if (!(await assertAdminCanAccessClient(req, res, currentAcc.user_id, 'sync_connected_account'))) return;
+  if (!(await authorizeUserOrCreator(req, res, 'clients.manage', currentAcc.user_id, 'sync_connected_account'))) return;
 
   // Explicit Admin "Sync Live" unlocks the DB balance override and fetches fresh live balance from Deriv
   await execute('UPDATE connected_accounts SET balance_locked_by_admin = FALSE, updated_at = NOW() WHERE id = $1', [id]);

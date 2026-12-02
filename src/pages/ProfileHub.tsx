@@ -15,20 +15,16 @@ import {
   Smartphone,
   Fingerprint,
   UserX,
-  ExternalLink,
+  ArrowUpRight,
   Globe,
   HelpCircle,
   MessageSquare,
-  Palette,
-  Star,
-  LogOut,
   Bell,
   LayoutGrid,
   Settings2,
   Code2,
   X,
   Search,
-  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -40,7 +36,6 @@ export const ProfileHub: React.FC = () => {
     setActiveTab,
     openSearch,
     openAskAmy,
-    toggleTheme,
     logout,
     refreshAll,
     launchDerivOAuth,
@@ -212,7 +207,7 @@ export const ProfileHub: React.FC = () => {
           </div>
         </div>
         {opts.external ? (
-          <ExternalLink className="w-4 h-4 text-slate-400 dark:text-[#6E7582] shrink-0" />
+          <ArrowUpRight className="w-4 h-4 text-slate-400 dark:text-[#6E7582] shrink-0" />
         ) : (
           <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#8E95A2] shrink-0" />
         )}
@@ -273,7 +268,7 @@ export const ProfileHub: React.FC = () => {
           <h1 className="font-display text-[19px] font-bold tracking-tight text-white">
             {(user?.full_name || 'DERIV TRADER').toUpperCase()}
           </h1>
-          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-2.5 flex items-center justify-center">
             <button
               type="button"
               onClick={handleCopyId}
@@ -282,29 +277,6 @@ export const ProfileHub: React.FC = () => {
               <span className="font-mono-num">{displayClientId}</span>
               <Copy className="w-3.5 h-3.5 text-[#8E95A2]" />
             </button>
-            {(() => {
-              const rawVer = String(
-                verification.profile_verification_status ?? user?.profile_verification_status ?? 'verified'
-              ).toLowerCase();
-              const verMeta =
-                rawVer === 'pending' || rawVer === 'pending_verification'
-                  ? { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-400/30' }
-                  : rawVer === 'unverified'
-                    ? { label: 'Unverified', cls: 'bg-[#FF444F]/15 text-[#FF8088] border-[#FF444F]/30' }
-                    : rawVer === 'rejected'
-                      ? { label: 'Rejected', cls: 'bg-[#FF444F]/15 text-[#FF8088] border-[#FF444F]/30' }
-                      : { label: 'Verified', cls: 'bg-[#17B978]/15 text-[#3BE09D] border-[#17B978]/35' };
-              return (
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet('kyc')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-semibold cursor-pointer ${verMeta.cls}`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{verMeta.label}</span>
-                </button>
-              );
-            })()}
           </div>
         </div>
       </section>
@@ -373,24 +345,23 @@ export const ProfileHub: React.FC = () => {
             {renderFlatRow({
               icon: Lock,
               label: 'Change password',
-              subtext: 'Update your account password',
               onClick: () => setActiveSheet('password'),
             })}
             {renderFlatRow({
               icon: AtSign,
-              label: 'Change email address',
+              label: 'Email address',
               subtext: user?.email,
               onClick: () => setActiveSheet('personal'),
             })}
             {renderFlatRow({
               icon: Smartphone,
-              label: 'Change phone number',
-              subtext: user?.phone || derivSettings?.phone || 'Not set',
+              label: 'Phone number',
+              subtext: user?.phone || derivSettings?.phone || 'Not added',
               onClick: () => setActiveSheet('personal'),
             })}
             {renderFlatRow({
               icon: Fingerprint,
-              label: 'Manage passkeys',
+              label: 'Passkeys',
               onClick: () => showToast('Passkeys verified via Deriv OAuth2', 'info'),
             })}
             {renderFlatRow({
@@ -436,11 +407,6 @@ export const ProfileHub: React.FC = () => {
               label: 'Language',
               onClick: () => setActiveSheet('language'),
             })}
-            {renderFlatRow({
-              icon: Palette,
-              label: 'Theme',
-              onClick: toggleTheme,
-            })}
           </div>
         </section>
 
@@ -450,6 +416,7 @@ export const ProfileHub: React.FC = () => {
             {renderFlatRow({
               icon: HelpCircle,
               label: 'Help centre',
+              external: true,
               onClick: openAskAmy,
             })}
             {renderFlatRow({
@@ -461,17 +428,13 @@ export const ProfileHub: React.FC = () => {
         </section>
 
         <section className="pt-2">
-          {renderFlatRow({
-            icon: Star,
-            label: 'Rate our app',
-            onClick: () => showToast('Thank you for rating DERIV!', 'success'),
-          })}
-          {renderFlatRow({
-            icon: LogOut,
-            label: 'Log out',
-            danger: true,
-            onClick: logout,
-          })}
+          <button
+            type="button"
+            onClick={logout}
+            className="w-full py-3 rounded-full border border-slate-900/75 dark:border-white/35 text-[15px] font-semibold text-slate-900 dark:text-white hover:bg-black/5 dark:hover:bg-white/[0.05] text-center transition-colors cursor-pointer"
+          >
+            Log out
+          </button>
         </section>
       </div>
 

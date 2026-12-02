@@ -481,16 +481,33 @@ router.get('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (_
 router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   if (!checkReauth(req, res)) return;
   const ctx = getAdminRequestContext(req)!;
-  const { email, password, full_name = 'Delegated Admin', username, admin_role_id, deviceIds = [], notes = '' } = req.body || {};
+  const { email, admin_role_id, deviceIds = [], notes = '' } = req.body || {};
 
   const cleanEmail = String(email || '').trim().toLowerCase();
-  if (!cleanEmail || !ADMIN_EMAIL_RE.test(cleanEmail) || !password || String(password).length < 8) {
-    res.status(400).json({ error: 'Valid email and strong password (min 8 chars) are required.' });
+  if (!cleanEmail || !ADMIN_EMAIL_RE.test(cleanEmail)) {
+    res.status(400).json({ error: 'Enter the email address of an existing registered user account.' });
     return;
   }
-  const exists = await queryOne('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
-  if (exists) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
+  const existingUser = await queryOne<any>(
+    `SELECT id, email, full_name, deriv_nickname, role, admin_role_id, status,
+            virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id
+     FROM users
+     WHERE LOWER(email) = $1
+     LIMIT 1`,
+    [cleanEmail]
+  );
+  if (!existingUser) {
+    res.status(404).json({
+      error: 'No existing account found with that email. Only existing registered users can be added as admin.',
+    });
+    return;
+  }
+  if (existingUser.role === 'owner') {
+    res.status(400).json({ error: 'System Owner already holds full Super Admin privileges.' });
+    return;
+  }
+  if (existingUser.role === 'admin') {
+    res.status(409).json({ error: 'This existing account is already an administrator.' });
     return;
   }
 
@@ -510,44 +527,54 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
     resolvedRoleId = defRole?.id ?? null;
   }
 
-  const hash = await hashPasswordArgon2id(String(password));
-  const cleanUsername = String(username || cleanEmail.split('@')[0]).trim().slice(0, 60);
-  const initialDemoWallets = JSON.stringify({
-    main_usd: 10000,
-    options: 0,
-    mt5_standard: 0,
-    mt5_gold: 0,
-    exchange_usdt: 0,
-  });
-  const initialRealWallets = JSON.stringify({
-    main_usd: 0,
-    options: 0,
-    mt5_standard: 0,
-    mt5_gold: 0,
-    exchange_usdt: 0,
-  });
+  const cleanUsername = String(existingUser.deriv_nickname || cleanEmail.split('@')[0]).trim().slice(0, 60);
+  const existingDemoBal = Number(existingUser.virtual_workspace_balance ?? 10000);
+  const ensuredDemoWallets = existingUser.demo_wallets_json && String(existingUser.demo_wallets_json).trim()
+    ? existingUser.demo_wallets_json
+    : JSON.stringify({
+        main_usd: existingDemoBal > 0 ? existingDemoBal : 10000,
+        options: 0,
+        mt5_standard: 0,
+        mt5_gold: 0,
+        exchange_usdt: 0,
+      });
+  const ensuredRealWallets = existingUser.real_wallets_json && String(existingUser.real_wallets_json).trim()
+    ? existingUser.real_wallets_json
+    : JSON.stringify({
+        main_usd: 0,
+        options: 0,
+        mt5_standard: 0,
+        mt5_gold: 0,
+        exchange_usdt: 0,
+      });
 
-  const created = await withTransaction(async (client) => {
+  const promoted = await withTransaction(async (client) => {
     const uRes = await client.query<any>(
-      `INSERT INTO users (email, password_hash, full_name, deriv_nickname, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
-       VALUES ($1, $2, $3, $4, 'admin', $5, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $6, $7, $8)
+      `UPDATE users
+       SET role = 'admin',
+           admin_role_id = $1,
+           status = 'active',
+           email_verified = TRUE,
+           ownership_verification_status = 'verified',
+           demo_wallets_json = $2,
+           real_wallets_json = $3,
+           deriv_nickname = COALESCE(NULLIF(deriv_nickname, ''), $4),
+           updated_at = NOW()
+       WHERE id = $5
        RETURNING id, email, full_name, role, admin_role_id, status, created_at`,
-      [
-        cleanEmail,
-        hash,
-        String(full_name).trim(),
-        cleanUsername,
-        resolvedRoleId,
-        initialDemoWallets,
-        initialRealWallets,
-        `ADM-${randomId(3).toUpperCase()}`,
-      ]
+      [resolvedRoleId, ensuredDemoWallets, ensuredRealWallets, cleanUsername, existingUser.id]
     );
     const adm = uRes.rows[0];
 
     await client.query(
       `INSERT INTO administrators (user_id, admin_role_id, username, status, notes, created_by_admin_id)
-       VALUES ($1, $2, $3, 'active', $4, $5)`,
+       VALUES ($1, $2, $3, 'active', $4, $5)
+       ON CONFLICT (user_id) DO UPDATE SET
+         admin_role_id = EXCLUDED.admin_role_id,
+         username = EXCLUDED.username,
+         status = 'active',
+         notes = EXCLUDED.notes,
+         updated_at = NOW()`,
       [adm.id, resolvedRoleId, cleanUsername, String(notes || '').slice(0, 240), ctx.userId]
     );
 
@@ -567,17 +594,24 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
     return adm;
   });
 
-  invalidateAdminSecurityCaches();
+  invalidateAuthUserCache(existingUser.id);
+  invalidateAdminSecurityCaches({ adminUserId: existingUser.id });
   await logAdminAction(
     ctx.userId,
-    'create_delegated_admin',
+    'promote_existing_admin',
     'users',
-    String(created.id),
+    String(promoted.id),
     { email: cleanEmail, admin_role_id: resolvedRoleId, deviceIds },
-    { previousValue: 'none', newValue: `${cleanEmail} (roleId=${resolvedRoleId})`, ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+    {
+      previousValue: `${cleanEmail} (role=${existingUser.role})`,
+      newValue: `${cleanEmail} (role=admin, roleId=${resolvedRoleId})`,
+      ipAddress: reqIp(req),
+      actionResult: 'success',
+      actorRole: ctx.adminRoleSlug,
+    }
   );
 
-  res.status(201).json({ admin: created });
+  res.status(200).json({ admin: promoted });
 });
 
 router.patch('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
@@ -791,6 +825,79 @@ router.get('/admin/admins/:id/activity', requireDb, requireAdmin, requireSuperAd
     return;
   }
   res.json({ admin, devices, clients, sessions, auditLogs, deviceLogs });
+});
+
+router.post('/admin/admins/:id/demote', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  if (!checkReauth(req, res)) return;
+  const ctx = getAdminRequestContext(req)!;
+  const targetId = parsePositiveIntId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Valid administrator ID required' });
+    return;
+  }
+  if (targetId === ctx.userId) {
+    res.status(400).json({ error: 'Cannot remove your own System Owner privileges.' });
+    return;
+  }
+  const target = await queryOne<{ id: number; email: string; role: string }>(
+    "SELECT id, email, role FROM users WHERE id = $1 AND role IN ('owner', 'admin')",
+    [targetId]
+  );
+  if (!target) {
+    res.status(404).json({ error: 'Administrator not found.' });
+    return;
+  }
+  if (target.role === 'owner') {
+    res.status(403).json({ error: 'Primary System Owner role cannot be removed.' });
+    return;
+  }
+
+  await withTransaction(async (client) => {
+    await revokeAllSessionsForAdmin(targetId, ctx.userId, 'admin_role_removed', client);
+    await client.query(
+      'UPDATE admin_devices SET is_active = FALSE, revoked_at = NOW() WHERE admin_user_id = $1 AND is_active = TRUE',
+      [targetId]
+    );
+    await client.query(
+      `UPDATE client_admin_assignments
+       SET is_active = FALSE, revoked_at = NOW()
+       WHERE admin_user_id = $1 AND is_active = TRUE`,
+      [targetId]
+    );
+    await client.query(
+      'UPDATE users SET assigned_admin_id = NULL, updated_at = NOW() WHERE assigned_admin_id = $1',
+      [targetId]
+    );
+    await client.query('DELETE FROM administrators WHERE user_id = $1', [targetId]);
+    await client.query(
+      `UPDATE users
+       SET role = 'user',
+           admin_role_id = NULL,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [targetId]
+    );
+  });
+
+  invalidateAuthUserCache(targetId);
+  invalidateAdminSecurityCaches();
+
+  await logAdminAction(
+    ctx.userId,
+    'remove_admin_keep_trader',
+    'users',
+    String(targetId),
+    { email: target.email, previousRole: target.role, newRole: 'user' },
+    {
+      previousValue: `${target.email} (admin)`,
+      newValue: `${target.email} (trader)`,
+      ipAddress: reqIp(req),
+      actionResult: 'success',
+      actorRole: ctx.adminRoleSlug,
+    }
+  );
+
+  res.json({ ok: true, user: { id: targetId, email: target.email, role: 'user' } });
 });
 
 router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
