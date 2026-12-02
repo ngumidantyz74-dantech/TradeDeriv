@@ -681,14 +681,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotifications(notifRes.notifications || []);
       setWorkspacePreferences(prefRes || {});
 
-      if (meRes.user && meRes.user.role !== 'owner' && meRes.user.role !== 'admin') {
+      if (meRes.user) {
         syncPendingPopups().catch(() => {});
       }
 
       if (
         meRes.user &&
-        meRes.user.role !== 'owner' &&
-        meRes.user.role !== 'admin' &&
         (meRes.accounts || []).length > 0 &&
         initialLiveSyncUserRef.current !== meRes.user.id
       ) {

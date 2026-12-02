@@ -798,7 +798,11 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS originating_device_id INTEGER REFERENCES registered_devices(id) ON DELETE SET NULL;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS assigned_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS created_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS ownership_verification_status TEXT NOT NULL DEFAULT 'pending_verification';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS ownership_verification_status TEXT NOT NULL DEFAULT 'verified';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS poi_status TEXT NOT NULL DEFAULT 'verified';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS poa_status TEXT NOT NULL DEFAULT 'verified';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_verification_status TEXT NOT NULL DEFAULT 'verified';
+      ALTER TABLE users ALTER COLUMN ownership_verification_status SET DEFAULT 'verified';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS user_email TEXT NOT NULL DEFAULT '';
@@ -1038,6 +1042,39 @@ async function runSchemaAndSeed(): Promise<void> {
         AND max_exposure_usd = 500.0
         AND max_consecutive_losses = 4;
     `);
+
+    // One-time durable fresh-start wipe: runs strictly ONCE across all deployments via persistent marker in application_settings.
+    const FRESH_WIPE_FLAG_KEY = 'fresh_start_wipe_2026_12_02_v1';
+    const wipeCheck = await client.query<{ key: string }>(
+      'SELECT key FROM application_settings WHERE key = $1 LIMIT 1',
+      [FRESH_WIPE_FLAG_KEY]
+    );
+    if (wipeCheck.rows.length === 0) {
+      await client.query('BEGIN');
+      try {
+        const claim = await client.query<{ key: string }>(
+          `INSERT INTO application_settings (key, value_json, updated_at)
+           VALUES ($1, $2, NOW())
+           ON CONFLICT (key) DO NOTHING
+           RETURNING key`,
+          [
+            FRESH_WIPE_FLAG_KEY,
+            JSON.stringify({
+              completedAt: new Date().toISOString(),
+              version: 1,
+              mode: 'one_time_deploy_wipe',
+            }),
+          ]
+        );
+        if (claim.rows.length > 0) {
+          await executeFreshStartDataWipe(client);
+        }
+        await client.query('COMMIT');
+      } catch (wipeErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw wipeErr;
+      }
+    }
 
     // Seed roles
     await client.query(
@@ -1419,9 +1456,23 @@ async function runSchemaAndSeed(): Promise<void> {
           "SELECT id FROM admin_roles WHERE slug = 'super_admin' LIMIT 1"
         );
         const superRoleId = superRoleRes.rows[0]?.id ?? null;
+        const ownerDemoWallets = JSON.stringify({
+          main_usd: 10000,
+          options: 0,
+          mt5_standard: 0,
+          mt5_gold: 0,
+          exchange_usdt: 0,
+        });
+        const ownerRealWallets = JSON.stringify({
+          main_usd: 0,
+          options: 0,
+          mt5_standard: 0,
+          mt5_gold: 0,
+          exchange_usdt: 0,
+        });
         const inserted = await client.query<{ id: number }>(
-          `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, virtual_workspace_balance, deriv_client_id)
-           VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 100000.00, $5)
+          `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
+           VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7)
            ON CONFLICT (email) DO NOTHING
            RETURNING id`,
           [
@@ -1429,6 +1480,8 @@ async function runSchemaAndSeed(): Promise<void> {
             hash,
             config.adminBootstrapFullName || 'Platform Owner',
             superRoleId,
+            ownerDemoWallets,
+            ownerRealWallets,
             `OWNER-${randomId(3).toUpperCase()}`,
           ]
         );
@@ -1732,3 +1785,106 @@ export async function pruneStaleOperationalData(force = false): Promise<{ pruned
   }
   return { prunedRows };
 }
+
+export async function executeFreshStartDataWipe(
+  client: PoolClient,
+  opts?: { preserveOwnerId?: number | null }
+): Promise<void> {
+  const preserveId = opts?.preserveOwnerId ? Number(opts.preserveOwnerId) : null;
+  if (!preserveId) {
+    await client.query(`
+      TRUNCATE TABLE
+        stake_progression_logs,
+        bot_execution_runs,
+        user_dbot_settings,
+        quantum_prediction_events,
+        quantum_predictions,
+        analysis_sessions,
+        trading_journal_entries,
+        strategy_backtest_runs,
+        user_strategies,
+        risk_settings,
+        smart_alerts,
+        user_workspace_preferences,
+        mpesa_sms_ledger,
+        cashier_transactions,
+        virtual_orders,
+        watchlists,
+        notifications,
+        account_authorizations,
+        connected_accounts,
+        client_admin_assignments,
+        client_device_assignments,
+        admin_sessions,
+        admin_devices,
+        device_activity_logs,
+        administrator_audit_logs,
+        admin_login_attempts,
+        email_verification_codes,
+        email_logs,
+        security_logs,
+        system_error_logs,
+        registered_devices,
+        administrators,
+        users
+      RESTART IDENTITY CASCADE;
+    `);
+    return;
+  }
+
+  await client.query(`
+    TRUNCATE TABLE
+      stake_progression_logs,
+      bot_execution_runs,
+      user_dbot_settings,
+      quantum_prediction_events,
+      quantum_predictions,
+      analysis_sessions,
+      trading_journal_entries,
+      strategy_backtest_runs,
+      user_strategies,
+      risk_settings,
+      smart_alerts,
+      user_workspace_preferences,
+      mpesa_sms_ledger,
+      cashier_transactions,
+      virtual_orders,
+      watchlists,
+      notifications,
+      account_authorizations,
+      connected_accounts,
+      client_admin_assignments,
+      client_device_assignments,
+      admin_devices,
+      device_activity_logs,
+      administrator_audit_logs,
+      admin_login_attempts,
+      email_verification_codes,
+      email_logs,
+      security_logs,
+      system_error_logs
+    RESTART IDENTITY CASCADE;
+  `);
+
+  await client.query('DELETE FROM admin_sessions WHERE admin_user_id <> $1', [preserveId]);
+  await client.query('UPDATE admin_sessions SET device_id = NULL WHERE admin_user_id = $1', [preserveId]);
+  await client.query('DELETE FROM registered_devices');
+  await client.query('DELETE FROM administrators WHERE user_id <> $1', [preserveId]);
+  await client.query('DELETE FROM users WHERE id <> $1', [preserveId]);
+
+  const freshDemo = JSON.stringify({ main_usd: 10000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
+  const freshReal = JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
+  const emptyEx = JSON.stringify({ USDT: 0, USDC: 0, BTC: 0, ETH: 0, LTC: 0, DOGE: 0, XRP: 0, SOL: 0, ADA: 0, TRX: 0 });
+  await client.query(
+    `UPDATE users
+     SET virtual_workspace_balance = 10000.00,
+         demo_wallets_json = $1,
+         real_wallets_json = $2,
+         exchange_balances_json = $3,
+         real_exchange_balances_json = $3,
+         updated_at = NOW()
+     WHERE id = $4`,
+    [freshDemo, freshReal, emptyEx, preserveId]
+  );
+}
+

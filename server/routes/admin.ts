@@ -9,6 +9,7 @@ import {
   getSetting,
   setSetting,
   logAdminAction,
+  executeFreshStartDataWipe,
 } from '../db.ts';
 import { config } from '../config.ts';
 import { encryptToken, decryptToken, randomId } from '../crypto.ts';
@@ -28,6 +29,7 @@ import {
 import { derivWs, derivRestRequest, OtpDerivClient, getActiveDerivAppId } from '../deriv-client.ts';
 import { isVirtualDerivAccount } from './deriv.ts';
 import { closeOrderById } from '../trade-execution.ts';
+import { stopAllBotSessionsForUser } from '../bot-engine-service.ts';
 import { invalidateInstrumentsCache } from './market.ts';
 import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
@@ -49,12 +51,14 @@ import {
   getAdminRequestContext,
   hasPermission,
   invalidateAdminSecurityCaches,
+  invalidateAllDeviceCaches,
   loadAdminSecurityProfile,
   logDeviceActivity,
   requirePermission,
   requireSuperAdmin,
   resolveVerifiedDevice,
   revokeAdminSessionByJti,
+  revokeAllSessionsForAdmin,
 } from '../rbac-device.ts';
 
 const router = Router();
@@ -151,12 +155,34 @@ router.post('/admin/bootstrap', requireDb, async (req, res) => {
   const cleanEmail = String(email).trim().toLowerCase();
   const hash = await hashPasswordArgon2id(String(password));
   const superRole = await queryOne<{ id: number }>("SELECT id FROM admin_roles WHERE slug = 'super_admin' LIMIT 1");
+  const ownerDemoWallets = JSON.stringify({
+    main_usd: 10000,
+    options: 0,
+    mt5_standard: 0,
+    mt5_gold: 0,
+    exchange_usdt: 0,
+  });
+  const ownerRealWallets = JSON.stringify({
+    main_usd: 0,
+    options: 0,
+    mt5_standard: 0,
+    mt5_gold: 0,
+    exchange_usdt: 0,
+  });
 
   const owner = await queryOne<any>(
-    `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, virtual_workspace_balance, deriv_client_id)
-     VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 100000.00, $5)
+    `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
+     VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7)
      RETURNING id, email, full_name, role, admin_role_id`,
-    [cleanEmail, hash, String(full_name), superRole?.id ?? null, `OWNER-${randomId(3).toUpperCase()}`]
+    [
+      cleanEmail,
+      hash,
+      String(full_name),
+      superRole?.id ?? null,
+      ownerDemoWallets,
+      ownerRealWallets,
+      `OWNER-${randomId(3).toUpperCase()}`,
+    ]
   );
 
   await execute(
@@ -586,7 +612,10 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
                 u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
                 u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id,
                 u.originating_device_id, u.assigned_admin_id,
-                COALESCE(u.ownership_verification_status, 'pending_verification') as ownership_verification_status,
+                COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
+                COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
+                COALESCE(NULLIF(u.poa_status, ''), 'verified') as poa_status,
+                COALESCE(NULLIF(u.profile_verification_status, ''), 'verified') as profile_verification_status,
                 rd.device_uid as originating_device_uid, rd.device_name as originating_device_name,
                 adm.email as assigned_admin_email, adm.full_name as assigned_admin_name,
                 COALESCE(u.last_login_at, u.updated_at, u.created_at) as last_login_at, u.created_at
@@ -1115,7 +1144,10 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
             u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
             u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id,
             u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
-            COALESCE(u.ownership_verification_status, 'pending_verification') as ownership_verification_status,
+            COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
+            COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
+            COALESCE(NULLIF(u.poa_status, ''), 'verified') as poa_status,
+            COALESCE(NULLIF(u.profile_verification_status, ''), 'verified') as profile_verification_status,
             rd.device_uid as originating_device_uid, adm.email as assigned_admin_email,
             COALESCE(u.last_login_at, u.updated_at, u.created_at) as last_login_at, u.created_at
      FROM users u
@@ -1139,7 +1171,7 @@ router.get('/admin/users/export', requireDb, requireAdmin, requirePermission('us
   const rows = await query<any>(
     `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.status, u.preferred_currency,
             u.virtual_workspace_balance, u.real_wallets_json, u.originating_device_id, u.assigned_admin_id,
-            COALESCE(u.ownership_verification_status, 'pending_verification') as ownership_verification_status,
+            COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
             u.last_login_at, u.created_at
      FROM users u
      WHERE ${scopeWhere}
@@ -1248,7 +1280,7 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
       : ctx.deviceId
     : ctx.deviceId;
 
-  const verificationStatus = targetAdminId || targetDeviceId ? 'verified' : 'pending_verification';
+  const verificationStatus = 'verified';
 
   try {
     const initialDemoMain = Number(virtual_workspace_balance);
@@ -1269,10 +1301,11 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     const user = await withTransaction(async (client) => {
       const uRes = await client.query<any>(
         `INSERT INTO users
-          (email, password_hash, full_name, phone, country, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id,
+          (email, password_hash, full_name, phone, country, role, status, email_verified, poi_status, poa_status, profile_verification_status, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id,
            originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, $7, $8, $9, $10, $11, $12, $13, $14)
-         RETURNING id, email, full_name, phone, country, role, status, email_verified, preferred_currency,
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14)
+         RETURNING id, email, full_name, phone, country, role, status, email_verified,
+                   poi_status, poa_status, profile_verification_status, preferred_currency,
                    virtual_workspace_balance, deriv_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
                    ownership_verification_status, created_at`,
         [
@@ -1344,7 +1377,12 @@ router.get('/admin/users/:id/activity', requireDb, requireAdmin, requirePermissi
     queryOne(
       `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status, COALESCE(u.trading_suspended, FALSE) as trading_suspended,
               u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.deriv_client_id,
-              u.originating_device_id, u.assigned_admin_id, u.ownership_verification_status, u.created_at,
+              u.originating_device_id, u.assigned_admin_id,
+              COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
+              COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
+              COALESCE(NULLIF(u.poa_status, ''), 'verified') as poa_status,
+              COALESCE(NULLIF(u.profile_verification_status, ''), 'verified') as profile_verification_status,
+              u.created_at,
               rd.device_uid as originating_device_uid, adm.email as assigned_admin_email
        FROM users u
        LEFT JOIN registered_devices rd ON rd.id = u.originating_device_id
@@ -1573,13 +1611,15 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
     originating_device_id,
     admin_role_id,
     ownership_verification_status,
+    poi_status,
+    poa_status,
+    profile_verification_status,
   } = req.body || {};
 
   if (!ctx.isSuperAdmin) {
     if (
       assigned_admin_id !== undefined ||
       originating_device_id !== undefined ||
-      ownership_verification_status !== undefined ||
       admin_role_id !== undefined
     ) {
       await logAdminAction(ctx.userId, 'blocked_ownership_or_role_mutation', 'users', String(id), req.body || {}, {
@@ -1599,6 +1639,26 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
       res.status(403).json({ error: 'Delegated administrators cannot elevate a user role.' });
       return;
     }
+  }
+
+  const ALLOWED_KYC_STATUSES = new Set(['verified', 'pending', 'unverified', 'rejected', 'pending_verification']);
+  const normalizeKycVal = (raw: unknown): string | null => {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const clean = String(raw).trim().toLowerCase();
+    return ALLOWED_KYC_STATUSES.has(clean) ? clean : null;
+  };
+  const nextPoiStatus = normalizeKycVal(poi_status);
+  const nextPoaStatus = normalizeKycVal(poa_status);
+  const nextProfileVerificationStatus = normalizeKycVal(profile_verification_status);
+  const nextOwnershipVerificationStatus = normalizeKycVal(ownership_verification_status);
+  if (
+    (poi_status !== undefined && !nextPoiStatus) ||
+    (poa_status !== undefined && !nextPoaStatus) ||
+    (profile_verification_status !== undefined && !nextProfileVerificationStatus) ||
+    (ownership_verification_status !== undefined && !nextOwnershipVerificationStatus)
+  ) {
+    res.status(400).json({ error: 'Invalid verification status value.' });
+    return;
   }
 
   const touchesSensitive =
@@ -1713,13 +1773,21 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
           virtual_workspace_balance = COALESCE($12, virtual_workspace_balance),
           demo_wallets_json = COALESCE($13, demo_wallets_json),
           real_wallets_json = COALESCE($14, real_wallets_json),
+          poi_status = COALESCE($15, poi_status),
+          poa_status = COALESCE($16, poa_status),
+          profile_verification_status = COALESCE($17, profile_verification_status),
+          ownership_verification_status = COALESCE($18, ownership_verification_status),
           updated_at = NOW()
-         WHERE id = $15
+         WHERE id = $19
          RETURNING id, email, full_name, deriv_nickname, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended,
-                   locked_until, email_verified, preferred_currency, virtual_workspace_balance, demo_wallets_json,
+                   locked_until, email_verified,
+                   COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status,
+                   COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status,
+                   COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status,
+                   COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status,
+                   preferred_currency, virtual_workspace_balance, demo_wallets_json,
                    real_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_client_id,
                    originating_device_id, assigned_admin_id,
-                   COALESCE(ownership_verification_status, 'pending_verification') as ownership_verification_status,
                    COALESCE(last_login_at, updated_at, created_at) as last_login_at, created_at`,
         [
           nextEmail,
@@ -1736,6 +1804,10 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, requirePermission('use
           nextDemoBal,
           mergedDemoWallets ? JSON.stringify(mergedDemoWallets) : null,
           mergedRealWallets ? JSON.stringify(mergedRealWallets) : null,
+          nextPoiStatus,
+          nextPoaStatus,
+          nextProfileVerificationStatus,
+          nextOwnershipVerificationStatus,
           id,
         ]
       );
@@ -2593,6 +2665,7 @@ router.patch('/admin/users/:id/trading-mode-lock', requireDb, requireAdmin, requ
 });
 
 router.delete('/admin/users/:id', requireDb, requireAdmin, requirePermission('users.delete'), async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
   const id = parsePositiveIntId(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Valid user ID required' });
@@ -2604,20 +2677,81 @@ router.delete('/admin/users/:id', requireDb, requireAdmin, requirePermission('us
   }
   if (!(await assertAdminCanAccessClient(req, res, id, 'delete_user'))) return;
   if (!checkReauthHeader(req, res)) return;
-  const prev = await queryOne<{ email: string }>('SELECT email FROM users WHERE id = $1', [id]);
+  const prev = await queryOne<{ email: string; role: string }>('SELECT email, role FROM users WHERE id = $1', [id]);
   if (!prev) {
     res.status(404).json({ error: 'User not found' });
     return;
   }
-  await execute('DELETE FROM users WHERE id = $1', [id]);
+  if (!ctx.isSuperAdmin && ['owner', 'admin'].includes(String(prev.role || '').toLowerCase())) {
+    res.status(403).json({ error: 'Only the Owner (Super Admin) can delete administrator accounts.' });
+    return;
+  }
+
+  await stopAllBotSessionsForUser(id);
+
+  await withTransaction(async (client) => {
+    await revokeAllSessionsForAdmin(id, req.user!.id, 'account_deleted', client);
+    await client.query(
+      'UPDATE admin_devices SET is_active = FALSE, revoked_at = NOW() WHERE admin_user_id = $1 AND is_active = TRUE',
+      [id]
+    );
+    await client.query(
+      'UPDATE client_admin_assignments SET is_active = FALSE, revoked_at = NOW() WHERE admin_user_id = $1 AND is_active = TRUE',
+      [id]
+    );
+    await client.query('UPDATE users SET assigned_admin_id = NULL WHERE assigned_admin_id = $1', [id]);
+    await client.query('UPDATE users SET created_by_admin_id = NULL WHERE created_by_admin_id = $1', [id]);
+    await client.query('UPDATE registered_devices SET owner_admin_id = NULL WHERE owner_admin_id = $1', [id]);
+    await client.query('UPDATE registered_devices SET registered_by_admin_id = NULL WHERE registered_by_admin_id = $1', [id]);
+    await client.query('DELETE FROM users WHERE id = $1', [id]);
+  });
+
   invalidateAuthUserCache(id);
-  await logAdminAction(req.user!.id, 'delete_user', 'users', String(id), { email: prev.email }, {
+  invalidateAdminSecurityCaches();
+  await logAdminAction(req.user!.id, 'delete_user', 'users', String(id), { email: prev.email, role: prev.role }, {
     previousValue: prev.email,
     newValue: 'deleted',
     ipAddress: reqIp(req),
     actionResult: 'success',
   });
   res.json({ ok: true });
+});
+
+router.post('/admin/system/fresh-wipe', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  if (!checkReauthHeader(req, res)) return;
+  const ctx = getAdminRequestContext(req)!;
+  if (String(req.body?.confirm || '').trim() !== 'WIPE ALL DATA') {
+    res.status(400).json({ error: 'Confirmation phrase "WIPE ALL DATA" is required.' });
+    return;
+  }
+
+  // Stop all active in-memory bot sessions for existing users before clearing DB
+  const userIds = await query<{ id: number }>('SELECT id FROM users');
+  for (const row of userIds) {
+    await stopAllBotSessionsForUser(Number(row.id));
+  }
+
+  await withTransaction(async (client) => {
+    await executeFreshStartDataWipe(client, { preserveOwnerId: ctx.userId });
+    await client.query(
+      `INSERT INTO application_settings (key, value_json, updated_at)
+       VALUES ('fresh_start_wipe_2026_12_02_v1', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+      [JSON.stringify({ completedAt: new Date().toISOString(), version: 1, mode: 'manual_owner_wipe', actorId: ctx.userId })]
+    );
+  });
+
+  invalidateAuthUserCache();
+  invalidateAdminSecurityCaches();
+  invalidateAllDeviceCaches();
+
+  await logAdminAction(ctx.userId, 'manual_fresh_start_wipe', 'database', 'all', { preserveOwnerId: ctx.userId }, {
+    ipAddress: reqIp(req),
+    actionResult: 'success',
+    actorRole: ctx.adminRoleSlug,
+  });
+
+  res.json({ ok: true, preservedOwnerId: ctx.userId });
 });
 
 // Connected Deriv Accounts CRUD

@@ -1415,9 +1415,6 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
   if (!userRow || userRow.status !== 'active') {
     throw new Error('Account is inactive or suspended.');
   }
-  if (userRow.role === 'owner' || userRow.role === 'admin') {
-    throw new Error('Administrator accounts cannot run trading bots.');
-  }
   if (userRow.trading_suspended) {
     throw new Error('Trading is currently frozen on your account by Administrator controls.');
   }
@@ -1867,6 +1864,12 @@ export async function stopBotSession(
   }
   if (botLastPersistAt.size > 500) botLastPersistAt.clear();
   return lastSnap;
+}
+
+export async function stopAllBotSessionsForUser(userId: number): Promise<void> {
+  await stopBotSession(userId, 'Account deleted by administrator', undefined, 'STOPPED').catch(() => {});
+  lastTelemetryByKey.delete(sessionKey(userId, 'demo'));
+  lastTelemetryByKey.delete(sessionKey(userId, 'real'));
 }
 
 export async function closeAllBotOrders(userId: number, accountMode?: 'real' | 'demo') {

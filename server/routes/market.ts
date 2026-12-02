@@ -401,10 +401,6 @@ router.get('/exchange/orders', requireDb, requireAuth, async (req: AuthRequest, 
 });
 
 router.post('/exchange/order', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   const { pair, side = 'BUY', amount, orderType = 'market', limitPrice, accountMode } = req.body || {};
   const isReal = accountMode === 'real';
   const amt = Number(amount);

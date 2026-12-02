@@ -450,15 +450,12 @@ router.get('/cashier/wallets', requireDb, requireAuth, async (req: AuthRequest, 
      FROM users WHERE id = $1`,
     [req.user!.id]
   );
-  const isOwner = user?.role === 'owner' || user?.role === 'admin';
-  const accounts = isOwner
-    ? []
-    : await query<any>(
-        `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
-                last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin, status
-         FROM connected_accounts WHERE user_id = $1 AND status = 'active'`,
-        [req.user!.id]
-      );
+  const accounts = await query<any>(
+    `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
+            last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin, status
+     FROM connected_accounts WHERE user_id = $1 AND status = 'active'`,
+    [req.user!.id]
+  );
 
   const realWallets = parseJsonObj(user?.real_wallets_json, {
     main_usd: 0,
@@ -627,10 +624,6 @@ router.get('/cashier/transactions', requireDb, requireAuth, async (req: AuthRequ
 });
 
 router.get('/cashier/mpesa/limits', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   if (!pool) {
     res.status(503).json({ error: 'Database unavailable' });
     return;
@@ -671,10 +664,6 @@ router.get('/cashier/mpesa/limits', requireDb, requireAuth, async (req: AuthRequ
 });
 
 router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   if (!pool) {
     res.status(503).json({ error: 'Database unavailable' });
     return;
@@ -833,10 +822,6 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
 });
 
 router.post('/cashier/deposit', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   const {
     amount = 50,
     currency = 'USD',
@@ -1290,10 +1275,6 @@ router.post('/cashier/withdraw/verify-code', requireDb, requireAuth, async (req:
 });
 
 router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   const {
     amount,
     currency = 'USD',
@@ -1650,10 +1631,6 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
 });
 
 router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.status(403).json({ error: 'Owner / Admin MIS accounts are not trading wallets.' });
-    return;
-  }
   const {
     account_from = 'USD Wallet',
     account_to = 'MT5 Standard',
@@ -2581,7 +2558,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
       let userRow: any = null;
       if (Number.isSafeInteger(incomingUserId) && incomingUserId > 0) {
         const r = await client.query<any>(
-          `SELECT id, phone, status FROM users WHERE id = $1 AND role NOT IN ('admin', 'owner') LIMIT 1`,
+          `SELECT id, phone, status FROM users WHERE id = $1 LIMIT 1`,
           [incomingUserId]
         );
         userRow = r.rows[0] || null;
@@ -2590,14 +2567,14 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
         const r = await client.query<any>(
           `SELECT id, phone, status FROM users
            WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
-             AND role NOT IN ('admin', 'owner')
-           ORDER BY id ASC LIMIT 1`,
+           ORDER BY CASE WHEN role NOT IN ('admin', 'owner') THEN 0 ELSE 1 END, id ASC LIMIT 1`,
           [rawCandidates, digitCandidates]
         );
         userRow = r.rows[0] || null;
       } else if (incomingEmail) {
         const r = await client.query<any>(
-          `SELECT id, phone, status FROM users WHERE LOWER(email) = $1 AND role NOT IN ('admin', 'owner') LIMIT 1`,
+          `SELECT id, phone, status FROM users WHERE LOWER(email) = $1
+           ORDER BY CASE WHEN role NOT IN ('admin', 'owner') THEN 0 ELSE 1 END, id ASC LIMIT 1`,
           [incomingEmail]
         );
         userRow = r.rows[0] || null;
@@ -2822,7 +2799,7 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
     if (Number.isSafeInteger(incomingUserId) && incomingUserId > 0) {
       const r = await client.query<any>(
         `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
-         FROM users WHERE id = $1 AND role NOT IN ('admin', 'owner') LIMIT 1 FOR UPDATE`,
+         FROM users WHERE id = $1 LIMIT 1 FOR UPDATE`,
         [incomingUserId]
       );
       userRow = r.rows[0] || null;
@@ -2832,15 +2809,15 @@ async function handleInboundZuritradeWebhook(req: AuthRequest, res: any) {
         `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
          FROM users
          WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
-           AND role NOT IN ('admin', 'owner')
-         ORDER BY id ASC LIMIT 1 FOR UPDATE`,
+         ORDER BY CASE WHEN role NOT IN ('admin', 'owner') THEN 0 ELSE 1 END, id ASC LIMIT 1 FOR UPDATE`,
         [rawCandidates, digitCandidates]
       );
       userRow = r.rows[0] || null;
     } else if (incomingEmail) {
       const r = await client.query<any>(
         `SELECT id, email, phone, status, virtual_workspace_balance, real_wallets_json, demo_wallets_json
-         FROM users WHERE LOWER(email) = $1 AND role NOT IN ('admin', 'owner') LIMIT 1 FOR UPDATE`,
+         FROM users WHERE LOWER(email) = $1
+         ORDER BY CASE WHEN role NOT IN ('admin', 'owner') THEN 0 ELSE 1 END, id ASC LIMIT 1 FOR UPDATE`,
         [incomingEmail]
       );
       userRow = r.rows[0] || null;
@@ -3308,10 +3285,6 @@ router.get('/cashier/mpesa/messages', requireDb, requireAuth, async (req: AuthRe
 // Pending offline/unacted M-Pesa popup notifications (delivered on site visit & closed one by one)
 router.get('/cashier/mpesa/pending-popups', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.json({ popups: [] });
-    return;
-  }
   const userRow = await queryOne<{ phone?: string }>('SELECT phone FROM users WHERE id = $1', [userId]);
   const userPhone = normalizeKenyaPhone(userRow?.phone || '') || String(userRow?.phone || '').trim();
   const { rawCandidates, digitCandidates } = buildPhoneCandidates(userPhone);
@@ -3460,8 +3433,7 @@ async function handleOutboundSharedMpesaLedger(req: AuthRequest, res: any) {
   const matchedUser = await queryOne<{ id: number }>(
     `SELECT id FROM users
      WHERE (phone = ANY($1::text[]) OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
-       AND role NOT IN ('admin', 'owner')
-     ORDER BY id ASC LIMIT 1`,
+     ORDER BY CASE WHEN role NOT IN ('admin', 'owner') THEN 0 ELSE 1 END, id ASC LIMIT 1`,
     [rawCandidates, digitCandidates]
   ).catch(() => null);
 

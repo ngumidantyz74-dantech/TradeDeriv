@@ -44,7 +44,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, locked_until, email_verified, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at`;
+const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at`;
 const USER_AUTH_COLS = `${USER_PUBLIC_COLS}, password_hash`;
 
 function parseWalletJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -66,6 +66,10 @@ export function formatPublicUser(u: any) {
     status: u.status,
     trading_suspended: Boolean(u.trading_suspended),
     email_verified: Boolean(u.email_verified),
+    poi_status: String(u.poi_status || 'verified').toLowerCase(),
+    poa_status: String(u.poa_status || 'verified').toLowerCase(),
+    profile_verification_status: String(u.profile_verification_status || 'verified').toLowerCase(),
+    ownership_verification_status: String(u.ownership_verification_status || 'verified').toLowerCase(),
     preferred_currency: u.preferred_currency || 'USD',
     preferred_language: u.preferred_language || 'EN',
     display_theme: u.display_theme || 'light',
@@ -489,18 +493,15 @@ router.get('/auth/me', requireDb, requireAuth, async (req: AuthRequest, res) => 
     res.status(404).json({ error: 'User not found' });
     return;
   }
-  const isOwnerOrAdmin = user.role === 'owner' || user.role === 'admin';
-  const accounts = isOwnerOrAdmin
-    ? []
-    : await query(
-        `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
-                last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
-                status, scopes, updated_at
-         FROM connected_accounts
-         WHERE user_id = $1
-         ORDER BY id ASC`,
-        [user.id]
-      );
+  const accounts = await query(
+    `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
+            last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
+            status, scopes, updated_at
+     FROM connected_accounts
+     WHERE user_id = $1
+     ORDER BY id ASC`,
+    [user.id]
+  );
   res.json({ user: formatPublicUser(user), accounts });
 });
 
@@ -631,14 +632,20 @@ router.get('/account/profile-details', requireDb, requireAuth, async (req: AuthR
     preferred_language: user.preferred_language || (derivSettings as any)?.preferred_language || 'EN',
   };
 
+  const resolvedPoi = String(user.poi_status || 'verified').toLowerCase();
+  const resolvedPoa = String(user.poa_status || 'verified').toLowerCase();
+  const resolvedProfileVer = String(user.profile_verification_status || 'verified').toLowerCase();
+
   res.json({
     profile: formatPublicUser(user),
     derivSettings: mergedSettings,
-    verification: accountStatus || {
-      poi_status: 'verified',
-      poa_status: 'pending',
-      financial_assessment_status: 'incomplete',
-      status: ['allow_document_upload'],
+    verification: {
+      ...(accountStatus || {}),
+      poi_status: resolvedPoi,
+      poa_status: resolvedPoa,
+      profile_verification_status: resolvedProfileVer,
+      financial_assessment_status: String((accountStatus as any)?.financial_assessment_status || 'completed'),
+      status: Array.isArray((accountStatus as any)?.status) ? (accountStatus as any).status : [],
     },
   });
 });

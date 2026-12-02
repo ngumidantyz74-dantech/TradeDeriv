@@ -8,6 +8,7 @@ import {
   invalidateAuthUserCache,
   type AuthRequest,
 } from '../middleware/auth.ts';
+import { stopAllBotSessionsForUser } from '../bot-engine-service.ts';
 import {
   ALL_PERMISSION_KEYS,
   DEVICE_COOKIE_NAME,
@@ -511,13 +512,36 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
 
   const hash = await hashPasswordArgon2id(String(password));
   const cleanUsername = String(username || cleanEmail.split('@')[0]).trim().slice(0, 60);
+  const initialDemoWallets = JSON.stringify({
+    main_usd: 10000,
+    options: 0,
+    mt5_standard: 0,
+    mt5_gold: 0,
+    exchange_usdt: 0,
+  });
+  const initialRealWallets = JSON.stringify({
+    main_usd: 0,
+    options: 0,
+    mt5_standard: 0,
+    mt5_gold: 0,
+    exchange_usdt: 0,
+  });
 
   const created = await withTransaction(async (client) => {
     const uRes = await client.query<any>(
-      `INSERT INTO users (email, password_hash, full_name, deriv_nickname, role, admin_role_id, status, email_verified, virtual_workspace_balance, deriv_client_id)
-       VALUES ($1, $2, $3, $4, 'admin', $5, 'active', TRUE, 0, $6)
+      `INSERT INTO users (email, password_hash, full_name, deriv_nickname, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
+       VALUES ($1, $2, $3, $4, 'admin', $5, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $6, $7, $8)
        RETURNING id, email, full_name, role, admin_role_id, status, created_at`,
-      [cleanEmail, hash, String(full_name).trim(), cleanUsername, resolvedRoleId, `ADM-${randomId(3).toUpperCase()}`]
+      [
+        cleanEmail,
+        hash,
+        String(full_name).trim(),
+        cleanUsername,
+        resolvedRoleId,
+        initialDemoWallets,
+        initialRealWallets,
+        `ADM-${randomId(3).toUpperCase()}`,
+      ]
     );
     const adm = uRes.rows[0];
 
@@ -779,7 +803,7 @@ router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, a
   }
 
   if (targetId === ctx.userId) {
-    res.status(400).json({ error: 'Cannot delete your own Super Admin account.' });
+    res.status(400).json({ error: 'Cannot delete your own currently signed-in administrator account.' });
     return;
   }
   const target = await queryOne<{ id: number; email: string; role: string }>(
@@ -790,10 +814,8 @@ router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, a
     res.status(404).json({ error: 'Administrator not found.' });
     return;
   }
-  if (target.role === 'owner') {
-    res.status(403).json({ error: 'Primary Super Admin account cannot be deleted.' });
-    return;
-  }
+
+  await stopAllBotSessionsForUser(targetId);
 
   await withTransaction(async (client) => {
     await revokeAllSessionsForAdmin(targetId, ctx.userId, 'admin_deleted', client);
@@ -810,11 +832,13 @@ router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, a
     await client.query(
       `UPDATE users
        SET assigned_admin_id = NULL,
-           ownership_verification_status = 'pending_verification',
            updated_at = NOW()
        WHERE assigned_admin_id = $1`,
       [targetId]
     );
+    await client.query('UPDATE users SET created_by_admin_id = NULL WHERE created_by_admin_id = $1', [targetId]);
+    await client.query('UPDATE registered_devices SET owner_admin_id = NULL WHERE owner_admin_id = $1', [targetId]);
+    await client.query('UPDATE registered_devices SET registered_by_admin_id = NULL WHERE registered_by_admin_id = $1', [targetId]);
     await client.query('DELETE FROM users WHERE id = $1', [targetId]);
   });
 
@@ -826,8 +850,8 @@ router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, a
     'delete_delegated_admin',
     'users',
     String(targetId),
-    { email: target.email },
-    { previousValue: target.email, newValue: 'deleted (clients marked pending_verification)', ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+    { email: target.email, previousRole: target.role },
+    { previousValue: target.email, newValue: 'deleted', ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
   );
 
   res.json({ ok: true });
@@ -1166,7 +1190,7 @@ router.post('/admin/devices/:id/reassign', requireDb, requireAdmin, requireSuper
           );
         } else {
           await client.query(
-            `UPDATE users SET assigned_admin_id = NULL, ownership_verification_status = 'pending_verification', updated_at = NOW() WHERE id = $1`,
+            `UPDATE users SET assigned_admin_id = NULL, updated_at = NOW() WHERE id = $1`,
             [c.user_id]
           );
         }
@@ -1407,14 +1431,14 @@ router.get('/admin/ownership/clients', requireDb, requireAdmin, requireSuperAdmi
   }
   if (statusFilter) {
     params.push(statusFilter);
-    where.push(`COALESCE(u.ownership_verification_status, 'pending_verification') = $${params.length}`);
+    where.push(`COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') = $${params.length}`);
   }
 
   params.push(limit, offset);
   const clients = await query(
     `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.status,
             u.originating_device_id, u.assigned_admin_id,
-            COALESCE(u.ownership_verification_status, 'pending_verification') as ownership_verification_status,
+            COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
             u.last_login_at, u.created_at,
             rd.device_uid as originating_device_uid, rd.device_name as originating_device_name,
             adm.email as assigned_admin_email, adm.full_name as assigned_admin_name
@@ -1466,7 +1490,7 @@ router.post('/admin/ownership/clients/:userId/assign', requireDb, requireAdmin, 
     }
   }
 
-  const nextVerification = nextAdminId || nextDeviceId ? 'verified' : 'pending_verification';
+  const nextVerification = targetUser.ownership_verification_status || 'verified';
 
   await withTransaction(async (client) => {
     await client.query(

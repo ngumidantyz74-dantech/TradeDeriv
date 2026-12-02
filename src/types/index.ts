@@ -26,6 +26,10 @@ export interface UserProfile {
   status: string;
   trading_suspended?: boolean;
   email_verified: boolean;
+  poi_status?: string;
+  poa_status?: string;
+  profile_verification_status?: string;
+  ownership_verification_status?: string;
   preferred_currency: string;
   preferred_language: string;
   display_theme: 'light' | 'dark';

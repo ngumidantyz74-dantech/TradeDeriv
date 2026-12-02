@@ -599,7 +599,7 @@ export async function canAdminAccessClient(ctx: AdminContext, targetUserId: numb
   if (!Number.isInteger(targetUserId) || targetUserId <= 0) return false;
   if (ctx.isSuperAdmin) {
     const row = await queryOne<{ id: number }>(
-      `SELECT id FROM users WHERE id = $1 AND role NOT IN ('owner', 'admin')`,
+      `SELECT id FROM users WHERE id = $1`,
       [targetUserId]
     );
     return Boolean(row);

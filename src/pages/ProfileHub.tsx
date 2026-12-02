@@ -28,6 +28,7 @@ import {
   Code2,
   X,
   Search,
+  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -272,14 +273,39 @@ export const ProfileHub: React.FC = () => {
           <h1 className="font-display text-[19px] font-bold tracking-tight text-white">
             {(user?.full_name || 'DERIV TRADER').toUpperCase()}
           </h1>
-          <button
-            type="button"
-            onClick={handleCopyId}
-            className="mt-2.5 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#242833]/90 hover:bg-[#2E3342] border border-white/10 text-[12px] text-[#C7CDD6] cursor-pointer"
-          >
-            <span className="font-mono-num">{displayClientId}</span>
-            <Copy className="w-3.5 h-3.5 text-[#8E95A2]" />
-          </button>
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyId}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#242833]/90 hover:bg-[#2E3342] border border-white/10 text-[12px] text-[#C7CDD6] cursor-pointer"
+            >
+              <span className="font-mono-num">{displayClientId}</span>
+              <Copy className="w-3.5 h-3.5 text-[#8E95A2]" />
+            </button>
+            {(() => {
+              const rawVer = String(
+                verification.profile_verification_status ?? user?.profile_verification_status ?? 'verified'
+              ).toLowerCase();
+              const verMeta =
+                rawVer === 'pending' || rawVer === 'pending_verification'
+                  ? { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-400/30' }
+                  : rawVer === 'unverified'
+                    ? { label: 'Unverified', cls: 'bg-[#FF444F]/15 text-[#FF8088] border-[#FF444F]/30' }
+                    : rawVer === 'rejected'
+                      ? { label: 'Rejected', cls: 'bg-[#FF444F]/15 text-[#FF8088] border-[#FF444F]/30' }
+                      : { label: 'Verified', cls: 'bg-[#17B978]/15 text-[#3BE09D] border-[#17B978]/35' };
+              return (
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('kyc')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-semibold cursor-pointer ${verMeta.cls}`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{verMeta.label}</span>
+                </button>
+              );
+            })()}
+          </div>
         </div>
       </section>
 
@@ -298,20 +324,35 @@ export const ProfileHub: React.FC = () => {
         <section>
           <h2 className="font-display text-[16px] font-bold text-slate-900 dark:text-white mb-1">Verification</h2>
           <div>
-            {renderFlatRow({
-              icon: Contact,
-              label: 'Proof of identity',
-              subtext: verification.poi_status === 'pending' ? 'Pending' : 'Verified',
-              subtextColor: 'text-[#17B978]',
-              onClick: () => setActiveSheet('kyc'),
-            })}
-            {renderFlatRow({
-              icon: HomeIcon,
-              label: 'Proof of address',
-              subtext: verification.poa_status === 'pending' ? 'Pending' : 'Verified',
-              subtextColor: 'text-[#17B978]',
-              onClick: () => setActiveSheet('kyc'),
-            })}
+            {(() => {
+              const formatVer = (raw?: string) => {
+                const v = String(raw || user?.profile_verification_status || 'verified').toLowerCase();
+                if (v === 'pending' || v === 'pending_verification') return { label: 'Pending', color: 'text-amber-500' };
+                if (v === 'unverified') return { label: 'Unverified', color: 'text-[#FF444F]' };
+                if (v === 'rejected') return { label: 'Rejected', color: 'text-[#FF444F]' };
+                return { label: 'Verified', color: 'text-[#17B978]' };
+              };
+              const poi = formatVer(verification.poi_status ?? user?.poi_status);
+              const poa = formatVer(verification.poa_status ?? user?.poa_status);
+              return (
+                <>
+                  {renderFlatRow({
+                    icon: Contact,
+                    label: 'Proof of identity',
+                    subtext: poi.label,
+                    subtextColor: poi.color,
+                    onClick: () => setActiveSheet('kyc'),
+                  })}
+                  {renderFlatRow({
+                    icon: HomeIcon,
+                    label: 'Proof of address',
+                    subtext: poa.label,
+                    subtextColor: poa.color,
+                    onClick: () => setActiveSheet('kyc'),
+                  })}
+                </>
+              );
+            })()}
           </div>
         </section>
 
@@ -629,18 +670,34 @@ export const ProfileHub: React.FC = () => {
               </form>
             )}
 
-            {activeSheet === 'kyc' && (
-              <div className="space-y-3 text-sm">
-                <div className="p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#111319]">
-                  <p className="font-semibold">Proof of identity</p>
-                  <p className="text-xs text-[#17B978] mt-1">Verified</p>
+            {activeSheet === 'kyc' && (() => {
+              const formatVer = (raw?: string) => {
+                const v = String(raw || user?.profile_verification_status || 'verified').toLowerCase();
+                if (v === 'pending' || v === 'pending_verification') return { label: 'Pending', color: 'text-amber-500' };
+                if (v === 'unverified') return { label: 'Unverified', color: 'text-[#FF444F]' };
+                if (v === 'rejected') return { label: 'Rejected', color: 'text-[#FF444F]' };
+                return { label: 'Verified', color: 'text-[#17B978]' };
+              };
+              const overall = formatVer(verification.profile_verification_status ?? user?.profile_verification_status);
+              const poi = formatVer(verification.poi_status ?? user?.poi_status);
+              const poa = formatVer(verification.poa_status ?? user?.poa_status);
+              return (
+                <div className="space-y-3 text-sm">
+                  <div className="p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#111319] flex items-center justify-between">
+                    <p className="font-semibold">Profile verification status</p>
+                    <p className={`text-xs font-semibold ${overall.color}`}>{overall.label}</p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#111319]">
+                    <p className="font-semibold">Proof of identity</p>
+                    <p className={`text-xs mt-1 ${poi.color}`}>{poi.label}</p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#111319]">
+                    <p className="font-semibold">Proof of address</p>
+                    <p className={`text-xs mt-1 ${poa.color}`}>{poa.label}</p>
+                  </div>
                 </div>
-                <div className="p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#111319]">
-                  <p className="font-semibold">Proof of address</p>
-                  <p className="text-xs text-[#17B978] mt-1">Verified</p>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {activeSheet === 'assessment' && (
               <div className="space-y-3 text-sm">

@@ -31,7 +31,7 @@ router.use((_req, res, next) => {
 });
 
 const USER_PROFILE_COLS =
-  'id, email, full_name, phone, country, role, status, email_verified, virtual_workspace_balance, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at';
+  "id, email, full_name, phone, country, role, status, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, virtual_workspace_balance, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at";
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')
@@ -449,7 +449,7 @@ async function ensureUserFromDerivProfile(profile: {
 }): Promise<{ user: any; isNew: boolean; preserveExistingBalances: boolean }> {
   if (profile.preferredUserId) {
     const existingById = await queryOne<any>(
-      `SELECT ${USER_PROFILE_COLS} FROM users WHERE id = $1 AND role NOT IN ('owner', 'admin')`,
+      `SELECT ${USER_PROFILE_COLS} FROM users WHERE id = $1`,
       [profile.preferredUserId]
     );
     if (existingById) {
@@ -1173,10 +1173,6 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
 });
 
 router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin') {
-    res.json({ accounts: [] });
-    return;
-  }
   const sync = req.query.sync === '1';
   const rows = await query<any>(
     `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,

@@ -250,6 +250,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [editingAdmin, setEditingAdmin] = useState<any | null>(null);
   const [showEditAdminPw, setShowEditAdminPw] = useState(false);
   const [adminActivityModal, setAdminActivityModal] = useState<any | null>(null);
+  const [wipeConfirmPhrase, setWipeConfirmPhrase] = useState('');
+  const [wipeBusy, setWipeBusy] = useState(false);
 
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleDesc, setNewRoleDesc] = useState('');
@@ -1655,21 +1657,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               >
                                 Revoke Sessions
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  runWithReauth(async () => {
-                                    await adminFetch(`/api/admin/admins/${adm.id}`, { method: 'DELETE' });
-                                    await loadAllAdminData();
-                                    flash(`Deleted delegated administrator ${adm.email} (clients preserved as pending_verification)`);
-                                  })
-                                }
-                                title="Delete administrator"
-                                className="p-1.5 rounded-lg text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/15 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 inline" />
-                              </button>
                             </>
+                          )}
+                          {isSuperAdmin && adm.id !== adminUser?.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runWithReauth(async () => {
+                                  await adminFetch(`/api/admin/admins/${adm.id}`, { method: 'DELETE' });
+                                  await loadAllAdminData();
+                                  flash(`Deleted administrator ${adm.email} (client profiles preserved as Verified)`);
+                                })
+                              }
+                              title="Delete administrator"
+                              className="p-1.5 rounded-lg text-[#FF444F] hover:bg-rose-50 dark:hover:bg-[#FF444F]/15 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 inline" />
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -2753,6 +2757,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 const parsedReal = parseJson(u.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 });
                 setEditingUser({
                   ...u,
+                  poi_status: String(u.poi_status || 'verified').toLowerCase(),
+                  poa_status: String(u.poa_status || 'verified').toLowerCase(),
+                  profile_verification_status: String(u.profile_verification_status || 'verified').toLowerCase(),
+                  ownership_verification_status: String(u.ownership_verification_status || 'verified').toLowerCase(),
                   password: '',
                   origDemoMain: demoMain,
                   origRealMain: Number(parsedReal.main_usd ?? 0),
@@ -3214,7 +3222,21 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
-                                  {u.ownership_verification_status === 'verified' ? 'Verified Scope' : 'Pending Verification'}
+                                  <span
+                                    className={
+                                      (u.profile_verification_status || 'verified') === 'verified'
+                                        ? 'text-[#00A878] font-semibold'
+                                        : (u.profile_verification_status === 'pending' || u.profile_verification_status === 'pending_verification')
+                                          ? 'text-amber-600 dark:text-amber-300 font-semibold'
+                                          : 'text-[#FF444F] font-semibold'
+                                    }
+                                  >
+                                    {(u.profile_verification_status || 'verified') === 'verified'
+                                      ? 'Verified'
+                                      : u.profile_verification_status === 'pending_verification'
+                                        ? 'Pending'
+                                        : String(u.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
+                                  </span>
                                   {u.originating_device_uid ? ` · ${u.originating_device_uid}` : ''}
                                   {u.assigned_admin_email ? ` · ${u.assigned_admin_email}` : ''}
                                 </p>
@@ -3534,20 +3556,19 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   {u.status === 'active' ? 'Suspend' : 'Activate'}
                                 </button>
                               )}
-                              {hasPerm('users.delete') && (
+                              {hasPerm('users.delete') && u.id !== adminUser?.id && (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    try {
+                                  onClick={() =>
+                                    runWithReauth(async () => {
                                       await adminFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-                                      loadAllAdminData();
-                                    } catch (err) {
-                                      flash(err instanceof Error ? err.message : 'Cannot delete', 'err');
-                                    }
-                                  }}
+                                      await loadAllAdminData();
+                                      flash(`Deleted account ${u.email}`);
+                                    })
+                                  }
                                   className="col-span-2 px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete Trader
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete Account
                                 </button>
                               )}
                             </div>
@@ -3692,8 +3713,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                   <span className={u.status === 'active' ? 'text-[#00A878] font-semibold uppercase text-[11px]' : 'text-[#FF444F] font-semibold uppercase text-[11px]'}>
                                     {u.status}
                                   </span>
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                    {u.ownership_verification_status === 'verified' ? 'Verified Scope' : 'Pending Verification'}
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      (u.profile_verification_status || 'verified') === 'verified'
+                                        ? 'text-[#00A878]'
+                                        : (u.profile_verification_status === 'pending' || u.profile_verification_status === 'pending_verification')
+                                          ? 'text-amber-600 dark:text-amber-300'
+                                          : 'text-[#FF444F]'
+                                    }`}
+                                  >
+                                    {(u.profile_verification_status || 'verified') === 'verified'
+                                      ? 'Verified Profile'
+                                      : u.profile_verification_status === 'pending_verification'
+                                        ? 'Pending Verification'
+                                        : String(u.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
                                   </span>
                                   {u.originating_device_uid && (
                                     <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
@@ -3971,18 +4004,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                       </button>
                                     </>
                                   )}
-                                  {hasPerm('users.delete') && (
+                                  {hasPerm('users.delete') && u.id !== adminUser?.id && (
                                     <button
                                       type="button"
-                                      title="Delete Trader"
-                                      onClick={async () => {
-                                        try {
+                                      title="Delete Account"
+                                      onClick={() =>
+                                        runWithReauth(async () => {
                                           await adminFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-                                          loadAllAdminData();
-                                        } catch (err) {
-                                          flash(err instanceof Error ? err.message : 'Cannot delete', 'err');
-                                        }
-                                      }}
+                                          await loadAllAdminData();
+                                          flash(`Deleted account ${u.email}`);
+                                        })
+                                      }
                                       className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/10 dark:hover:bg-[#FF444F]/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
                                       <Trash2 className="w-3 h-3" /> Delete
@@ -5092,19 +5124,54 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   <div className="divide-y divide-slate-200 dark:divide-[#262C3A] text-xs">
                     {adminsList.map((adm) => (
                       <div key={adm.id} className="py-2.5 flex items-center justify-between gap-2">
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{adm.full_name}</p>
-                          <p className="text-slate-500 dark:text-slate-400">{adm.email}</p>
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">{adm.full_name}</p>
+                          <p className="text-slate-500 dark:text-slate-400 truncate">{adm.email}</p>
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded uppercase text-[10px] font-bold ${
-                            adm.role === 'owner'
-                              ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
-                              : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
-                          }`}
-                        >
-                          {adm.role}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded uppercase text-[10px] font-bold ${
+                              adm.role === 'owner'
+                                ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                                : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                            }`}
+                          >
+                            {adm.role}
+                          </span>
+                          {adminUser.role === 'owner' && (
+                            <button
+                              type="button"
+                              title="Edit / Reset Admin"
+                              onClick={() => {
+                                setShowEditAdminPw(false);
+                                setEditingAdmin({
+                                  ...adm,
+                                  username: adm.username || adm.deriv_nickname || '',
+                                  password: '',
+                                });
+                              }}
+                              className="p-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {adminUser.role === 'owner' && adm.id !== adminUser.id && (
+                            <button
+                              type="button"
+                              title="Delete Admin"
+                              onClick={() =>
+                                runWithReauth(async () => {
+                                  await adminFetch(`/api/admin/admins/${adm.id}`, { method: 'DELETE' });
+                                  await loadAllAdminData();
+                                  flash(`Deleted administrator ${adm.email}`);
+                                })
+                              }
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] dark:bg-[#FF444F]/15 dark:hover:bg-[#FF444F]/25 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -6290,6 +6357,59 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </div>
                 </>
               )}
+
+              {/* Super Admin Fresh-Start Database Reset */}
+              <div className="bg-white border border-rose-200 shadow-xs dark:bg-[#161A23] dark:border-[#FF444F]/30 dark:shadow-none rounded-2xl p-5 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-[#FF444F] flex items-center gap-2">
+                      <Trash2 className="w-4 h-4" /> Fresh Start Database Reset (Owner Only)
+                    </h2>
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                      Clears all users, admins, trades, bots, wallets, notifications, and logs while keeping your signed-in Owner account, instruments, and bridge config intact. Automatic deploy wipe only executes once.
+                    </p>
+                  </div>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (wipeConfirmPhrase.trim() !== 'WIPE ALL DATA') {
+                      flash('Type WIPE ALL DATA exactly to proceed.', 'err');
+                      return;
+                    }
+                    runWithReauth(async () => {
+                      setWipeBusy(true);
+                      try {
+                        await adminFetch('/api/admin/system/fresh-wipe', {
+                          method: 'POST',
+                          body: JSON.stringify({ confirm: wipeConfirmPhrase.trim() }),
+                        });
+                        setWipeConfirmPhrase('');
+                        await loadAllAdminData();
+                        flash('Database wiped for a clean fresh start (your Owner session preserved)');
+                      } finally {
+                        setWipeBusy(false);
+                      }
+                    });
+                  }}
+                  className="flex flex-wrap items-center gap-2.5"
+                >
+                  <input
+                    type="text"
+                    placeholder='Type "WIPE ALL DATA" to confirm'
+                    value={wipeConfirmPhrase}
+                    onChange={(e) => setWipeConfirmPhrase(e.target.value)}
+                    className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num"
+                  />
+                  <button
+                    type="submit"
+                    disabled={wipeBusy || wipeConfirmPhrase.trim() !== 'WIPE ALL DATA'}
+                    className="px-4 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] disabled:opacity-50 text-white font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {wipeBusy ? 'Resetting Database...' : 'Execute Fresh Start Wipe'}
+                  </button>
+                </form>
+              </div>
             </div>
           )}
         </main>
@@ -6306,12 +6426,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
                   <span
                     className={`px-1.5 py-0.5 rounded font-bold ${
-                      editingUser.ownership_verification_status === 'verified'
+                      (editingUser.profile_verification_status || 'verified') === 'verified'
                         ? 'bg-[#00A878]/15 text-[#00A878]'
-                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                        : (editingUser.profile_verification_status === 'pending' || editingUser.profile_verification_status === 'pending_verification')
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                          : 'bg-[#FF444F]/15 text-[#FF444F]'
                     }`}
                   >
-                    {editingUser.ownership_verification_status === 'verified' ? 'Verified Scope' : 'Pending Verification'}
+                    {(editingUser.profile_verification_status || 'verified') === 'verified'
+                      ? 'Verified Profile'
+                      : editingUser.profile_verification_status === 'pending_verification'
+                        ? 'Pending Verification'
+                        : String(editingUser.profile_verification_status || 'verified').replace(/^\w/, (c) => c.toUpperCase())}
                   </span>
                   {editingUser.originating_device_uid && (
                     <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300 font-mono-num">
@@ -6361,6 +6487,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     country: editingUser.country || '',
                     role: editingUser.role || 'user',
                     status: editingUser.status || 'active',
+                    poi_status: editingUser.poi_status || 'verified',
+                    poa_status: editingUser.poa_status || 'verified',
+                    profile_verification_status: editingUser.profile_verification_status || 'verified',
+                    ...(isSuperAdmin
+                      ? { ownership_verification_status: editingUser.ownership_verification_status || 'verified' }
+                      : {}),
                   };
                   if (hasPwReset) {
                     payload.password = editingUser.password.trim();
@@ -6514,6 +6646,62 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
                   />
                 </div>
+                <div>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Profile Verification Status</label>
+                  <select
+                    value={editingUser.profile_verification_status || 'verified'}
+                    onChange={(e) =>
+                      setEditingUser((p: any) => ({ ...p, profile_verification_status: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                  >
+                    <option value="verified">Verified</option>
+                    <option value="pending">Pending</option>
+                    <option value="unverified">Unverified</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Identity (POI)</label>
+                  <select
+                    value={editingUser.poi_status || 'verified'}
+                    onChange={(e) => setEditingUser((p: any) => ({ ...p, poi_status: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                  >
+                    <option value="verified">Verified</option>
+                    <option value="pending">Pending</option>
+                    <option value="unverified">Unverified</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Proof of Address (POA)</label>
+                  <select
+                    value={editingUser.poa_status || 'verified'}
+                    onChange={(e) => setEditingUser((p: any) => ({ ...p, poa_status: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                  >
+                    <option value="verified">Verified</option>
+                    <option value="pending">Pending</option>
+                    <option value="unverified">Unverified</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+                {isSuperAdmin && (
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Ownership Scope Status</label>
+                    <select
+                      value={editingUser.ownership_verification_status || 'verified'}
+                      onChange={(e) =>
+                        setEditingUser((p: any) => ({ ...p, ownership_verification_status: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white"
+                    >
+                      <option value="verified">Verified</option>
+                      <option value="pending_verification">Pending Verification</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               {(() => {

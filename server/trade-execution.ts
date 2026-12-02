@@ -400,9 +400,6 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   ]);
 
   if (!user) throw new Error('User not found');
-  if (user.role === 'owner' || user.role === 'admin') {
-    throw new Error('Owner / Admin MIS accounts are for administration only, not trading.');
-  }
   if (user.status !== 'active') {
     throw new Error(`Account is currently ${user.status}. Contact support.`);
   }
