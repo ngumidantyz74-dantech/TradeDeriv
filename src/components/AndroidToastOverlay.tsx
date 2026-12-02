@@ -2,6 +2,80 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useApp, type AppToastPayload } from '../context/AppContext';
 
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!sharedAudioCtx) {
+    try {
+      sharedAudioCtx = new Ctor();
+    } catch {
+      return null;
+    }
+  }
+  return sharedAudioCtx;
+}
+
+function playIncomingMessageChime(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const scheduleNotes = () => {
+    const now = ctx.currentTime + 0.015;
+    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const overtoneGain = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(freq * 2, now + startOffset);
+      overtoneGain.gain.setValueAtTime(0.18, now + startOffset);
+
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+
+      osc.connect(gain);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now + startOffset);
+      overtone.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+      overtone.stop(now + startOffset + duration + 0.02);
+    };
+
+    // Authentic two-note mobile SMS notification chime (G5 -> C6)
+    playTone(783.99, 0, 0.16, 0.22);
+    playTone(1046.5, 0.11, 0.28, 0.26);
+  };
+
+  if (ctx.state === 'suspended') {
+    ctx.resume().then(scheduleNotes).catch(() => {});
+  } else {
+    scheduleNotes();
+  }
+}
+
+function triggerIncomingVibration(): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate([130, 70, 175]);
+    } catch {
+      // ignore unsupported/blocked vibration context
+    }
+  }
+}
+
 export const AndroidToastOverlay: React.FC = () => {
   const {
     toast,
@@ -17,6 +91,7 @@ export const AndroidToastOverlay: React.FC = () => {
 
   const [renderedPersistent, setRenderedPersistent] = useState<AppToastPayload | null>(null);
   const renderedPersistentIdRef = useRef<string | null>(null);
+  const lastAlertedPopupIdRef = useRef<string | null>(null);
   const [persistentVisible, setPersistentVisible] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [progressPct, setProgressPct] = useState(100);
@@ -27,6 +102,31 @@ export const AndroidToastOverlay: React.FC = () => {
   const [microVisible, setMicroVisible] = useState(false);
 
   const activePersistent = mpesaChatOpen ? null : persistentToast;
+
+  // Unlock browser audio context on first interaction so delayed 20s popups chime cleanly
+  useEffect(() => {
+    const unlock = () => {
+      const ctx = getAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Sound + vibration when an incoming popup message arrives
+  useEffect(() => {
+    if (!activePersistent) return;
+    if (lastAlertedPopupIdRef.current === activePersistent.id) return;
+    lastAlertedPopupIdRef.current = activePersistent.id;
+    playIncomingMessageChime();
+    triggerIncomingVibration();
+  }, [activePersistent]);
 
   useEffect(() => {
     if (!activePersistent) {

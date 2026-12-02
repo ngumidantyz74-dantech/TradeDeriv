@@ -25,6 +25,11 @@ import {
   Code2,
   X,
   Search,
+  Palette,
+  Star,
+  Sun,
+  Moon,
+  Check,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -33,6 +38,8 @@ export const ProfileHub: React.FC = () => {
   const {
     user,
     unreadCount,
+    theme,
+    toggleTheme,
     setActiveTab,
     openSearch,
     openAskAmy,
@@ -45,8 +52,21 @@ export const ProfileHub: React.FC = () => {
   const [derivSettings, setDerivSettings] = useState<Record<string, any>>({});
   const [verification, setVerification] = useState<Record<string, any>>({});
   const [activeSheet, setActiveSheet] = useState<
-    null | 'personal' | 'address' | 'tax' | 'kyc' | 'assessment' | 'language' | 'password' | 'api' | 'close'
+    | null
+    | 'personal'
+    | 'address'
+    | 'tax'
+    | 'kyc'
+    | 'assessment'
+    | 'language'
+    | 'theme'
+    | 'rate'
+    | 'password'
+    | 'api'
+    | 'close'
   >(null);
+  const [appRating, setAppRating] = useState<number>(5);
+  const [appFeedback, setAppFeedback] = useState('');
 
   const [fullName, setFullName] = useState(user?.full_name || '');
   const [email, setEmail] = useState(user?.email || '');
@@ -91,13 +111,13 @@ export const ProfileHub: React.FC = () => {
     loadDetails();
   }, [loadDetails, refreshAll]);
 
-  const rawClientId = user?.deriv_client_id || '019e...6cdd';
+  const rawClientId = String(user?.deriv_client_id || '019e...6cdd').toLowerCase();
   const displayClientId =
     rawClientId.length > 8 ? `${rawClientId.slice(0, 4)}....${rawClientId.slice(-4)}` : rawClientId;
 
   const handleCopyId = () => {
     if (!user?.deriv_client_id) return;
-    navigator.clipboard?.writeText(user.deriv_client_id);
+    navigator.clipboard?.writeText(String(user.deriv_client_id).toLowerCase());
     showToast('Client ID copied to clipboard', 'success');
   };
 
@@ -184,6 +204,7 @@ export const ProfileHub: React.FC = () => {
     onClick: () => void;
     external?: boolean;
     danger?: boolean;
+    alertDot?: boolean;
   }) => {
     const Icon = opts.icon;
     return (
@@ -206,11 +227,14 @@ export const ProfileHub: React.FC = () => {
             )}
           </div>
         </div>
-        {opts.external ? (
-          <ArrowUpRight className="w-4 h-4 text-slate-400 dark:text-[#6E7582] shrink-0" />
-        ) : (
-          <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#8E95A2] shrink-0" />
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {opts.alertDot && <span className="w-2 h-2 rounded-full bg-[#FF444F]" aria-hidden="true" />}
+          {opts.external ? (
+            <ArrowUpRight className="w-4 h-4 text-slate-400 dark:text-[#6E7582] shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#8E95A2] shrink-0" />
+          )}
+        </div>
       </button>
     );
   };
@@ -274,7 +298,7 @@ export const ProfileHub: React.FC = () => {
               onClick={handleCopyId}
               className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#242833]/90 hover:bg-[#2E3342] border border-white/10 text-[12px] text-[#C7CDD6] cursor-pointer"
             >
-              <span className="font-mono-num">{displayClientId}</span>
+              <span className="font-mono-num normal-case">Client ID: {displayClientId}</span>
               <Copy className="w-3.5 h-3.5 text-[#8E95A2]" />
             </button>
           </div>
@@ -297,15 +321,19 @@ export const ProfileHub: React.FC = () => {
           <h2 className="font-display text-[16px] font-bold text-slate-900 dark:text-white mb-1">Verification</h2>
           <div>
             {(() => {
-              const formatVer = (raw?: string) => {
+              const formatVer = (raw?: string, isPoa = false) => {
                 const v = String(raw || user?.profile_verification_status || 'verified').toLowerCase();
-                if (v === 'pending' || v === 'pending_verification') return { label: 'Pending', color: 'text-amber-500' };
-                if (v === 'unverified') return { label: 'Unverified', color: 'text-[#FF444F]' };
+                if (v === 'pending' || v === 'pending_verification') {
+                  return isPoa ? { label: 'Document required', color: 'text-[#D97706]' } : { label: 'Pending', color: 'text-[#D97706]' };
+                }
+                if (v === 'unverified') {
+                  return isPoa ? { label: 'Document required', color: 'text-[#D97706]' } : { label: 'Unverified', color: 'text-[#FF444F]' };
+                }
                 if (v === 'rejected') return { label: 'Rejected', color: 'text-[#FF444F]' };
                 return { label: 'Verified', color: 'text-[#17B978]' };
               };
-              const poi = formatVer(verification.poi_status ?? user?.poi_status);
-              const poa = formatVer(verification.poa_status ?? user?.poa_status);
+              const poi = formatVer(verification.poi_status ?? user?.poi_status, false);
+              const poa = formatVer(verification.poa_status ?? user?.poa_status, true);
               return (
                 <>
                   {renderFlatRow({
@@ -349,19 +377,20 @@ export const ProfileHub: React.FC = () => {
             })}
             {renderFlatRow({
               icon: AtSign,
-              label: 'Email address',
+              label: 'Change email address',
               subtext: user?.email,
               onClick: () => setActiveSheet('personal'),
             })}
             {renderFlatRow({
               icon: Smartphone,
-              label: 'Phone number',
+              label: 'Set phone number',
               subtext: user?.phone || derivSettings?.phone || 'Not added',
+              alertDot: !user?.phone && !derivSettings?.phone,
               onClick: () => setActiveSheet('personal'),
             })}
             {renderFlatRow({
               icon: Fingerprint,
-              label: 'Passkeys',
+              label: 'Manage passkeys',
               onClick: () => showToast('Passkeys verified via Deriv OAuth2', 'info'),
             })}
             {renderFlatRow({
@@ -405,7 +434,14 @@ export const ProfileHub: React.FC = () => {
             {renderFlatRow({
               icon: Globe,
               label: 'Language',
+              subtext: language === 'SW' ? 'Kiswahili' : language === 'FR' ? 'Français' : language === 'ES' ? 'Español' : 'English',
               onClick: () => setActiveSheet('language'),
+            })}
+            {renderFlatRow({
+              icon: Palette,
+              label: 'Theme',
+              subtext: theme === 'dark' ? 'Dark' : 'Light',
+              onClick: () => setActiveSheet('theme'),
             })}
           </div>
         </section>
@@ -423,6 +459,11 @@ export const ProfileHub: React.FC = () => {
               icon: MessageSquare,
               label: 'Live chat',
               onClick: openAskAmy,
+            })}
+            {renderFlatRow({
+              icon: Star,
+              label: 'Rate our app',
+              onClick: () => setActiveSheet('rate'),
             })}
           </div>
         </section>
@@ -694,6 +735,101 @@ export const ProfileHub: React.FC = () => {
                   Manage Authorizations on Deriv
                 </button>
               </div>
+            )}
+
+            {activeSheet === 'theme' && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Choose the appearance theme across all trading hubs and profile pages.
+                </p>
+                <div className="space-y-2.5">
+                  {[
+                    { id: 'light' as const, label: 'Light theme', desc: 'Clean bright surfaces for daylight trading', Icon: Sun },
+                    { id: 'dark' as const, label: 'Dark theme', desc: 'Low-glare dark workspace surfaces', Icon: Moon },
+                  ].map((opt) => {
+                    const selected = theme === opt.id;
+                    const Icon = opt.Icon;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (!selected) toggleTheme();
+                        }}
+                        className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-left transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#FF444F] bg-[#FF444F]/10'
+                            : 'border-slate-200 dark:border-white/10 bg-[#F4F5F7] dark:bg-[#111319] hover:border-slate-300 dark:hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <Icon className={`w-5 h-5 ${selected ? 'text-[#FF444F]' : 'text-slate-500 dark:text-slate-400'}`} />
+                          <div>
+                            <p className="text-sm font-semibold">{opt.label}</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">{opt.desc}</p>
+                          </div>
+                        </div>
+                        {selected && <Check className="w-4 h-4 text-[#FF444F]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet(null)}
+                  className="w-full py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer mt-2"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+
+            {activeSheet === 'rate' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setActiveSheet(null);
+                  setAppFeedback('');
+                  showToast('Thank you for rating TradeDeriv', 'success');
+                }}
+                className="space-y-4"
+              >
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  How has your experience been trading on Deriv?
+                </p>
+                <div className="flex items-center justify-center gap-2 py-1">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setAppRating(star)}
+                      aria-label={`Rate ${star} stars`}
+                      className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <Star
+                        className={`w-7 h-7 ${
+                          star <= appRating
+                            ? 'fill-[#F59E0B] text-[#F59E0B]'
+                            : 'text-slate-300 dark:text-slate-600'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={3}
+                  value={appFeedback}
+                  onChange={(e) => setAppFeedback(e.target.value)}
+                  placeholder="Share optional feedback..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] dark:bg-[#111319] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-[#FF444F]"
+                />
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer"
+                >
+                  Submit rating
+                </button>
+              </form>
             )}
 
             {activeSheet === 'close' && (

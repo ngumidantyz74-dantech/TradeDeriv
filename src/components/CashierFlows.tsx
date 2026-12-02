@@ -2135,6 +2135,7 @@ interface TransferTargetItem {
 
 interface CompletedTransferInfo {
   amountText: string;
+  fromText: string;
   destinationText: string;
   fromLabel: string;
   toLabel: string;
@@ -2464,10 +2465,13 @@ export const TransferScreen: React.FC<{
         fromItem.currency === 'USD'
           ? `${numericAmount.toFixed(2)} USD`
           : `${numericAmount.toFixed(fromItem.decimals)} ${fromItem.currency}`;
+      const fromPhrase =
+        fromItem.group === 'Trading' ? `your ${fromItem.label} account` : `your ${fromItem.label} wallet`;
       const destPhrase =
         toItem.group === 'Trading' ? `your ${toItem.label} account` : `your ${toItem.label} wallet`;
       setCompletedTransfer({
         amountText: formattedAmt,
+        fromText: fromPhrase,
         destinationText: destPhrase,
         fromLabel: fromItem.label,
         toLabel: toItem.label,
@@ -2522,8 +2526,9 @@ export const TransferScreen: React.FC<{
             <h1 className="mt-5 font-display text-[24px] font-bold tracking-tight text-white">
               Transfer successful
             </h1>
-            <p className="mt-3 text-[15px] leading-[1.45] text-[#B8C0CC] max-w-[290px] font-normal tabular-nums">
-              {completedTransfer.amountText} transferred to {completedTransfer.destinationText}
+            <p className="mt-3 text-[15px] leading-[1.45] text-[#B8C0CC] max-w-[310px] font-normal tabular-nums">
+              {completedTransfer.amountText} transferred from {completedTransfer.fromText} to{' '}
+              {completedTransfer.destinationText}
             </p>
           </div>
 
