@@ -1,8 +1,0 @@
-<svg viewBox="0 0 120 120" role="img" aria-label="Four squares in a two by two grid, red and teal alternating" xmlns="http://www.w3.org/2000/svg" width="240" height="240">
-          <g>
-            <rect x="17" y="17" width="34" height="34" rx="1.5" fill="#ed465b"></rect>
-            <rect x="69" y="17" width="34" height="34" rx="1.5" fill="#86acad"></rect>
-            <rect x="17" y="69" width="34" height="34" rx="1.5" fill="#86acad"></rect>
-            <rect x="69" y="69" width="34" height="34" rx="1.5" fill="#ed465b"></rect>
-          </g>
-        </svg>
