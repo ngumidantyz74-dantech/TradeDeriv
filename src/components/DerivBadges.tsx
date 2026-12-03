@@ -521,16 +521,138 @@ export const BotInstrumentIcon: React.FC<{
 };
 
 export const CrashBoomGraphic: React.FC = () => (
-  <div className="relative w-20 h-16 shrink-0 select-none" aria-hidden="true">
-    <div className="absolute top-0 left-1 w-12 h-11 rounded-xl bg-gradient-to-br from-[#2B303D] to-[#171A21] border border-white/15 -rotate-6 flex items-center justify-center shadow-md">
+  <div className="relative w-24 h-16 shrink-0 select-none" aria-hidden="true">
+    <div className="animate-promo-tile-back absolute top-0.5 left-1.5 w-12 h-11 rounded-xl bg-gradient-to-br from-[#2B303D] to-[#171A21] border border-white/15 flex items-center justify-center shadow-md">
       <svg viewBox="0 0 40 24" className="w-9 h-5" fill="none">
         <path d="M2 16L10 13L17 15L23 6L29 14L38 10" stroke="#CBD5E1" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
-    <div className="absolute bottom-0 right-1 w-12 h-11 rounded-xl bg-gradient-to-br from-[#FF5660] to-[#B81D27] border border-white/20 rotate-6 flex items-center justify-center shadow-lg">
+    <div className="animate-promo-tile-front absolute bottom-0.5 right-1.5 w-12 h-11 rounded-xl bg-gradient-to-br from-[#FF5660] to-[#B81D27] border border-white/20 flex items-center justify-center shadow-lg">
       <svg viewBox="0 0 40 24" className="w-9 h-5" fill="none">
         <path d="M2 18L11 10L17 13L25 5L31 12L38 16" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
+    </div>
+  </div>
+);
+
+export const AntChartGraphic: React.FC = () => (
+  <div className="relative w-24 sm:w-28 h-[72px] shrink-0 select-none flex flex-col items-center justify-end" aria-hidden="true">
+    {/* 3D Coral-Orange Blocky Ant */}
+    <div className="animate-promo-ant relative z-10 w-14 h-9 -mb-1 drop-shadow-[0_4px_8px_rgba(0,0,0,0.45)]">
+      <svg viewBox="0 0 64 42" className="w-full h-full" fill="none">
+        {/* Top antennas */}
+        <rect x="21" y="2" width="4" height="7" rx="1" fill="#C45E3B" />
+        <rect x="37" y="2" width="4" height="7" rx="1" fill="#C45E3B" />
+        {/* Main head/torso block (3D stepped edges) */}
+        <rect x="13" y="8" width="38" height="19" rx="2.5" fill="#D97757" />
+        <rect x="15" y="8" width="34" height="4" rx="1.5" fill="#EA9274" />
+        <rect x="46" y="10" width="5" height="17" rx="1.5" fill="#B85635" />
+        {/* Side ear/claw nubs */}
+        <rect x="8" y="13" width="5" height="6" rx="1" fill="#C45E3B" />
+        <rect x="51" y="13" width="5" height="6" rx="1" fill="#B85635" />
+        {/* Eyes */}
+        <rect x="21" y="14" width="3.5" height="5" rx="0.8" fill="#171A21" />
+        <rect x="37.5" y="14" width="3.5" height="5" rx="0.8" fill="#171A21" />
+        {/* Pixelated bottom legs */}
+        <rect x="17" y="27" width="4" height="7" rx="1" fill="#C45E3B" />
+        <rect x="24" y="27" width="4" height="8" rx="1" fill="#D97757" />
+        <rect x="34" y="27" width="4" height="8" rx="1" fill="#D97757" />
+        <rect x="41" y="27" width="4" height="7" rx="1" fill="#B85635" />
+      </svg>
+    </div>
+
+    {/* Three 3D Candlesticks (Green, Red, Green) */}
+    <div className="flex items-end justify-center gap-2 w-full">
+      <svg viewBox="0 0 88 38" className="w-22 h-9" fill="none">
+        {/* Candle 1 (Green left) */}
+        <g className="animate-promo-candle">
+          <line x1="16" y1="6" x2="16" y2="35" stroke="#10B981" strokeWidth="2.4" strokeLinecap="round" />
+          <rect x="9" y="13" width="11" height="16" rx="2" fill="#10B981" />
+          <rect x="18" y="13" width="5" height="16" rx="1.5" fill="#059669" />
+          <rect x="9" y="12" width="14" height="3.5" rx="1.5" fill="#34D399" />
+        </g>
+
+        {/* Candle 2 (Red center taller) */}
+        <g className="animate-promo-candle" style={{ animationDelay: '0.45s' }}>
+          <line x1="44" y1="3" x2="44" y2="36" stroke="#EF4444" strokeWidth="2.4" strokeLinecap="round" />
+          <rect x="37" y="9" width="11" height="22" rx="2" fill="#EF4444" />
+          <rect x="46" y="9" width="5" height="22" rx="1.5" fill="#B91C1C" />
+          <rect x="37" y="8" width="14" height="3.5" rx="1.5" fill="#F87171" />
+        </g>
+
+        {/* Candle 3 (Green right medium) */}
+        <g className="animate-promo-candle" style={{ animationDelay: '0.9s' }}>
+          <line x1="72" y1="7" x2="72" y2="34" stroke="#10B981" strokeWidth="2.4" strokeLinecap="round" />
+          <rect x="65" y="15" width="11" height="13" rx="2" fill="#10B981" />
+          <rect x="74" y="15" width="5" height="13" rx="1.5" fill="#059669" />
+          <rect x="65" y="14" width="14" height="3.5" rx="1.5" fill="#34D399" />
+        </g>
+      </svg>
+    </div>
+  </div>
+);
+
+export const DerivExchangeTagsGraphic: React.FC = () => {
+  const tags = [
+    { symbol: '₿', left: 'left-0', top: 'top-2', z: 'z-40', scale: 'scale-100', delay: '0s', bg: 'from-[#FF5A5F] to-[#D92D3A]' },
+    { symbol: '♦', left: 'left-6', top: 'top-1.5', z: 'z-30', scale: 'scale-[0.95]', delay: '0.4s', bg: 'from-[#FF6B6B] to-[#DC2626]' },
+    { symbol: '✕', left: 'left-12', top: 'top-1', z: 'z-20', scale: 'scale-[0.90]', delay: '0.8s', bg: 'from-[#EF4444] to-[#B91C1C]' },
+    { symbol: 'K', left: 'left-[72px]', top: 'top-0.5', z: 'z-10', scale: 'scale-[0.85]', delay: '1.2s', bg: 'from-[#E11D48] to-[#9F1239]' },
+  ];
+
+  return (
+    <div className="relative w-28 sm:w-32 h-[70px] shrink-0 select-none" aria-hidden="true">
+      {tags.map((tag) => (
+        <div
+          key={tag.symbol}
+          style={{ animationDelay: tag.delay }}
+          className={`animate-promo-tag absolute ${tag.left} ${tag.top} ${tag.z} ${tag.scale} w-10 h-14 rounded-xl bg-gradient-to-b from-white/14 via-white/8 to-black/45 border border-white/18 backdrop-blur-xs shadow-[0_8px_16px_rgba(0,0,0,0.45)] overflow-hidden flex flex-col items-center`}
+        >
+          {/* Red lanyard top header with slot cutout */}
+          <div className="w-full h-3.5 bg-gradient-to-r from-[#FF757B] to-[#E63946] flex items-center justify-center border-b border-white/15">
+            <span className="w-3.5 h-1 rounded-full bg-[#240B10]/80" />
+          </div>
+          {/* Circular emblem */}
+          <div className="flex-1 flex items-center justify-center">
+            <span
+              className={`w-6 h-6 rounded-full bg-gradient-to-br ${tag.bg} text-white text-[12px] font-black leading-none flex items-center justify-center shadow-inner border border-white/25`}
+            >
+              {tag.symbol}
+            </span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+export const TradingViewPairGraphic: React.FC = () => (
+  <div className="relative w-28 sm:w-32 h-16 shrink-0 select-none flex items-center justify-center gap-0.5" aria-hidden="true">
+    {/* 3D Red Deriv 'd' Tile */}
+    <div className="animate-promo-tv-left w-11 h-11 rounded-xl bg-gradient-to-br from-[#F24B55] via-[#D9202C] to-[#8C1119] border border-white/25 shadow-[0_8px_18px_rgba(225,29,72,0.35),inset_0_1px_1px_rgba(255,255,255,0.35)] flex items-center justify-center">
+      <svg viewBox="0 0 28 28" className="w-6 h-6 drop-shadow" fill="none">
+        <path
+          d="M17.5 5.5L15.6 15.2C15.1 17.8 13.7 19.3 11.4 19.3C9.4 19.3 8.1 18 8.5 15.7C8.9 13.3 10.6 11.8 12.9 11.8C14.1 11.8 15 12.2 15.5 12.9M17.5 5.5L15 21.5"
+          stroke="#F8FAFC"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
+
+    {/* Metallic Silver Chain Link */}
+    <div className="relative z-10 -mx-1 flex items-center justify-center">
+      <svg viewBox="0 0 22 14" className="w-5 h-3.5 drop-shadow" fill="none">
+        <rect x="1.5" y="3.5" width="11" height="7" rx="3.5" stroke="#CBD5E1" strokeWidth="2.2" />
+        <rect x="9.5" y="3.5" width="11" height="7" rx="3.5" stroke="#E2E8F0" strokeWidth="2.2" />
+      </svg>
+    </div>
+
+    {/* Dark TV TradingView Tile */}
+    <div className="animate-promo-tv-right w-11 h-11 rounded-xl bg-gradient-to-br from-[#1C2029] via-[#0B0D12] to-[#050608] border border-white/20 shadow-[0_8px_18px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.2)] flex flex-col items-center justify-center">
+      <span className="font-display font-black text-white text-[13px] leading-none tracking-tighter">TV</span>
+      <span className="text-[4.5px] font-semibold text-slate-300 leading-none mt-0.5 tracking-tight">TradingView</span>
     </div>
   </div>
 );

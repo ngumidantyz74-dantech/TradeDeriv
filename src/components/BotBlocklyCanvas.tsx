@@ -1508,7 +1508,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
         </div>
       )}
 
-      {/* CENTERED "Change value:" PROMPT MODAL */}
+      {/* CENTERED "bot.deriv.com says / Change value:" PROMPT MODAL */}
       {valuePrompt && (
         <div
           onClick={() => setValuePrompt(null)}
@@ -1518,7 +1518,8 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-[330px] bg-[#2C2F36] text-white rounded-[22px] px-6 pt-5 pb-4 shadow-2xl border border-white/10"
           >
-            <h4 className="text-[16px] font-medium text-white mb-3">Change value:</h4>
+            <h4 className="text-[17px] font-medium text-[#ECEEF2] leading-snug">bot.deriv.com says</h4>
+            <p className="text-[11px] font-normal text-[#C6CAD2] mt-2.5 mb-2 leading-tight">Change value:</p>
             <input
               type="text"
               autoFocus
@@ -1532,13 +1533,13 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                   setValuePrompt(null);
                 }
               }}
-              className="w-full bg-transparent border-b border-white/70 focus:border-[#D4E157] py-1.5 text-[15px] text-white outline-none"
+              className="w-full bg-transparent border-b border-white/75 focus:border-[#C8DC96] py-1.5 text-[15px] text-white outline-none"
             />
             <div className="flex items-center justify-end gap-6 mt-6">
               <button
                 type="button"
                 onClick={() => setValuePrompt(null)}
-                className="text-[13.5px] font-medium text-[#D8E27D] hover:text-white cursor-pointer px-2 py-1"
+                className="text-[13px] font-medium text-[#C8DC96] hover:text-white cursor-pointer px-2 py-1"
               >
                 Cancel
               </button>
@@ -1548,7 +1549,7 @@ export const BotBlocklyCanvas: React.FC<BotBlocklyCanvasProps> = ({
                   valuePrompt.onConfirm(promptInput.trim() || valuePrompt.initialValue);
                   setValuePrompt(null);
                 }}
-                className="text-[13.5px] font-medium text-[#D8E27D] hover:text-white cursor-pointer px-2 py-1"
+                className="text-[13px] font-medium text-[#C8DC96] hover:text-white cursor-pointer px-2 py-1"
               >
                 OK
               </button>

@@ -12,7 +12,6 @@ import {
   Sliders,
   ChevronLeft,
   ChevronRight,
-  Sparkles,
   RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -24,7 +23,9 @@ import {
   TradingViewBadge,
   MoreDotsBadge,
   CrashBoomGraphic,
-  AiAnalysisGraphic,
+  AntChartGraphic,
+  DerivExchangeTagsGraphic,
+  TradingViewPairGraphic,
   DxnCandlesGraphic,
 } from '../components/DerivBadges';
 import { DepositSheet, TransferScreen } from '../components/CashierFlows';
@@ -34,12 +35,18 @@ type PromoSlide = {
   title: string;
   desc: string;
   symbol?: string;
-  tab?: 'mt5-tv' | 'cfds' | 'exchange' | 'options';
-  action?: 'amy';
-  kind: 'crash' | 'dxn' | 'tradingview' | 'amy';
+  tab: 'mt5-tv' | 'cfds' | 'exchange' | 'options';
+  kind: 'ant' | 'crash' | 'dxn' | 'tradingview';
 };
 
 const PROMO_SLIDES: PromoSlide[] = [
+  {
+    id: 'ant-cfd',
+    title: 'ANT has entered the chart',
+    desc: 'Trade Anthropic CFDs on MT5, cTrader and TradingView.',
+    tab: 'mt5-tv',
+    kind: 'ant',
+  },
   {
     id: 'crash-boom',
     title: 'New Crash/Boom trades',
@@ -62,13 +69,6 @@ const PROMO_SLIDES: PromoSlide[] = [
     symbol: '1HZ100V',
     tab: 'mt5-tv',
     kind: 'tradingview',
-  },
-  {
-    id: 'ask-amy',
-    title: 'Amy has entered the chat',
-    desc: 'Ask Amy for live market insights, account guidance, and trading tips.',
-    action: 'amy',
-    kind: 'amy',
   },
 ];
 
@@ -128,7 +128,6 @@ export const HomeHub: React.FC = () => {
     exchangePairs,
     setActiveTab,
     setSelectedSymbol,
-    openAskAmy,
     hideBalances,
     currencyDisplay,
     kesRate,
@@ -428,7 +427,7 @@ export const HomeHub: React.FC = () => {
             setPromoPaused(false);
           }}
         >
-          <div className="relative rounded-2xl overflow-hidden border border-white/[0.06]">
+          <div className="relative rounded-2xl overflow-hidden border border-white/[0.06] shadow-sm">
             <div
               className="flex transition-transform duration-500 ease-out"
               style={{ transform: `translateX(-${promoIdx * 100}%)` }}
@@ -438,51 +437,37 @@ export const HomeHub: React.FC = () => {
                   key={slide.id}
                   type="button"
                   onClick={() => {
-                    if (slide.action === 'amy') {
-                      openAskAmy();
-                      return;
-                    }
                     if (slide.symbol) setSelectedSymbol(slide.symbol);
-                    if (slide.tab) setActiveTab(slide.tab);
+                    setActiveTab(slide.tab);
                   }}
-                  className={`w-full shrink-0 text-white p-4 pr-10 text-left flex items-center justify-between gap-3 cursor-pointer ${
+                  className={`w-full shrink-0 min-h-[104px] sm:min-h-[116px] text-white px-4 py-4 pr-10 sm:px-6 sm:py-5 sm:pr-12 text-left flex items-center justify-between gap-3 sm:gap-5 cursor-pointer ${
                     slide.kind === 'dxn'
-                      ? 'bg-gradient-to-r from-[#2A1015] via-[#1C141A] to-[#171A21]'
-                      : slide.kind === 'amy'
-                        ? 'bg-gradient-to-r from-[#1A1C2A] via-[#211E30] to-[#181B22]'
-                        : 'bg-[#181B22]'
+                      ? 'bg-gradient-to-r from-[#340E15] via-[#200C12] to-[#13161D]'
+                      : 'bg-[#181B22]'
                   }`}
                 >
-                  <div className="min-w-0 pr-2">
+                  <div className="min-w-0 flex-1 pr-1">
                     <div className="flex items-center gap-2">
                       {slide.kind === 'dxn' && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight">
+                        <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight shrink-0">
                           DXN
                         </span>
                       )}
-                      <h3 className="font-display text-[15px] font-bold text-white leading-snug">{slide.title}</h3>
+                      <h3 className="font-display text-[15px] sm:text-[16px] font-bold text-white leading-snug">
+                        {slide.title}
+                      </h3>
                     </div>
-                    <p className="text-[12px] text-[#9BA3B0] mt-0.5 leading-snug">{slide.desc}</p>
+                    <p className="text-[12px] sm:text-[13px] text-[#A2AAB7] mt-1 leading-snug max-w-xl">
+                      {slide.desc}
+                    </p>
                   </div>
 
-                  {slide.kind === 'dxn' ? (
-                    <div className="relative w-24 h-14 shrink-0 flex items-center justify-end gap-1" aria-hidden="true">
-                      <span className="w-7 h-7 rounded-full bg-[#F7931A] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
-                        ₿
-                      </span>
-                      <span className="w-7 h-7 rounded-full bg-[#627EEA] text-white text-xs font-black flex items-center justify-center border border-white/20 -mr-2 shadow">
-                        ♦
-                      </span>
-                      <span className="w-7 h-7 rounded-full bg-[#26A17B] text-white text-xs font-black flex items-center justify-center border border-white/20 shadow">
-                        ₮
-                      </span>
-                    </div>
+                  {slide.kind === 'ant' ? (
+                    <AntChartGraphic />
+                  ) : slide.kind === 'dxn' ? (
+                    <DerivExchangeTagsGraphic />
                   ) : slide.kind === 'tradingview' ? (
-                    <AiAnalysisGraphic />
-                  ) : slide.kind === 'amy' ? (
-                    <div className="w-16 h-14 rounded-xl bg-gradient-to-br from-[#6366F1]/30 to-[#FF444F]/25 border border-white/15 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-6 h-6 text-[#A49BFF]" />
-                    </div>
+                    <TradingViewPairGraphic />
                   ) : (
                     <CrashBoomGraphic />
                   )}
@@ -494,7 +479,7 @@ export const HomeHub: React.FC = () => {
               type="button"
               onClick={() => setPromoDismissed(true)}
               aria-label="Dismiss promo"
-              className="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full bg-[#2B303D] hover:bg-[#383E4F] text-white/80 flex items-center justify-center cursor-pointer"
+              className="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 text-white/85 flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -508,8 +493,8 @@ export const HomeHub: React.FC = () => {
                 type="button"
                 aria-label={`Promo slide ${idx + 1}`}
                 onClick={() => setPromoIdx(idx)}
-                className={`h-1 rounded-full transition-all cursor-pointer ${
-                  promoIdx === idx ? 'w-5 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  promoIdx === idx ? 'w-6 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
                 }`}
               />
             ))}
