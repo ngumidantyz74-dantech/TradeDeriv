@@ -490,7 +490,7 @@ router.post('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (
   }
   const existingUser = await queryOne<any>(
     `SELECT id, email, full_name, deriv_nickname, role, admin_role_id, status,
-            virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id
+            virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id, demo_client_id
      FROM users
      WHERE LOWER(email) = $1
      LIMIT 1`,
@@ -1534,7 +1534,7 @@ router.get('/admin/ownership/clients', requireDb, requireAdmin, requireSuperAdmi
   const params: unknown[] = [];
   if (q) {
     params.push(`%${q}%`);
-    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length})`);
+    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length} OR LOWER(COALESCE(u.demo_client_id, '')) LIKE $${params.length})`);
   }
   if (statusFilter) {
     params.push(statusFilter);
@@ -1543,7 +1543,7 @@ router.get('/admin/ownership/clients', requireDb, requireAdmin, requireSuperAdmi
 
   params.push(limit, offset);
   const clients = await query(
-    `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.status,
+    `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.demo_client_id, u.status,
             u.originating_device_id, u.assigned_admin_id,
             COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
             u.last_login_at, u.created_at,

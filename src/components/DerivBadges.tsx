@@ -40,7 +40,7 @@ export const OptionsSquareBadge: React.FC<{ size?: 'sm' | 'md'; monochrome?: boo
   size = 'md',
   monochrome = false,
 }) => {
-  const dims = size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl';
+  const dims = size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-10 h-10 rounded-xl';
   return (
     <div
       className={`${dims} ${
@@ -185,27 +185,42 @@ export const MethodTileArtwork: React.FC<{ kind: 'dusupay' | 'payment_agent' | '
   );
 };
 
-export const TradingViewBadge: React.FC = () => (
+export const TradingViewBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
   <div
-    className="w-9 h-9 rounded-xl bg-[#090B0E] border border-white/10 text-white flex flex-col items-center justify-center shrink-0"
+    className={`${
+      size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'
+    } bg-[#090B0E] border border-white/10 text-white flex flex-col items-center justify-center shrink-0`}
     aria-hidden="true"
   >
-    <span className="font-display font-black text-[11px] leading-none tracking-tighter">TV</span>
-    <span className="text-[5px] text-slate-300 leading-none mt-0.5">TradingView</span>
+    <span className={`font-display font-black leading-none tracking-tighter ${size === 'sm' ? 'text-[10px]' : 'text-[11px]'}`}>
+      TV
+    </span>
+    <span className={`text-slate-300 leading-none mt-0.5 ${size === 'sm' ? 'text-[4.5px]' : 'text-[5px]'}`}>
+      TradingView
+    </span>
   </div>
 );
 
-export const MoreDotsBadge: React.FC = () => {
+export const MoreDotsBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => {
   const cells = [
     '#FF444F', '#FF444F', '#FFFFFF',
     '#FFFFFF', '#FF444F', '#FF444F',
     '#FFFFFF', '#FFFFFF', '#FF444F',
   ];
   return (
-    <div className="w-9 h-9 rounded-xl bg-[#111318] flex items-center justify-center shrink-0" aria-hidden="true">
-      <div className="grid grid-cols-3 gap-[3px]">
+    <div
+      className={`${
+        size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'
+      } bg-[#111318] flex items-center justify-center shrink-0`}
+      aria-hidden="true"
+    >
+      <div className={`grid grid-cols-3 ${size === 'sm' ? 'gap-[2.5px]' : 'gap-[3px]'}`}>
         {cells.map((color, idx) => (
-          <span key={idx} className="w-[6px] h-[6px] rounded-[1.5px]" style={{ backgroundColor: color }} />
+          <span
+            key={idx}
+            className={`${size === 'sm' ? 'w-[5px] h-[5px]' : 'w-[6px] h-[6px]'} rounded-[1.5px]`}
+            style={{ backgroundColor: color }}
+          />
         ))}
       </div>
     </div>

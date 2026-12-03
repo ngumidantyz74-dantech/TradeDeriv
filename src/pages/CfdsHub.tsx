@@ -431,6 +431,11 @@ export const CfdsHub: React.FC = () => {
     );
   }
 
+  const fallbackCfdBaseId =
+    accountMode === 'demo'
+      ? user?.demo_client_id || 'DOT0000000'
+      : user?.deriv_client_id || 'ROT0000000';
+
   const displayedAccounts =
     cfdAccounts.length > 0
       ? cfdAccounts
@@ -438,7 +443,7 @@ export const CfdsHub: React.FC = () => {
         ? [
             {
               id: 0,
-              deriv_account_id: 'MT5-DEMO-STD',
+              deriv_account_id: fallbackCfdBaseId,
               account_type: 'CFDs | Standard',
               balance: stdWalletBal,
             },
@@ -446,19 +451,19 @@ export const CfdsHub: React.FC = () => {
         : [
             {
               id: 0,
-              deriv_account_id: 'MT5-REAL-STD2',
+              deriv_account_id: fallbackCfdBaseId,
               account_type: 'CFDs | Standard 2',
               balance: 0,
             },
             {
               id: -1,
-              deriv_account_id: 'MT5-REAL-STD3',
+              deriv_account_id: fallbackCfdBaseId,
               account_type: 'CFDs | Standard 3',
               balance: stdWalletBal,
             },
             {
               id: -2,
-              deriv_account_id: 'MT5-REAL-SWF',
+              deriv_account_id: fallbackCfdBaseId,
               account_type: 'Swap-Free',
               balance: goldWalletBal,
             },
@@ -837,7 +842,7 @@ export const CfdsHub: React.FC = () => {
                     item.name,
                     item.code,
                     existing?.id || null,
-                    existing?.deriv_account_id || `${item.code}-${accountMode.toUpperCase()}`
+                    existing?.deriv_account_id || fallbackCfdBaseId
                   )
                 }
                 className="min-w-[280px] sm:min-w-[300px] lg:min-w-0 text-left p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] hover:border-[#FF444F]/50 flex items-center justify-between gap-3 cursor-pointer shrink-0"

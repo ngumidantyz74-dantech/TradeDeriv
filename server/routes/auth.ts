@@ -3,12 +3,13 @@ import jwt from 'jsonwebtoken';
 import { Router } from 'express';
 import { query, queryOne, execute, requireDb, addNotification, logSecurityEvent, getSetting } from '../db.ts';
 import { config } from '../config.ts';
-import { randomId, decryptToken, maskClientId } from '../crypto.ts';
+import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
+import { generateUniqueUserClientIds, generateUniqueAccountId } from '../client-ids.ts';
 
 const router = Router();
 
@@ -44,7 +45,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at`;
+const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at`;
 const USER_AUTH_COLS = `${USER_PUBLIC_COLS}, password_hash`;
 
 function parseWalletJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -103,7 +104,8 @@ export function formatPublicUser(u: any) {
       ETH: 0,
     }),
     deriv_nickname: u.deriv_nickname || '',
-    deriv_client_id: u.deriv_client_id || maskClientId(String(u.id).padStart(8, '0')),
+    deriv_client_id: u.deriv_client_id || '',
+    demo_client_id: u.demo_client_id || '',
     last_login_at: u.last_login_at || u.updated_at || u.created_at,
     created_at: u.created_at,
   };
@@ -366,7 +368,7 @@ router.post('/auth/register', requireDb, async (req, res) => {
     const passwordHash = await hashPasswordArgon2id(String(password));
     const verifyToken = emailVerified ? null : randomId(20);
     const defaultBalance = Number(globalSettings.defaultVirtualBalance ?? 10000);
-    const clientCode = `TD${randomId(4).toUpperCase()}`;
+    const { realClientId, demoClientId } = await generateUniqueUserClientIds();
     const ownReferralCode = `DV${randomId(4).toUpperCase()}`;
     const cleanReferredBy = String(referral_code || '').trim().slice(0, 64);
 
@@ -386,8 +388,8 @@ router.post('/auth/register', requireDb, async (req, res) => {
     });
 
     const newUser = await queryOne<any>(
-      `INSERT INTO users (email, password_hash, full_name, phone, country, role, status, email_verified, email_verification_token, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, referral_code, referred_by_code)
-       VALUES ($1, $2, $3, $4, $5, 'user', 'active', $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO users (email, password_hash, full_name, phone, country, role, status, email_verified, email_verification_token, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id, referral_code, referred_by_code)
+       VALUES ($1, $2, $3, $4, $5, 'user', 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING ${USER_PUBLIC_COLS}`,
       [
         cleanEmail,
@@ -400,7 +402,8 @@ router.post('/auth/register', requireDb, async (req, res) => {
         defaultBalance,
         initialRealWallets,
         initialDemoWallets,
-        clientCode,
+        realClientId,
+        demoClientId,
         ownReferralCode,
         cleanReferredBy,
       ]
@@ -822,7 +825,8 @@ router.post('/account/create-trading-account', requireDb, requireAuth, async (re
       return;
     }
 
-    let createdLoginId = `${platform.toUpperCase()}-${isVirt ? 'VR' : 'RL'}-${randomId(3).toUpperCase()}`;
+    const createdLoginId = await generateUniqueAccountId(isVirt);
+    let externalLoginId = '';
     let balance = 0;
 
     if (derivToken && !derivToken.startsWith('ory_at_') && platform === 'mt5') {
@@ -838,7 +842,7 @@ router.post('/account/create-trading-account', requireDb, requireAuth, async (re
           5000
         );
         if (resp?.mt5_new_account?.login) {
-          createdLoginId = String(resp.mt5_new_account.login);
+          externalLoginId = String(resp.mt5_new_account.login);
           balance = Number(resp.mt5_new_account.balance ?? balance);
         }
       } catch {
@@ -877,12 +881,12 @@ router.post('/account/create-trading-account', requireDb, requireAuth, async (re
 
     const created = await queryOne<any>(
       `INSERT INTO connected_accounts (
-        user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
+        user_id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
         balance, last_known_balance, balance_locked_by_admin, status, scopes
-      ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $7, FALSE, 'active', 'trade account_manage')
+      ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $8, FALSE, 'active', 'trade account_manage')
       RETURNING id, user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
                 last_known_balance as balance, last_known_balance, balance_locked_by_admin, status, scopes, updated_at`,
-      [req.user!.id, createdLoginId, account_type, resolvedPlatform, currency, isVirt, balance]
+      [req.user!.id, createdLoginId, externalLoginId, account_type, resolvedPlatform, currency, isVirt, balance]
     );
 
     await addNotification(

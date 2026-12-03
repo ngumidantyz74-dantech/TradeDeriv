@@ -8,6 +8,7 @@ import { config } from './config.ts';
 import { CURATED_DERIV_INSTRUMENTS, SEEDED_BOT_STRATEGIES } from './catalog.ts';
 import { hashPasswordArgon2id } from './password-hash.ts';
 import { randomId } from './crypto.ts';
+import { backfillAllClientAndAccountIds, generateUniqueUserClientIds } from './client-ids.ts';
 
 function isNonLocalDatabase(connectionString: string): boolean {
   if (!connectionString) return false;
@@ -286,6 +287,7 @@ async function runSchemaAndSeed(): Promise<void> {
         exchange_balances_json TEXT NOT NULL DEFAULT '{"USDT":0,"USDC":0,"BTC":0,"ETH":0,"LTC":0,"DOGE":0,"XRP":0,"SOL":0,"ADA":0,"TRX":0}',
         deriv_nickname TEXT DEFAULT '',
         deriv_client_id TEXT DEFAULT '',
+        demo_client_id TEXT DEFAULT '',
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -296,6 +298,7 @@ async function runSchemaAndSeed(): Promise<void> {
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         deriv_login_id TEXT NOT NULL,
         deriv_account_id TEXT NOT NULL,
+        external_deriv_login_id TEXT DEFAULT '',
         account_type TEXT NOT NULL DEFAULT 'options',
         platform TEXT NOT NULL DEFAULT 'deriv',
         currency TEXT NOT NULL DEFAULT 'USD',
@@ -759,6 +762,7 @@ async function runSchemaAndSeed(): Promise<void> {
     await client.query(`
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_login_id TEXT;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_account_id TEXT;
+      ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS external_deriv_login_id TEXT DEFAULT '';
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS balance_locked_by_admin BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS last_known_balance DOUBLE PRECISION NOT NULL DEFAULT 0;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS balance DOUBLE PRECISION NOT NULL DEFAULT 0;
@@ -770,6 +774,7 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS real_exchange_balances_json TEXT NOT NULL DEFAULT '{"USDT":0,"USDC":0,"BTC":0,"ETH":0,"LTC":0,"DOGE":0,"XRP":0,"SOL":0,"ADA":0,"TRX":0}';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS deriv_nickname TEXT DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS deriv_client_id TEXT DEFAULT '';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS demo_client_id TEXT DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
       UPDATE users SET last_login_at = COALESCE(last_login_at, updated_at, created_at, NOW()) WHERE last_login_at IS NULL;
       ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS strategy_key TEXT DEFAULT '';
@@ -1000,9 +1005,19 @@ async function runSchemaAndSeed(): Promise<void> {
       UPDATE connected_accounts
       SET deriv_account_id = deriv_login_id
       WHERE deriv_account_id IS NULL AND deriv_login_id IS NOT NULL;
+    `);
 
+    await backfillAllClientAndAccountIds(client);
+
+    await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_connected_accounts_user_login
       ON connected_accounts (user_id, deriv_login_id);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_deriv_client_id_uidx
+      ON users (deriv_client_id) WHERE deriv_client_id <> '';
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_demo_client_id_uidx
+      ON users (demo_client_id) WHERE demo_client_id <> '';
 
       CREATE INDEX IF NOT EXISTS idx_virtual_orders_user_status ON virtual_orders (user_id, status, opened_at DESC);
       CREATE INDEX IF NOT EXISTS idx_virtual_orders_open_mtm ON virtual_orders (symbol, id) WHERE status = 'OPEN';
@@ -1471,9 +1486,11 @@ async function runSchemaAndSeed(): Promise<void> {
           mt5_gold: 0,
           exchange_usdt: 0,
         });
+        const { realClientId: ownerRealClientId, demoClientId: ownerDemoClientId } =
+          await generateUniqueUserClientIds(client);
         const inserted = await client.query<{ id: number }>(
-          `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
-           VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7)
+          `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id, demo_client_id)
+           VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7, $8)
            ON CONFLICT (email) DO NOTHING
            RETURNING id`,
           [
@@ -1483,7 +1500,8 @@ async function runSchemaAndSeed(): Promise<void> {
             superRoleId,
             ownerDemoWallets,
             ownerRealWallets,
-            `OWNER-${randomId(3).toUpperCase()}`,
+            ownerRealClientId,
+            ownerDemoClientId,
           ]
         );
         if (inserted.rows[0]?.id) {

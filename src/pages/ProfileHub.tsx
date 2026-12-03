@@ -37,6 +37,7 @@ import { apiFetch } from '../lib/api';
 export const ProfileHub: React.FC = () => {
   const {
     user,
+    accountMode,
     unreadCount,
     theme,
     toggleTheme,
@@ -111,13 +112,17 @@ export const ProfileHub: React.FC = () => {
     loadDetails();
   }, [loadDetails, refreshAll]);
 
-  const rawClientId = String(user?.deriv_client_id || '019e...6cdd').toLowerCase();
+  const activeClientIdRaw =
+    accountMode === 'demo'
+      ? user?.demo_client_id || user?.deriv_client_id || 'dot0000000'
+      : user?.deriv_client_id || 'rot0000000';
+  const rawClientId = String(activeClientIdRaw).toLowerCase();
   const displayClientId =
-    rawClientId.length > 8 ? `${rawClientId.slice(0, 4)}....${rawClientId.slice(-4)}` : rawClientId;
+    rawClientId.length > 14 ? `${rawClientId.slice(0, 4)}....${rawClientId.slice(-4)}` : rawClientId;
 
   const handleCopyId = () => {
-    if (!user?.deriv_client_id) return;
-    navigator.clipboard?.writeText(String(user.deriv_client_id).toLowerCase());
+    if (!activeClientIdRaw) return;
+    navigator.clipboard?.writeText(rawClientId);
     showToast('Client ID copied to clipboard', 'success');
   };
 

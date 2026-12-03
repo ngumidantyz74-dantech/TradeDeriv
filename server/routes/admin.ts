@@ -61,6 +61,12 @@ import {
   revokeAllSessionsForAdmin,
   type PermissionKey,
 } from '../rbac-device.ts';
+import {
+  generateUniqueUserClientIds,
+  generateUniqueAccountId,
+  isValidPrefixedId,
+  normalizePrefixedId,
+} from '../client-ids.ts';
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -226,9 +232,10 @@ router.post('/admin/bootstrap', requireDb, async (req, res) => {
     exchange_usdt: 0,
   });
 
+  const { realClientId, demoClientId } = await generateUniqueUserClientIds();
   const owner = await queryOne<any>(
-    `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id)
-     VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7)
+    `INSERT INTO users (email, password_hash, full_name, role, admin_role_id, status, email_verified, poi_status, poa_status, profile_verification_status, ownership_verification_status, virtual_workspace_balance, demo_wallets_json, real_wallets_json, deriv_client_id, demo_client_id)
+     VALUES ($1, $2, $3, 'owner', $4, 'active', TRUE, 'verified', 'verified', 'verified', 'verified', 10000.00, $5, $6, $7, $8)
      RETURNING id, email, full_name, role, admin_role_id`,
     [
       cleanEmail,
@@ -237,7 +244,8 @@ router.post('/admin/bootstrap', requireDb, async (req, res) => {
       superRole?.id ?? null,
       ownerDemoWallets,
       ownerRealWallets,
-      `OWNER-${randomId(3).toUpperCase()}`,
+      realClientId,
+      demoClientId,
     ]
   );
 
@@ -666,7 +674,7 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
                 COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
                 u.email_verified, u.preferred_currency,
                 u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
-                u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id,
+                u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id, u.demo_client_id,
                 u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
                 COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
                 COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
@@ -1183,7 +1191,7 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
 
   if (q) {
     params.push(`%${q}%`);
-    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length} OR LOWER(COALESCE(u.phone, '')) LIKE $${params.length})`);
+    where.push(`(LOWER(u.email) LIKE $${params.length} OR LOWER(u.full_name) LIKE $${params.length} OR LOWER(COALESCE(u.deriv_client_id, '')) LIKE $${params.length} OR LOWER(COALESCE(u.demo_client_id, '')) LIKE $${params.length} OR LOWER(COALESCE(u.phone, '')) LIKE $${params.length})`);
   }
   if (statusFilter === 'active' || statusFilter === 'suspended') {
     params.push(statusFilter);
@@ -1198,7 +1206,7 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
             COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
             u.email_verified, u.preferred_currency,
             u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
-            u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id,
+            u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id, u.demo_client_id,
             u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
             COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
             COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
@@ -1225,7 +1233,7 @@ router.get('/admin/users/export', requireDb, requireAdmin, requirePermission('us
   const scopeWhere = buildScopedClientCondition(ctx, 'u', params);
 
   const rows = await query<any>(
-    `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.status, u.preferred_currency,
+    `SELECT u.id, u.email, u.full_name, u.deriv_client_id, u.demo_client_id, u.status, u.preferred_currency,
             u.virtual_workspace_balance, u.real_wallets_json, u.originating_device_id, u.assigned_admin_id,
             COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
             u.last_login_at, u.created_at
@@ -1355,14 +1363,15 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
       exchange_usdt: 0,
     });
     const user = await withTransaction(async (client) => {
+      const { realClientId, demoClientId } = await generateUniqueUserClientIds(client);
       const uRes = await client.query<any>(
         `INSERT INTO users
-          (email, password_hash, full_name, phone, country, role, status, email_verified, poi_status, poa_status, profile_verification_status, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id,
+          (email, password_hash, full_name, phone, country, role, status, email_verified, poi_status, poa_status, profile_verification_status, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id,
            originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14, $15)
          RETURNING id, email, full_name, phone, country, role, status, email_verified,
                    poi_status, poa_status, profile_verification_status, preferred_currency,
-                   virtual_workspace_balance, deriv_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
+                   virtual_workspace_balance, deriv_client_id, demo_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
                    ownership_verification_status, created_at`,
         [
           cleanEmail,
@@ -1374,7 +1383,8 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
           initialDemoMain,
           initialRealWallets,
           initialDemoWallets,
-          `TD${randomId(4).toUpperCase()}`,
+          realClientId,
+          demoClientId,
           targetDeviceId,
           targetAdminId,
           ctx.userId,
@@ -1432,7 +1442,7 @@ router.get('/admin/users/:id/activity', requireDb, requireAdmin, async (req: Aut
   const [user, accounts, orders, transactions] = await Promise.all([
     queryOne(
       `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status, COALESCE(u.trading_suspended, FALSE) as trading_suspended,
-              u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_client_id,
+              u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_client_id, u.demo_client_id,
               u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
               COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
               COALESCE(NULLIF(u.poi_status, ''), 'verified') as poi_status,
@@ -1685,6 +1695,7 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
     full_name,
     deriv_nickname,
     deriv_client_id,
+    demo_client_id,
     preferred_currency,
     phone,
     country,
@@ -1807,6 +1818,26 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
     ? String(preferred_currency).trim().toUpperCase().slice(0, 8)
     : null;
 
+  let nextRealClientId: string | null = null;
+  if (deriv_client_id !== undefined && String(deriv_client_id).trim() !== '') {
+    const cleanReal = normalizePrefixedId(deriv_client_id).slice(0, 40);
+    if (!isValidPrefixedId(cleanReal, 'ROT')) {
+      res.status(400).json({ error: 'Real Client ID must start with ROT (e.g. ROT1234567).' });
+      return;
+    }
+    nextRealClientId = cleanReal;
+  }
+
+  let nextDemoClientId: string | null = null;
+  if (demo_client_id !== undefined && String(demo_client_id).trim() !== '') {
+    const cleanDemo = normalizePrefixedId(demo_client_id).slice(0, 40);
+    if (!isValidPrefixedId(cleanDemo, 'DOT')) {
+      res.status(400).json({ error: 'Demo Client ID must start with DOT (e.g. DOT1234567).' });
+      return;
+    }
+    nextDemoClientId = cleanDemo;
+  }
+
   const sanitizeWalletBucketVal = (val: unknown): number | null => {
     if (val === undefined || val === null || String(val).trim() === '') return null;
     const raw = Number(val);
@@ -1827,6 +1858,27 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
       );
       const existing = existingRes.rows[0];
       if (!existing) throw new Error('User not found');
+
+      if (nextRealClientId && nextDemoClientId && nextRealClientId === nextDemoClientId) {
+        throw new Error('Real Client ID and Demo Client ID must be unique.');
+      }
+      for (const candidateId of [nextRealClientId, nextDemoClientId]) {
+        if (!candidateId) continue;
+        const dupUser = await client.query<{ id: number }>(
+          'SELECT id FROM users WHERE (deriv_client_id = $1 OR demo_client_id = $1) AND id <> $2 LIMIT 1',
+          [candidateId, id]
+        );
+        if (dupUser.rows.length > 0) {
+          throw new Error(`Client ID ${candidateId} is already assigned to another account.`);
+        }
+        const dupAcc = await client.query<{ id: number }>(
+          'SELECT id FROM connected_accounts WHERE deriv_login_id = $1 AND user_id <> $2 LIMIT 1',
+          [candidateId, id]
+        );
+        if (dupAcc.rows.length > 0) {
+          throw new Error(`Client ID ${candidateId} is already assigned to another account.`);
+        }
+      }
 
       if (role !== undefined && String(role).toLowerCase() !== String(existing.role || '').toLowerCase()) {
         if (!['user', 'trader'].includes(String(role).toLowerCase())) {
@@ -1925,24 +1977,25 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
           full_name = COALESCE($2, full_name),
           deriv_nickname = COALESCE($3, deriv_nickname),
           deriv_client_id = COALESCE($4, deriv_client_id),
-          preferred_currency = COALESCE($5, preferred_currency),
-          phone = COALESCE($6, phone),
-          country = COALESCE($7, country),
-          role = COALESCE($8, role),
-          status = COALESCE($9, status),
-          trading_suspended = COALESCE($10, trading_suspended),
-          password_hash = COALESCE($11, password_hash),
-          virtual_workspace_balance = COALESCE($12, virtual_workspace_balance),
-          demo_wallets_json = COALESCE($13, demo_wallets_json),
-          real_wallets_json = COALESCE($14, real_wallets_json),
-          exchange_balances_json = COALESCE($15, exchange_balances_json),
-          real_exchange_balances_json = COALESCE($16, real_exchange_balances_json),
-          poi_status = COALESCE($17, poi_status),
-          poa_status = COALESCE($18, poa_status),
-          profile_verification_status = COALESCE($19, profile_verification_status),
-          ownership_verification_status = COALESCE($20, ownership_verification_status),
+          demo_client_id = COALESCE($5, demo_client_id),
+          preferred_currency = COALESCE($6, preferred_currency),
+          phone = COALESCE($7, phone),
+          country = COALESCE($8, country),
+          role = COALESCE($9, role),
+          status = COALESCE($10, status),
+          trading_suspended = COALESCE($11, trading_suspended),
+          password_hash = COALESCE($12, password_hash),
+          virtual_workspace_balance = COALESCE($13, virtual_workspace_balance),
+          demo_wallets_json = COALESCE($14, demo_wallets_json),
+          real_wallets_json = COALESCE($15, real_wallets_json),
+          exchange_balances_json = COALESCE($16, exchange_balances_json),
+          real_exchange_balances_json = COALESCE($17, real_exchange_balances_json),
+          poi_status = COALESCE($18, poi_status),
+          poa_status = COALESCE($19, poa_status),
+          profile_verification_status = COALESCE($20, profile_verification_status),
+          ownership_verification_status = COALESCE($21, ownership_verification_status),
           updated_at = NOW()
-         WHERE id = $21
+         WHERE id = $22
          RETURNING id, email, full_name, deriv_nickname, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended,
                    locked_until, email_verified,
                    COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status,
@@ -1950,14 +2003,15 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
                    COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status,
                    COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status,
                    preferred_currency, virtual_workspace_balance, demo_wallets_json,
-                   real_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_client_id,
+                   real_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_client_id, demo_client_id,
                    originating_device_id, assigned_admin_id, created_by_admin_id,
                    COALESCE(last_login_at, updated_at, created_at) as last_login_at, created_at`,
         [
           nextEmail,
           full_name !== undefined ? String(full_name).trim().slice(0, 120) : null,
           deriv_nickname !== undefined ? String(deriv_nickname).trim().slice(0, 80) : null,
-          deriv_client_id !== undefined ? String(deriv_client_id).trim().slice(0, 40) : null,
+          nextRealClientId,
+          nextDemoClientId,
           nextCurrency,
           nextPhone,
           nextCountry,
@@ -2086,7 +2140,7 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
     res.json({ user: out.updated });
   } catch (err) {
     if ((err as any)?.code === '23505') {
-      res.status(400).json({ error: 'Email address is already in use by another account.' });
+      res.status(409).json({ error: 'Email address or Client ID is already in use by another account.' });
       return;
     }
     res.status(err instanceof Error && err.message === 'User not found' ? 404 : 400).json({
@@ -2400,7 +2454,7 @@ async function syncUserAccountsFromActualDeriv(
   demoOptionsBalance: number | null;
 }> {
   const accounts = await query<any>(
-    `SELECT id, user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
+    `SELECT id, user_id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
             last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin, status
      FROM connected_accounts
      WHERE user_id = $1 AND status IN ('active', 'frozen')
@@ -2463,6 +2517,8 @@ async function syncUserAccountsFromActualDeriv(
 
     const bucket = classifyAdminAccBucket(acc.account_type, acc.platform);
     let syncedBalance: number | null = null;
+    const lookupLogin = String(acc.external_deriv_login_id || acc.deriv_login_id || '');
+    const lookupAccount = String(acc.external_deriv_login_id || acc.deriv_account_id || '');
 
     try {
       if (rawToken.startsWith('ory_at_')) {
@@ -2478,8 +2534,8 @@ async function syncUserAccountsFromActualDeriv(
         const optList = oauthOptionsCache.get(rawToken) || [];
         const matchedOpt = optList.find(
           (item: any) =>
-            String(item.account_id || item.loginid || '') === String(acc.deriv_login_id) ||
-            String(item.account_id || item.loginid || '') === String(acc.deriv_account_id)
+            String(item.account_id || item.loginid || '') === lookupLogin ||
+            String(item.account_id || item.loginid || '') === lookupAccount
         );
         if (matchedOpt && matchedOpt.balance !== undefined) {
           syncedBalance = Number(matchedOpt.balance);
@@ -2523,8 +2579,8 @@ async function syncUserAccountsFromActualDeriv(
           const mt5List = oauthMt5Cache.get(rawToken) || [];
           const matchedMt5 = mt5List.find(
             (m: any) =>
-              String(m.login || m.display_login || '') === String(acc.deriv_login_id) ||
-              String(m.login || m.display_login || '') === String(acc.deriv_account_id)
+              String(m.login || m.display_login || '') === lookupLogin ||
+              String(m.login || m.display_login || '') === lookupAccount
           );
           if (matchedMt5 && matchedMt5.balance !== undefined) {
             syncedBalance = Number(matchedMt5.balance);
@@ -2535,7 +2591,7 @@ async function syncUserAccountsFromActualDeriv(
           const resp = await derivWs.requestWithToken(rawToken, { balance: 1 }, 4500);
           if (
             resp?.balance?.balance !== undefined &&
-            (!resp.balance.loginid || String(resp.balance.loginid) === String(acc.deriv_login_id))
+            (!resp.balance.loginid || String(resp.balance.loginid) === lookupLogin)
           ) {
             syncedBalance = Number(resp.balance.balance);
           }
@@ -2554,8 +2610,8 @@ async function syncUserAccountsFromActualDeriv(
           }
           const matchedMt5 = (legacyMt5Cache.get(rawToken) || []).find(
             (m: any) =>
-              String(m.login || m.display_login || '') === String(acc.deriv_login_id) ||
-              String(m.login || m.display_login || '') === String(acc.deriv_account_id)
+              String(m.login || m.display_login || '') === lookupLogin ||
+              String(m.login || m.display_login || '') === lookupAccount
           );
           if (matchedMt5 && matchedMt5.balance !== undefined) {
             syncedBalance = Number(matchedMt5.balance);
@@ -2937,35 +2993,67 @@ router.post('/admin/connected-accounts/connect', requireDb, requireAdmin, requir
   }
   if (!(await assertAdminCanAccessClient(req, res, Number(userId), 'connect_deriv_account'))) return;
   try {
+    const targetUserId = Number(userId);
     const resp = await derivWs.requestWithToken(String(token), { balance: 1 }, 5500);
-    const loginid = String(resp?.balance?.loginid || `CR${randomId(3).toUpperCase()}`);
+    const upstreamLoginId = resp?.balance?.loginid ? String(resp.balance.loginid).trim() : '';
     const currency = String(resp?.balance?.currency || 'USD');
     const balance = Number(resp?.balance?.balance || 0);
-    const isVirtual = isVirtualDerivAccount(loginid, accountType, Boolean(resp?.balance?.is_virtual));
+    const isVirtual = isVirtualDerivAccount(upstreamLoginId, accountType, Boolean(resp?.balance?.is_virtual));
 
-    const account = await queryOne<any>(
-      `INSERT INTO connected_accounts (
-        user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
-        balance, last_known_balance, balance_locked_by_admin, status, updated_at
-      ) VALUES ($1, $2, $2, $3, 'deriv', $4, $5, $6, $6, FALSE, 'active', NOW())
-      ON CONFLICT (user_id, deriv_login_id) DO UPDATE SET
-        deriv_account_id = EXCLUDED.deriv_login_id,
-        account_type = EXCLUDED.account_type,
-        currency = EXCLUDED.currency,
-        is_virtual = EXCLUDED.is_virtual,
-        balance = CASE
-          WHEN COALESCE(connected_accounts.balance_locked_by_admin, FALSE) = TRUE THEN connected_accounts.last_known_balance
-          ELSE EXCLUDED.last_known_balance
-        END,
-        last_known_balance = CASE
-          WHEN COALESCE(connected_accounts.balance_locked_by_admin, FALSE) = TRUE THEN connected_accounts.last_known_balance
-          ELSE EXCLUDED.last_known_balance
-        END,
-        status = 'active',
-        updated_at = NOW()
-      RETURNING ${ACCOUNT_COLS}`,
-      [Number(userId), loginid, accountType, currency, isVirtual, balance]
-    );
+    const existing = upstreamLoginId
+      ? await queryOne<{
+          id: number;
+          deriv_login_id: string;
+          external_deriv_login_id: string | null;
+          last_known_balance: number;
+          balance_locked_by_admin: boolean;
+        }>(
+          `SELECT id, deriv_login_id, external_deriv_login_id, last_known_balance,
+                  COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
+           FROM connected_accounts
+           WHERE user_id = $1 AND (external_deriv_login_id = $2 OR deriv_login_id = $2)
+           ORDER BY id ASC LIMIT 1`,
+          [targetUserId, upstreamLoginId]
+        )
+      : null;
+
+    let account: any;
+    if (existing) {
+      const keepValidLocalId = isValidPrefixedId(existing.deriv_login_id, isVirtual ? 'DOT' : 'ROT')
+        ? String(existing.deriv_login_id).trim().toUpperCase()
+        : await generateUniqueAccountId(isVirtual);
+      const nextExternal =
+        String(existing.external_deriv_login_id || '').trim() ||
+        (/^(ROT|DOT)/i.test(upstreamLoginId) ? '' : upstreamLoginId);
+      const nextBal = Boolean(existing.balance_locked_by_admin) ? Number(existing.last_known_balance ?? 0) : balance;
+      account = await queryOne<any>(
+        `UPDATE connected_accounts
+         SET deriv_login_id = $1,
+             deriv_account_id = $1,
+             external_deriv_login_id = $2,
+             account_type = $3,
+             currency = $4,
+             is_virtual = $5,
+             balance = $6,
+             last_known_balance = $6,
+             status = 'active',
+             updated_at = NOW()
+         WHERE id = $7
+         RETURNING ${ACCOUNT_COLS}`,
+        [keepValidLocalId, nextExternal, accountType, currency, isVirtual, nextBal, existing.id]
+      );
+    } else {
+      const assignedLoginId = await generateUniqueAccountId(isVirtual);
+      const externalLoginId = /^(ROT|DOT)/i.test(upstreamLoginId) ? '' : upstreamLoginId;
+      account = await queryOne<any>(
+        `INSERT INTO connected_accounts (
+          user_id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
+          balance, last_known_balance, balance_locked_by_admin, status, updated_at
+        ) VALUES ($1, $2, $2, $3, $4, 'deriv', $5, $6, $7, $7, FALSE, 'active', NOW())
+        RETURNING ${ACCOUNT_COLS}`,
+        [targetUserId, assignedLoginId, externalLoginId, accountType, currency, isVirtual, balance]
+      );
+    }
 
     const enc = encryptToken(String(token));
     await execute('UPDATE account_authorizations SET revoked_at = NOW() WHERE connected_account_id = $1 AND revoked_at IS NULL', [
@@ -3501,7 +3589,7 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
   }
 
   const currentAcc = await queryOne<any>(
-    'SELECT id, user_id, deriv_login_id, deriv_account_id, is_virtual, account_type, platform FROM connected_accounts WHERE id = $1',
+    'SELECT id, user_id, deriv_login_id, deriv_account_id, external_deriv_login_id, is_virtual, account_type, platform FROM connected_accounts WHERE id = $1',
     [id]
   );
   if (!currentAcc) {
@@ -3528,6 +3616,8 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
   const chosenAuth = directAuth || fallbackOAuth;
 
   const targetBucket = classifyAdminAccBucket(currentAcc.account_type, currentAcc.platform);
+  const lookupLogin = String(currentAcc.external_deriv_login_id || currentAcc.deriv_login_id || '');
+  const lookupAccount = String(currentAcc.external_deriv_login_id || currentAcc.deriv_account_id || '');
   let syncedBalance: number | null = null;
   if (chosenAuth) {
     try {
@@ -3537,8 +3627,8 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
         const list = listResp.data || listResp.accounts || [];
         const found = list.find(
           (item: any) =>
-            String(item.account_id || item.loginid || '') === String(currentAcc.deriv_login_id) ||
-            String(item.account_id || item.loginid || '') === String(currentAcc.deriv_account_id)
+            String(item.account_id || item.loginid || '') === lookupLogin ||
+            String(item.account_id || item.loginid || '') === lookupAccount
         );
         if (found && found.balance !== undefined) {
           syncedBalance = Number(found.balance);
@@ -3557,8 +3647,8 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
               const mt5List = Array.isArray(mt5Resp?.mt5_login_list) ? mt5Resp.mt5_login_list : [];
               const matchedMt5 = mt5List.find(
                 (m: any) =>
-                  String(m.login || m.display_login || '') === String(currentAcc.deriv_login_id) ||
-                  String(m.login || m.display_login || '') === String(currentAcc.deriv_account_id)
+                  String(m.login || m.display_login || '') === lookupLogin ||
+                  String(m.login || m.display_login || '') === lookupAccount
               );
               if (matchedMt5 && matchedMt5.balance !== undefined) {
                 syncedBalance = Number(matchedMt5.balance);
@@ -3576,8 +3666,8 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
         const mt5List = Array.isArray(mt5Resp?.mt5_login_list) ? mt5Resp.mt5_login_list : [];
         const matchedMt5 = mt5List.find(
           (m: any) =>
-            String(m.login || m.display_login || '') === String(currentAcc.deriv_login_id) ||
-            String(m.login || m.display_login || '') === String(currentAcc.deriv_account_id)
+            String(m.login || m.display_login || '') === lookupLogin ||
+            String(m.login || m.display_login || '') === lookupAccount
         );
         if (matchedMt5 && matchedMt5.balance !== undefined) {
           syncedBalance = Number(matchedMt5.balance);

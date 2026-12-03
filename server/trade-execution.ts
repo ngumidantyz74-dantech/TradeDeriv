@@ -176,6 +176,7 @@ const decryptedAccountCache = new Map<
       id: number;
       deriv_account_id: string;
       deriv_login_id: string;
+      external_deriv_login_id: string;
       currency: string;
       is_virtual: boolean;
       balance: number;
@@ -205,6 +206,7 @@ export async function getDecryptedAccountToken(
     id: number;
     deriv_account_id: string;
     deriv_login_id: string;
+    external_deriv_login_id: string;
     currency: string;
     is_virtual: boolean;
     balance: number;
@@ -223,13 +225,16 @@ export async function getDecryptedAccountToken(
     id: number;
     deriv_account_id: string;
     deriv_login_id: string;
+    external_deriv_login_id: string;
     currency: string;
     is_virtual: boolean;
     balance: number;
     last_known_balance: number;
     balance_locked_by_admin: boolean;
   }>(
-    `SELECT id, deriv_account_id, deriv_login_id, currency, is_virtual, balance, last_known_balance,
+    `SELECT id, deriv_account_id, deriv_login_id,
+            COALESCE(NULLIF(external_deriv_login_id, ''), deriv_login_id) as external_deriv_login_id,
+            currency, is_virtual, balance, last_known_balance,
             COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
      FROM connected_accounts
      WHERE id = $1 AND user_id = $2 AND status = 'active'`,
@@ -776,7 +781,7 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
         };
         const getOtpUrl = async () => {
           const otpResp = await derivRestRequest<any>(
-            `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+            `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
             creds.token,
             { method: 'POST' }
           );
@@ -1407,7 +1412,8 @@ async function finalizeDerivOrderSettlement(
         if (isOAuth2) {
           const balResp = await derivRestRequest<any>('/trading/v1/options/accounts', creds.token);
           const list = balResp?.data || balResp?.accounts || [];
-          const found = list.find((item: any) => String(item.account_id) === String(creds.account.deriv_login_id));
+          const lookupLogin = String(creds.account.external_deriv_login_id || creds.account.deriv_login_id);
+          const found = list.find((item: any) => String(item.account_id) === lookupLogin);
           if (found && found.balance !== undefined) fetchedBal = Number(found.balance);
         } else {
           const balResp = await derivWs.pooledRequest({
@@ -1544,7 +1550,7 @@ export async function recoverAndSettleDerivOrder(orderId: number): Promise<any |
   const socketCacheKey = `${order.user_id}:${creds.account.id}`;
   const getOtpUrl = async () => {
     const otpResp = await derivRestRequest<any>(
-      `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+      `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
       creds.token,
       { method: 'POST' }
     );
@@ -1645,7 +1651,7 @@ async function monitorDerivOpenContract(
           getOtpUrl: isOAuth2
             ? async () => {
                 const otpResp = await derivRestRequest<any>(
-                  `/trading/v1/options/accounts/${initialCreds.account.deriv_login_id}/otp`,
+                  `/trading/v1/options/accounts/${initialCreds.account.external_deriv_login_id || initialCreds.account.deriv_login_id}/otp`,
                   initialCreds.token,
                   { method: 'POST' }
                 );
@@ -1703,7 +1709,7 @@ async function monitorDerivOpenContract(
             getOtpUrl: isOAuth2
               ? async () => {
                   const otpResp = await derivRestRequest<any>(
-                    `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+                    `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
                     creds.token,
                     { method: 'POST' }
                   );
@@ -2558,7 +2564,7 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
           getOtpUrl: isOAuth2
             ? async () => {
                 const otpResp = await derivRestRequest<any>(
-                  `/trading/v1/options/accounts/${creds.account.deriv_login_id}/otp`,
+                  `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
                   creds.token,
                   { method: 'POST' }
                 );

@@ -54,6 +54,7 @@ export interface UserProfile {
   real_exchange_balances?: Record<string, number>;
   deriv_nickname: string;
   deriv_client_id: string;
+  demo_client_id?: string;
   last_login_at?: string;
   created_at: string;
 }

@@ -305,6 +305,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
       status?: string;
       role?: string;
       deriv_client_id?: string | null;
+      demo_client_id?: string | null;
       email_verified?: boolean;
     }>
   >([]);
@@ -2290,7 +2291,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             return (
                               String(c.email || '').toLowerCase().includes(q) ||
                               String(c.full_name || '').toLowerCase().includes(q) ||
-                              String(c.deriv_client_id || '').toLowerCase().includes(q)
+                              String(c.deriv_client_id || '').toLowerCase().includes(q) ||
+                              String(c.demo_client_id || '').toLowerCase().includes(q)
                             );
                           })
                           .map((c: any) => (
@@ -2734,6 +2736,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     String(u.email || '').toLowerCase().includes(q) ||
                     String(u.full_name || '').toLowerCase().includes(q) ||
                     String(u.deriv_client_id || '').toLowerCase().includes(q) ||
+                    String(u.demo_client_id || '').toLowerCase().includes(q) ||
                     String(u.phone || '').toLowerCase().includes(q)
                   );
                 })
@@ -3219,7 +3222,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     userId: uid,
                     userName: a.user_name || a.user_email || `User #${uid}`,
                     userEmail: a.user_email || '',
-                    derivClientId: a.deriv_client_id || '',
+                    derivClientId: a.deriv_client_id || a.demo_client_id || '',
                     lastLoginAt: a.last_login_at || a.updated_at || a.created_at || null,
                     realAccounts: [],
                     demoAccounts: [],
@@ -4754,7 +4757,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               return (
                 String(u.full_name || '').toLowerCase().includes(qRec) ||
                 String(u.email || '').toLowerCase().includes(qRec) ||
-                String(u.deriv_client_id || '').toLowerCase().includes(qRec)
+                String(u.deriv_client_id || '').toLowerCase().includes(qRec) ||
+                String(u.demo_client_id || '').toLowerCase().includes(qRec)
               );
             });
 
@@ -5127,6 +5131,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                       {u.email}
                                       {u.deriv_client_id ? ` · ${u.deriv_client_id}` : ''}
+                                      {u.demo_client_id ? ` / ${u.demo_client_id}` : ''}
                                     </span>
                                   </span>
                                 </span>
@@ -5869,6 +5874,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       full_name: editingUser.full_name,
                       deriv_nickname: editingUser.deriv_nickname || '',
                       deriv_client_id: editingUser.deriv_client_id || '',
+                      demo_client_id: editingUser.demo_client_id || '',
                       preferred_currency: editingUser.preferred_currency || 'USD',
                       email: editingUser.email,
                       phone: editingUser.phone ?? '',
@@ -6005,13 +6011,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Deriv Client ID</label>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Real Client ID (ROT...)</label>
                     <input
                       type="text"
                       disabled={!canManageThisUser}
                       value={editingUser.deriv_client_id || ''}
-                      onChange={(e) => setEditingUser((p: any) => ({ ...p, deriv_client_id: e.target.value }))}
-                      placeholder="e.g. CR7087887"
+                      onChange={(e) =>
+                        setEditingUser((p: any) => ({ ...p, deriv_client_id: e.target.value.toUpperCase() }))
+                      }
+                      placeholder="e.g. ROT1234567"
+                      className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Demo Client ID (DOT...)</label>
+                    <input
+                      type="text"
+                      disabled={!canManageThisUser}
+                      value={editingUser.demo_client_id || ''}
+                      onChange={(e) =>
+                        setEditingUser((p: any) => ({ ...p, demo_client_id: e.target.value.toUpperCase() }))
+                      }
+                      placeholder="e.g. DOT1234567"
                       className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num disabled:opacity-70"
                     />
                   </div>
@@ -6859,7 +6880,8 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 </h3>
                 {!activityLoading && activityData?.user && (
                   <p className="text-slate-500 dark:text-slate-400">
-                    {activityData.user.email} · {activityData.user.deriv_client_id || 'No CID'} · Status: {activityData.user.status}
+                    {activityData.user.email} · {activityData.user.deriv_client_id || 'No Real CID'}
+                    {activityData.user.demo_client_id ? ` / ${activityData.user.demo_client_id}` : ''} · Status: {activityData.user.status}
                     {activityData.user.originating_device_uid ? ` · Device: ${activityData.user.originating_device_uid}` : ''}
                     {activityData.user.assigned_admin_email ? ` · Admin: ${activityData.user.assigned_admin_email}` : ''}
                   </p>
@@ -7238,7 +7260,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     {adminActivityModal.clients.map((c: any) => (
                       <div key={c.id} className="flex items-center justify-between gap-2">
                         <span className="truncate text-slate-700 dark:text-slate-200">{c.full_name} ({c.email})</span>
-                        <span className="font-mono-num text-slate-500 dark:text-slate-400 shrink-0">{c.deriv_client_id || `#${c.id}`}</span>
+                        <span className="font-mono-num text-slate-500 dark:text-slate-400 shrink-0">
+                          {c.deriv_client_id || `#${c.id}`}
+                          {c.demo_client_id ? ` / ${c.demo_client_id}` : ''}
+                        </span>
                       </div>
                     ))}
                   </div>

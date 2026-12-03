@@ -75,7 +75,7 @@ const PROMO_SLIDES: PromoSlide[] = [
 const DxnSquareBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
   <div
     className={`${
-      size === 'sm' ? 'w-7 h-7 rounded-lg text-[8px]' : 'w-9 h-9 rounded-xl text-[10px]'
+      size === 'sm' ? 'w-8 h-8 rounded-lg text-[10px]' : 'w-10 h-10 rounded-xl text-[11px]'
     } bg-[#FF444F] text-white font-display font-black tracking-tighter flex items-center justify-center shrink-0 shadow-xs`}
     aria-hidden="true"
   >
@@ -93,7 +93,7 @@ const P2PSquareBadge: React.FC = () => (
 );
 
 const UsFlagCircleIcon: React.FC = () => (
-  <svg viewBox="0 0 28 28" className="w-7 h-7 rounded-full shrink-0 border border-slate-200 dark:border-white/15" aria-hidden="true">
+  <svg viewBox="0 0 28 28" className="w-8 h-8 rounded-full shrink-0 border border-slate-200 dark:border-white/15" aria-hidden="true">
     <clipPath id="td-us-flag-circle">
       <circle cx="14" cy="14" r="14" />
     </clipPath>
@@ -206,7 +206,7 @@ export const HomeHub: React.FC = () => {
 
     if (size === 'hero') {
       return (
-        <span className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums text-white whitespace-nowrap">
+        <span className="font-display text-[26px] sm:text-[30px] font-bold tracking-tight tabular-nums text-white whitespace-nowrap">
           {formatted} {unit}
         </span>
       );
@@ -316,7 +316,7 @@ export const HomeHub: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto">
       {/* Upper Dark Hero Block */}
-      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-3 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
+      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
             <button
@@ -519,7 +519,7 @@ export const HomeHub: React.FC = () => {
 
       {/* Explore Deriv 3x2 Circular Icon Grid matching Screenshots */}
       <section className="px-4 sm:px-8 mt-6">
-        <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-4">
+        <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
           Explore {appName === 'DERIV' ? 'Deriv' : appName}
         </h2>
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-y-5 gap-x-4">
@@ -537,7 +537,7 @@ export const HomeHub: React.FC = () => {
             },
             {
               label: 'TradingView',
-              badge: <TradingViewBadge />,
+              badge: <TradingViewBadge size="sm" />,
               action: () => setActiveTab('mt5-tv'),
             },
             {
@@ -552,7 +552,7 @@ export const HomeHub: React.FC = () => {
             },
             {
               label: 'More',
-              badge: <MoreDotsBadge />,
+              badge: <MoreDotsBadge size="sm" />,
               action: () => setMoreOpen(true),
             },
           ].map((tile) => (
@@ -628,7 +628,7 @@ export const HomeHub: React.FC = () => {
                 {['DXN', 'BTC', 'ETH', 'SOL'].map((tag) => (
                   <span
                     key={tag}
-                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                    className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]"
                   >
                     {tag}
                   </span>
@@ -668,7 +668,7 @@ export const HomeHub: React.FC = () => {
                 {['MT5', 'Gold', 'Silver', 'Copper'].map((tag) => (
                   <span
                     key={tag}
-                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                    className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]"
                   >
                     {tag}
                   </span>
@@ -714,7 +714,7 @@ export const HomeHub: React.FC = () => {
                 {['US Tech', 'US 500'].map((tag) => (
                   <span
                     key={tag}
-                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                    className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]"
                   >
                     {tag}
                   </span>
@@ -751,7 +751,7 @@ export const HomeHub: React.FC = () => {
                 {['MT5', 'Zero Pip'].map((tag) => (
                   <span
                     key={tag}
-                    className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-white/10 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                    className="px-2 py-0.5 rounded bg-[#E5E7EB] dark:bg-[#272B36] text-[10px] font-medium text-[#374151] dark:text-[#C7CDD6]"
                   >
                     {tag}
                   </span>
@@ -836,7 +836,7 @@ export const HomeHub: React.FC = () => {
                   <UsFlagCircleIcon />
                   <span className="text-[14px] font-medium text-[#111319] dark:text-white">US Dollar</span>
                 </div>
-                <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                <span className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white shrink-0">
                   {formatBreakdownMoney(mainUsdBal)}
                 </span>
               </button>
@@ -857,7 +857,7 @@ export const HomeHub: React.FC = () => {
                     <Mt5Badge variant="STD" size="sm" />
                     <span className="text-[14px] font-medium text-[#111319] dark:text-white">CFDs | Standard</span>
                   </div>
-                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                  <span className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white shrink-0">
                     {formatBreakdownMoney(mt5StdBal)}
                   </span>
                 </button>
@@ -875,7 +875,7 @@ export const HomeHub: React.FC = () => {
                       <Mt5Badge variant="SWF" size="sm" />
                       <span className="text-[14px] font-medium text-[#111319] dark:text-white">Swap-Free</span>
                     </div>
-                    <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                    <span className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white shrink-0">
                       {formatBreakdownMoney(mt5GoldBal)}
                     </span>
                   </button>
@@ -893,7 +893,7 @@ export const HomeHub: React.FC = () => {
                     <OptionsSquareBadge size="sm" />
                     <span className="text-[14px] font-medium text-[#111319] dark:text-white">Options</span>
                   </div>
-                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                  <span className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white shrink-0">
                     {formatBreakdownMoney(optionsBal)}
                   </span>
                 </button>
@@ -910,7 +910,7 @@ export const HomeHub: React.FC = () => {
                     <DxnSquareBadge size="sm" />
                     <span className="text-[14px] font-medium text-[#111319] dark:text-white">Crypto</span>
                   </div>
-                  <span className="text-[14px] font-medium tabular-nums text-[#111319] dark:text-white shrink-0">
+                  <span className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white shrink-0">
                     {formatBreakdownMoney(exchangeUsdt, 'USDT')}
                   </span>
                 </button>

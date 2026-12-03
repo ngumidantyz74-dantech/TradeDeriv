@@ -12,13 +12,14 @@ import {
   logSecurityEvent,
   getSetting,
 } from '../db.ts';
-import { encryptToken, decryptToken, generateCodeVerifier, sha256Base64Url, randomId, maskClientId } from '../crypto.ts';
+import { encryptToken, decryptToken, generateCodeVerifier, sha256Base64Url, randomId } from '../crypto.ts';
 import { hashPasswordArgon2id } from '../password-hash.ts';
 import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { derivWs, derivRestRequest, getActiveDerivAppId, OtpDerivClient } from '../deriv-client.ts';
 import { getDecryptedAccountToken } from '../trade-execution.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
+import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
 
 const router = Router();
 const usedStateJtis = new Map<string, number>();
@@ -31,7 +32,7 @@ router.use((_req, res, next) => {
 });
 
 const USER_PROFILE_COLS =
-  "id, email, full_name, phone, country, role, status, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, virtual_workspace_balance, deriv_nickname, deriv_client_id, last_login_at, updated_at, created_at";
+  "id, email, full_name, phone, country, role, status, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, virtual_workspace_balance, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at";
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')
@@ -139,45 +140,90 @@ async function upsertDerivAccountForUser(params: {
   scopes: string;
   preserveExistingBalances: boolean;
 }): Promise<number> {
-  const row = await queryOne<{ id: number; last_known_balance: number; balance_locked_by_admin: boolean }>(
-    `INSERT INTO connected_accounts (
-      user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
-      balance, last_known_balance, balance_locked_by_admin, status, scopes, updated_at
-    ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $7, FALSE, 'active', $8, NOW())
-    ON CONFLICT (user_id, deriv_login_id) DO UPDATE SET
-      deriv_account_id = EXCLUDED.deriv_login_id,
-      account_type = EXCLUDED.account_type,
-      platform = EXCLUDED.platform,
-      currency = EXCLUDED.currency,
-      is_virtual = EXCLUDED.is_virtual,
-      balance = CASE
-        WHEN COALESCE(connected_accounts.balance_locked_by_admin, FALSE) = TRUE OR $9 = TRUE
-          THEN connected_accounts.last_known_balance
-        ELSE EXCLUDED.last_known_balance
-      END,
-      last_known_balance = CASE
-        WHEN COALESCE(connected_accounts.balance_locked_by_admin, FALSE) = TRUE OR $9 = TRUE
-          THEN connected_accounts.last_known_balance
-        ELSE EXCLUDED.last_known_balance
-      END,
-      status = 'active',
-      scopes = EXCLUDED.scopes,
-      updated_at = NOW()
-    RETURNING id, last_known_balance, balance_locked_by_admin`,
-    [
-      params.userId,
-      params.derivLoginId,
-      params.accountType,
-      params.platform,
-      params.currency,
-      params.isVirtual,
-      params.balance,
-      params.scopes,
-      params.preserveExistingBalances,
-    ]
-  );
+  const incomingRaw = String(params.derivLoginId || '').trim();
+  const expectedPrefix = params.isVirtual ? 'DOT' : 'ROT';
+  const existing = incomingRaw
+    ? await queryOne<{
+        id: number;
+        deriv_login_id: string;
+        external_deriv_login_id: string | null;
+        last_known_balance: number;
+        balance_locked_by_admin: boolean;
+      }>(
+        `SELECT id, deriv_login_id, external_deriv_login_id, last_known_balance,
+                COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin
+         FROM connected_accounts
+         WHERE user_id = $1 AND (external_deriv_login_id = $2 OR deriv_login_id = $2)
+         ORDER BY id ASC LIMIT 1`,
+        [params.userId, incomingRaw]
+      )
+    : null;
 
-  const accountId = Number(row!.id);
+  let accountId: number;
+  if (existing) {
+    const keepValidLocalId = isValidPrefixedId(existing.deriv_login_id, expectedPrefix)
+      ? String(existing.deriv_login_id).trim().toUpperCase()
+      : await generateUniqueAccountId(params.isVirtual);
+    const nextExternal =
+      String(existing.external_deriv_login_id || '').trim() ||
+      (/^(ROT|DOT)/i.test(incomingRaw) ? '' : incomingRaw);
+    const keepBal = Boolean(existing.balance_locked_by_admin) || params.preserveExistingBalances;
+    const nextBal = keepBal ? Number(existing.last_known_balance ?? 0) : params.balance;
+
+    await execute(
+      `UPDATE connected_accounts
+       SET deriv_login_id = $1,
+           deriv_account_id = $1,
+           external_deriv_login_id = $2,
+           account_type = $3,
+           platform = $4,
+           currency = $5,
+           is_virtual = $6,
+           balance = $7,
+           last_known_balance = $7,
+           status = 'active',
+           scopes = $8,
+           updated_at = NOW()
+       WHERE id = $9`,
+      [
+        keepValidLocalId,
+        nextExternal,
+        params.accountType,
+        params.platform,
+        params.currency,
+        params.isVirtual,
+        nextBal,
+        params.scopes,
+        existing.id,
+      ]
+    );
+    accountId = Number(existing.id);
+  } else {
+    const nextLocalId = isValidPrefixedId(incomingRaw, expectedPrefix)
+      ? incomingRaw.toUpperCase()
+      : await generateUniqueAccountId(params.isVirtual);
+    const nextExternal = /^(ROT|DOT)/i.test(incomingRaw) ? '' : incomingRaw;
+    const row = await queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (
+        user_id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
+        balance, last_known_balance, balance_locked_by_admin, status, scopes, updated_at
+      ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $8, FALSE, 'active', $9, NOW())
+      RETURNING id`,
+      [
+        params.userId,
+        nextLocalId,
+        nextExternal,
+        params.accountType,
+        params.platform,
+        params.currency,
+        params.isVirtual,
+        params.balance,
+        params.scopes,
+      ]
+    );
+    accountId = Number(row!.id);
+  }
+
   const enc = encryptToken(params.token);
 
   await execute(
@@ -407,7 +453,15 @@ async function syncDerivProfileOnExistingUser(
   const shouldUpdateCountry = Boolean(normalizedCountry && !currentCountry);
 
   const incomingNick = String(profile.nickname || '').trim();
-  const incomingClientId = profile.clientId ? maskClientId(profile.clientId) : '';
+  const hasValidRealId = isValidPrefixedId(userRow.deriv_client_id, 'ROT');
+  const hasValidDemoId = isValidPrefixedId(userRow.demo_client_id, 'DOT');
+  let nextRealClientId = '';
+  let nextDemoClientId = '';
+  if (!hasValidRealId || !hasValidDemoId) {
+    const generated = await generateUniqueUserClientIds();
+    if (!hasValidRealId) nextRealClientId = generated.realClientId;
+    if (!hasValidDemoId) nextDemoClientId = generated.demoClientId;
+  }
 
   const fresh = await queryOne<any>(
     `UPDATE users SET
@@ -416,16 +470,18 @@ async function syncDerivProfileOnExistingUser(
       country = CASE WHEN $3 <> '' THEN $3 ELSE country END,
       deriv_nickname = COALESCE(NULLIF($4, ''), deriv_nickname),
       deriv_client_id = COALESCE(NULLIF($5, ''), deriv_client_id),
+      demo_client_id = COALESCE(NULLIF($6, ''), demo_client_id),
       last_login_at = NOW(),
       updated_at = NOW()
-     WHERE id = $6
+     WHERE id = $7
      RETURNING ${USER_PROFILE_COLS}`,
     [
       shouldUpdateName ? incomingName : '',
       shouldUpdatePhone ? incomingPhone : '',
       shouldUpdateCountry ? normalizedCountry! : '',
       incomingNick,
-      !String(userRow.deriv_client_id || '').trim() ? incomingClientId : '',
+      nextRealClientId,
+      nextDemoClientId,
       userRow.id,
     ]
   );
@@ -471,13 +527,14 @@ async function ensureUserFromDerivProfile(profile: {
     }
   }
 
-  // 2) Check if any deriv_login_id already exists in connected_accounts for a non-admin trader
+  // 2) Check if any deriv_login_id or external_deriv_login_id already exists in connected_accounts for a non-admin trader
   const loginIds = (profile.loginIds || []).filter(Boolean);
   if (loginIds.length > 0) {
     const existingConn = await queryOne<{ user_id: number }>(
       `SELECT ca.user_id FROM connected_accounts ca
        JOIN users u ON ca.user_id = u.id
-       WHERE ca.deriv_login_id = ANY($1::text[]) AND u.role NOT IN ('owner', 'admin')
+       WHERE (ca.external_deriv_login_id = ANY($1::text[]) OR ca.deriv_login_id = ANY($1::text[]))
+         AND u.role NOT IN ('owner', 'admin')
        LIMIT 1`,
       [loginIds]
     );
@@ -538,9 +595,10 @@ async function ensureUserFromDerivProfile(profile: {
     mt5_gold: 0,
     exchange_usdt: 0,
   });
+  const { realClientId, demoClientId } = await generateUniqueUserClientIds();
   const created = await queryOne<any>(
-    `INSERT INTO users (email, password_hash, full_name, phone, country, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_nickname, deriv_client_id, last_login_at)
-     VALUES ($1, $2, $3, $4, $5, 'user', 'active', TRUE, $6, $7, $8, $9, $10, NOW())
+    `INSERT INTO users (email, password_hash, full_name, phone, country, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at)
+     VALUES ($1, $2, $3, $4, $5, 'user', 'active', TRUE, $6, $7, $8, $9, $10, $11, NOW())
      RETURNING ${USER_PROFILE_COLS}`,
     [
       cleanEmail,
@@ -552,7 +610,8 @@ async function ensureUserFromDerivProfile(profile: {
       initialRealWallets,
       initialDemoWallets,
       profile.nickname || '',
-      maskClientId(profile.clientId || randomId(8)),
+      realClientId,
+      demoClientId,
     ]
   );
 
@@ -641,13 +700,21 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
         loginIds: entries.map((e) => e.acct),
       });
 
-      const existingAccRows = await query<{ deriv_login_id: string; balance_locked_by_admin: boolean }>(
-        'SELECT deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
+      const existingAccRows = await query<{
+        deriv_login_id: string;
+        external_deriv_login_id: string | null;
+        balance_locked_by_admin: boolean;
+      }>(
+        'SELECT deriv_login_id, external_deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
         [session.user.id]
       );
-      const lockedLoginIds = new Set(
-        existingAccRows.filter((r) => Boolean(r.balance_locked_by_admin)).map((r) => String(r.deriv_login_id))
-      );
+      const lockedLoginIds = new Set<string>();
+      for (const r of existingAccRows) {
+        if (Boolean(r.balance_locked_by_admin)) {
+          if (r.deriv_login_id) lockedLoginIds.add(String(r.deriv_login_id));
+          if (r.external_deriv_login_id) lockedLoginIds.add(String(r.external_deriv_login_id));
+        }
+      }
       const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(session.user.id);
 
       const syncedAccountsLog: Array<{ loginId: string; isVirtual: boolean; balance: number; locked: boolean }> = [];
@@ -926,13 +993,21 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       preferredUserId: verifierJson.userId,
     });
 
-    const lockedRows = await query<{ deriv_login_id: string; balance_locked_by_admin: boolean }>(
-      'SELECT deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
+    const lockedRows = await query<{
+      deriv_login_id: string;
+      external_deriv_login_id: string | null;
+      balance_locked_by_admin: boolean;
+    }>(
+      'SELECT deriv_login_id, external_deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
       [session.user.id]
     );
-    const lockedLoginIds = new Set(
-      lockedRows.filter((r) => Boolean(r.balance_locked_by_admin)).map((r) => String(r.deriv_login_id))
-    );
+    const lockedLoginIds = new Set<string>();
+    for (const r of lockedRows) {
+      if (Boolean(r.balance_locked_by_admin)) {
+        if (r.deriv_login_id) lockedLoginIds.add(String(r.deriv_login_id));
+        if (r.external_deriv_login_id) lockedLoginIds.add(String(r.external_deriv_login_id));
+      }
+    }
     const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(session.user.id);
 
     const syncedAccountsLog: Array<{ loginId: string; isVirtual: boolean; balance: number; locked: boolean }> = [];
@@ -1009,13 +1084,21 @@ router.post('/deriv/oauth/exchange', requireDb, requireAuth, async (req: AuthReq
       return;
     }
 
-    const existingAccRows = await query<{ deriv_login_id: string; balance_locked_by_admin: boolean }>(
-      'SELECT deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
+    const existingAccRows = await query<{
+      deriv_login_id: string;
+      external_deriv_login_id: string | null;
+      balance_locked_by_admin: boolean;
+    }>(
+      'SELECT deriv_login_id, external_deriv_login_id, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin FROM connected_accounts WHERE user_id = $1',
       [req.user!.id]
     );
-    const lockedLoginIds = new Set(
-      existingAccRows.filter((r) => Boolean(r.balance_locked_by_admin)).map((r) => String(r.deriv_login_id))
-    );
+    const lockedLoginIds = new Set<string>();
+    for (const r of existingAccRows) {
+      if (Boolean(r.balance_locked_by_admin)) {
+        if (r.deriv_login_id) lockedLoginIds.add(String(r.deriv_login_id));
+        if (r.external_deriv_login_id) lockedLoginIds.add(String(r.external_deriv_login_id));
+      }
+    }
     const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(req.user!.id);
 
     for (const a of accounts) {
@@ -1094,21 +1177,24 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
       return;
     }
 
-    let derivLoginId = `CR${randomId(3).toUpperCase()}`;
+    let derivLoginId = '';
     let currency = 'USD';
     let balance = 0;
-    let isVirtual = false;
+    let isVirtual = isVirtualDerivAccount('', label || '', false);
 
     const authResp = await derivWs.requestWithToken(String(token), { balance: 1 }, 6000);
     if (authResp?.balance) {
-      derivLoginId = String(authResp.balance.loginid || derivLoginId);
+      derivLoginId = String(authResp.balance.loginid || '');
       currency = String(authResp.balance.currency || 'USD');
       balance = Number(authResp.balance.balance || 0);
       isVirtual = isVirtualDerivAccount(derivLoginId, label || '', Boolean(authResp.balance.is_virtual));
     }
+    if (!derivLoginId) {
+      derivLoginId = await generateUniqueAccountId(isVirtual);
+    }
 
     const alreadyExists = await queryOne<{ id: number }>(
-      'SELECT id FROM connected_accounts WHERE user_id = $1 AND deriv_login_id = $2',
+      'SELECT id FROM connected_accounts WHERE user_id = $1 AND (external_deriv_login_id = $2 OR deriv_login_id = $2)',
       [req.user!.id, derivLoginId]
     );
 
@@ -1146,26 +1232,28 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
     await bindClientToVerifiedRequestDevice(req, req.user!.id, 'deriv_pat_connect').catch(() => {});
     invalidateAuthUserCache(req.user!.id);
 
-    const user = await queryOne<{ email: string; full_name: string }>('SELECT email, full_name FROM users WHERE id = $1', [
-      req.user!.id,
-    ]);
-    if (user) {
-      await sendTransactionalEmail({
-        to: user.email,
-        toName: user.full_name,
-        template: 'connection_status',
-        subject: `Deriv Account ${derivLoginId} Connected`,
-        htmlContent: `<p>Your Deriv account <strong>${escapeHtml(derivLoginId)}</strong> (${escapeHtml(currency)}) has been linked to TradeDeriv.</p>`,
-      });
-    }
-
-    const account = await queryOne(
+    const account = await queryOne<any>(
       `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
               last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
               status, scopes, updated_at
        FROM connected_accounts WHERE id = $1`,
       [id]
     );
+
+    const user = await queryOne<{ email: string; full_name: string }>('SELECT email, full_name FROM users WHERE id = $1', [
+      req.user!.id,
+    ]);
+    const displayAccountId = String(account?.deriv_login_id || derivLoginId);
+    if (user) {
+      await sendTransactionalEmail({
+        to: user.email,
+        toName: user.full_name,
+        template: 'connection_status',
+        subject: `Deriv Account ${displayAccountId} Connected`,
+        htmlContent: `<p>Your Deriv account <strong>${escapeHtml(displayAccountId)}</strong> (${escapeHtml(currency)}) has been linked to TradeDeriv.</p>`,
+      });
+    }
+
     res.json({ account });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to connect Deriv token' });
@@ -1175,7 +1263,7 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
 router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const sync = req.query.sync === '1';
   const rows = await query<any>(
-    `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
+    `SELECT id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
             last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
             status, scopes, updated_at
      FROM connected_accounts WHERE user_id = $1 ORDER BY id ASC`,
@@ -1200,7 +1288,8 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
         if (rawTok.startsWith('ory_at_')) {
           const listResp = await derivRestRequest<any>('/trading/v1/options/accounts', rawTok);
           const list = listResp.data || listResp.accounts || [];
-          const found = list.find((item: any) => String(item.account_id) === acc.deriv_login_id);
+          const lookupLogin = String(acc.external_deriv_login_id || acc.deriv_login_id || '');
+          const found = list.find((item: any) => String(item.account_id || item.loginid || '') === lookupLogin);
           if (found) {
             const liveBal = Number(found.balance);
             acc.balance = liveBal;
