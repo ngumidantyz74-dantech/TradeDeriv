@@ -80,7 +80,7 @@ const StandaloneQuantumLogin: React.FC = () => {
         throw new Error('Authentication failed');
       }
       await loginWithToken(res.token);
-      showToast('Signed in to Quantum Analyser', 'success');
+      showToast('Signed in to DQI Analyser', 'success');
     } catch (err) {
       setErrMsg(sanitizeUiError(err, 'Invalid email or password'));
     } finally {
@@ -92,24 +92,20 @@ const StandaloneQuantumLogin: React.FC = () => {
     <div className="min-h-screen bg-[#0B0E14] text-white flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-xl bg-[#12161F] border border-[#222938] p-7 shadow-2xl space-y-6">
         <div className="flex items-center gap-3.5">
-          <svg viewBox="0 0 40 40" className="w-9 h-9 shrink-0" fill="none" aria-hidden="true">
-            <path d="M31.5 29.5A14 14 0 1 1 34 20" stroke="#FF444F" strokeWidth="3.2" strokeLinecap="round" />
-            <rect x="13" y="21" width="3.5" height="10" rx="1.2" fill="#FF444F" />
-            <rect x="18.5" y="15" width="3.5" height="16" rx="1.2" fill="#FF444F" />
-            <rect x="24" y="10" width="3.5" height="21" rx="1.2" fill="#FF444F" />
-            <circle cx="31" cy="27.5" r="2.8" fill="#FF444F" />
-          </svg>
+          <div className="w-10 h-10 rounded-xl bg-[#0F172A] border border-[#10B981]/40 shadow-[0_0_20px_rgba(16,185,129,0.25)] flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
+              <circle cx="18" cy="18" r="13" stroke="#10B981" strokeWidth="2" strokeDasharray="6 4" />
+              <circle cx="18" cy="18" r="7" stroke="#38BDF8" strokeWidth="1.8" />
+              <circle cx="18" cy="18" r="2.5" fill="#FACC15" />
+            </svg>
+          </div>
           <div>
             <h1 className="font-display text-xl font-bold leading-tight text-white">
-              Quantum Analyser
+              DQI Analyser
             </h1>
-            <p className="text-xs text-[#94A3B8] italic">Deriv Options Analyser</p>
+            <p className="text-xs text-[#94A3B8]">Automated Market Scanner</p>
           </div>
         </div>
-
-        <p className="text-xs text-[#CBD5E1]">
-          Sign in with your account credentials to launch the standalone Quantum Analyser &amp; Deriv Bot terminal.
-        </p>
 
         {errMsg && (
           <div className="rounded-lg bg-[#FF444F]/15 border border-[#FF444F]/40 px-3.5 py-2.5 text-xs text-[#FF6B74] font-semibold">
@@ -126,7 +122,7 @@ const StandaloneQuantumLogin: React.FC = () => {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-sm text-white outline-none focus:border-[#FF444F]"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-sm text-white outline-none focus:border-[#10B981]"
             />
           </div>
           <div>
@@ -137,15 +133,15 @@ const StandaloneQuantumLogin: React.FC = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter password"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-sm text-white outline-none focus:border-[#FF444F]"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-sm text-white outline-none focus:border-[#10B981]"
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 rounded-lg bg-[#FF444F] hover:bg-[#E63946] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+            className="w-full py-3 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
           >
-            {submitting ? 'Signing in...' : 'Sign in to Quantum Analyser'}
+            {submitting ? 'Signing in...' : 'Sign in'}
           </button>
         </form>
       </div>
@@ -246,9 +242,9 @@ const MainRouter: React.FC = () => {
       return (
         <div className="min-h-screen w-full bg-[#0B0E14] text-white flex items-center justify-center select-none">
           <div className="flex items-center gap-3">
-            <span className="w-3 h-3 rounded-full bg-[#FF444F] animate-pulse" />
+            <span className="w-3 h-3 rounded-full bg-[#10B981] shadow-[0_0_12px_rgba(16,185,129,0.75)] animate-pulse" />
             <span className="font-display text-xl font-bold tracking-tight text-white">
-              Quantum Analyser
+              DQI Analyser
             </span>
           </div>
         </div>
@@ -271,7 +267,7 @@ const MainRouter: React.FC = () => {
       <div className="min-h-screen bg-[#0B0E14] text-white flex items-center justify-center p-6">
         <div className="text-center space-y-2">
           <h1 className="font-display text-2xl font-bold text-white">404 — Not Found</h1>
-          <p className="text-sm text-[#94A3B8]">This page is not available on Quantum Analyser.</p>
+          <p className="text-sm text-[#94A3B8]">Page not found.</p>
         </div>
       </div>
     );

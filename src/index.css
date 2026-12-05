@@ -212,6 +212,64 @@
   animation: promo-tv-counter 4.4s ease-in-out infinite;
 }
 
+@keyframes dqi-radar-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dqi-radar-counter {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes dqi-core-breathe {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes dqi-beam-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.animate-dqi-spin {
+  animation: dqi-radar-spin 6s linear infinite;
+}
+
+.animate-dqi-spin-fast {
+  animation: dqi-radar-spin 2.2s linear infinite;
+}
+
+.animate-dqi-counter {
+  animation: dqi-radar-counter 4.5s linear infinite;
+}
+
+.animate-dqi-breathe {
+  animation: dqi-core-breathe 2.4s ease-in-out infinite;
+}
+
+.animate-dqi-beam {
+  animation: dqi-beam-sweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .android-toast-card {
     transition: none !important;
@@ -222,7 +280,12 @@
   .animate-promo-tile-front,
   .animate-promo-tag,
   .animate-promo-tv-left,
-  .animate-promo-tv-right {
+  .animate-promo-tv-right,
+  .animate-dqi-spin,
+  .animate-dqi-spin-fast,
+  .animate-dqi-counter,
+  .animate-dqi-breathe,
+  .animate-dqi-beam {
     animation: none !important;
   }
 }
