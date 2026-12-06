@@ -26,6 +26,7 @@ import {
   AntChartGraphic,
   DerivExchangeTagsGraphic,
   TradingViewPairGraphic,
+  AiAnalysisGraphic,
   DxnCandlesGraphic,
 } from '../components/DerivBadges';
 import { DepositSheet, TransferScreen } from '../components/CashierFlows';
@@ -36,8 +37,11 @@ type PromoSlide = {
   desc: string;
   symbol?: string;
   tab: 'mt5-tv' | 'cfds' | 'exchange' | 'options';
-  kind: 'ant' | 'crash' | 'dxn' | 'tradingview';
+  kind: 'ant' | 'crash' | 'dxn' | 'tradingview' | 'ai';
 };
+
+const PROMO_SLIDE_DURATION_MS = 4500;
+const PROMO_SLIDE_GAP_PX = 12;
 
 const PROMO_SLIDES: PromoSlide[] = [
   {
@@ -69,6 +73,14 @@ const PROMO_SLIDES: PromoSlide[] = [
     symbol: '1HZ100V',
     tab: 'mt5-tv',
     kind: 'tradingview',
+  },
+  {
+    id: 'ai-analysis',
+    title: 'AI market analysis',
+    desc: 'Get AI-powered insights on Gold, BTC, Silver, ETH, and more.',
+    symbol: 'frxXAUUSD',
+    tab: 'mt5-tv',
+    kind: 'ai',
   },
 ];
 
@@ -137,25 +149,114 @@ export const HomeHub: React.FC = () => {
   } = useApp();
 
   const appName = publicSettings.branding?.appName || 'DERIV';
-  const [promoDismissed, setPromoDismissed] = useState(false);
+  const [dismissedPromoIds, setDismissedPromoIds] = useState<string[]>([]);
   const [promoIdx, setPromoIdx] = useState(0);
-  const [promoPaused, setPromoPaused] = useState(false);
+  const [promoProgress, setPromoProgress] = useState(0);
+  const [promoHovered, setPromoHovered] = useState(false);
+  const [isDraggingPromo, setIsDraggingPromo] = useState(false);
+  const [dragOffset, setDragOffset] = useState(0);
+  const [carouselWidth, setCarouselWidth] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [totalValueOpen, setTotalValueOpen] = useState(false);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const highlightsRef = useRef<HTMLDivElement | null>(null);
-  const promoTouchStartX = useRef<number | null>(null);
+  const carouselViewportRef = useRef<HTMLDivElement | null>(null);
+  const promoElapsedRef = useRef(0);
+  const promoDragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastDx: number;
+    movedBeyondTap: boolean;
+    slideId: string | null;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastDx: 0,
+    movedBeyondTap: false,
+    slideId: null,
+  });
 
-  // Auto-advance promo slides automatically
+  const visiblePromoSlides = PROMO_SLIDES.filter((s) => !dismissedPromoIds.includes(s.id));
+  const safePromoIdx =
+    visiblePromoSlides.length > 0 ? Math.min(promoIdx, visiblePromoSlides.length - 1) : 0;
+
+  // Measure carousel viewport width for peeking edge geometry
   useEffect(() => {
-    if (promoDismissed || promoPaused) return;
-    const id = setInterval(() => {
-      setPromoIdx((prev) => (prev + 1) % PROMO_SLIDES.length);
-    }, 4200);
-    return () => clearInterval(id);
-  }, [promoDismissed, promoPaused]);
+    const el = carouselViewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setCarouselWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [visiblePromoSlides.length]);
+
+  // Smooth requestAnimationFrame 4500ms progress timer
+  useEffect(() => {
+    if (visiblePromoSlides.length <= 1 || promoHovered || isDraggingPromo) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const step = (now: number) => {
+      const delta = Math.max(0, now - lastTs);
+      lastTs = now;
+      promoElapsedRef.current += delta;
+
+      if (promoElapsedRef.current >= PROMO_SLIDE_DURATION_MS) {
+        promoElapsedRef.current = 0;
+        setPromoProgress(0);
+        setPromoIdx((prev) => (prev + 1) % visiblePromoSlides.length);
+        return;
+      }
+
+      setPromoProgress((promoElapsedRef.current / PROMO_SLIDE_DURATION_MS) * 100);
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [visiblePromoSlides.length, safePromoIdx, promoHovered, isDraggingPromo]);
+
+  const jumpToPromoSlide = (nextIdx: number) => {
+    if (visiblePromoSlides.length === 0) return;
+    const normalized = ((nextIdx % visiblePromoSlides.length) + visiblePromoSlides.length) % visiblePromoSlides.length;
+    promoElapsedRef.current = 0;
+    setPromoProgress(0);
+    setPromoIdx(normalized);
+  };
+
+  const handleOpenPromoSlide = (slide: PromoSlide) => {
+    if (slide.symbol) setSelectedSymbol(slide.symbol);
+    setActiveTab(slide.tab);
+  };
+
+  const handleDismissPromo = (slideId: string) => {
+    const nextList = visiblePromoSlides.filter((s) => s.id !== slideId);
+    setDismissedPromoIds((prev) => (prev.includes(slideId) ? prev : [...prev, slideId]));
+    promoElapsedRef.current = 0;
+    setPromoProgress(0);
+    if (nextList.length > 0 && promoIdx >= nextList.length) {
+      setPromoIdx(nextList.length - 1);
+    }
+  };
+
+  const promoOuterPadding = carouselWidth >= 640 ? 24 : 16;
+  const promoSlideWidth =
+    carouselWidth > 0 ? Math.max(260, carouselWidth - promoOuterPadding * 2) : 0;
+  const promoTranslateX =
+    promoSlideWidth > 0
+      ? -(safePromoIdx * (promoSlideWidth + PROMO_SLIDE_GAP_PX)) + dragOffset
+      : dragOffset;
 
   // Home balance & trading accounts ALWAYS display Real accounts separated from Demo
   const {
@@ -400,107 +501,224 @@ export const HomeHub: React.FC = () => {
         </div>
       </section>
 
-      {/* Auto-sliding Promo Carousel matching Screenshots */}
-      {!promoDismissed && (
-        <section
-          className="px-4 sm:px-8 mt-5"
-          onMouseEnter={() => setPromoPaused(true)}
-          onMouseLeave={() => setPromoPaused(false)}
-          onTouchStart={(e) => {
-            setPromoPaused(true);
-            promoTouchStartX.current = e.touches[0]?.clientX ?? null;
-          }}
-          onTouchEnd={(e) => {
-            const startX = promoTouchStartX.current;
-            const endX = e.changedTouches[0]?.clientX ?? null;
-            if (startX !== null && endX !== null) {
-              const delta = endX - startX;
-              if (Math.abs(delta) > 36) {
-                setPromoIdx((prev) =>
-                  delta < 0
-                    ? (prev + 1) % PROMO_SLIDES.length
-                    : (prev - 1 + PROMO_SLIDES.length) % PROMO_SLIDES.length
-                );
-              }
-            }
-            promoTouchStartX.current = null;
-            setPromoPaused(false);
-          }}
-        >
-          <div className="relative rounded-2xl overflow-hidden border border-white/[0.06] shadow-sm">
+      {/* Production Promo Carousel with Peeking Edges, Pointer Drag & RAF Progress */}
+      <section className="mt-5">
+        {visiblePromoSlides.length === 0 ? (
+          <div className="px-4 sm:px-6">
+            <div className="bg-[#F4F5F7] dark:bg-[#181B22] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 border border-slate-200/70 dark:border-white/[0.06]">
+              <span className="text-[12.5px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                Promotions hidden
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  promoElapsedRef.current = 0;
+                  setPromoProgress(0);
+                  setPromoIdx(0);
+                  setDismissedPromoIds([]);
+                }}
+                className="text-[12.5px] font-semibold text-[#181C25] dark:text-white hover:underline cursor-pointer"
+              >
+                Show promotions
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
             <div
-              className="flex transition-transform duration-500 ease-out"
-              style={{ transform: `translateX(-${promoIdx * 100}%)` }}
-            >
-              {PROMO_SLIDES.map((slide) => (
-                <button
-                  key={slide.id}
-                  type="button"
-                  onClick={() => {
-                    if (slide.symbol) setSelectedSymbol(slide.symbol);
-                    setActiveTab(slide.tab);
-                  }}
-                  className={`w-full shrink-0 min-h-[104px] sm:min-h-[116px] text-white px-4 py-4 pr-10 sm:px-6 sm:py-5 sm:pr-12 text-left flex items-center justify-between gap-3 sm:gap-5 cursor-pointer ${
-                    slide.kind === 'dxn'
-                      ? 'bg-gradient-to-r from-[#340E15] via-[#200C12] to-[#13161D]'
-                      : 'bg-[#181B22]'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1 pr-1">
-                    <div className="flex items-center gap-2">
-                      {slide.kind === 'dxn' && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#FF444F] text-white text-[9px] font-black tracking-tight shrink-0">
-                          DXN
-                        </span>
-                      )}
-                      <h3 className="font-display text-[15px] sm:text-[16px] font-bold text-white leading-snug">
-                        {slide.title}
-                      </h3>
-                    </div>
-                    <p className="text-[12px] sm:text-[13px] text-[#A2AAB7] mt-1 leading-snug max-w-xl">
-                      {slide.desc}
-                    </p>
-                  </div>
+              ref={carouselViewportRef}
+              onMouseEnter={() => setPromoHovered(true)}
+              onMouseLeave={() => setPromoHovered(false)}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                const targetEl = e.target as HTMLElement | null;
+                if (targetEl?.closest('[data-promo-dismiss="true"]')) return;
+                const cardEl = targetEl?.closest('[data-promo-slide-id]') as HTMLElement | null;
+                promoDragRef.current = {
+                  active: true,
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  lastDx: 0,
+                  movedBeyondTap: false,
+                  slideId: cardEl?.getAttribute('data-promo-slide-id') || null,
+                };
+                setIsDraggingPromo(true);
+                setDragOffset(0);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore unsupported pointer capture
+                }
+              }}
+              onPointerMove={(e) => {
+                const st = promoDragRef.current;
+                if (!st.active || st.pointerId !== e.pointerId) return;
+                const dx = e.clientX - st.startX;
+                const dy = e.clientY - st.startY;
+                if (Math.abs(dx) >= 6 || Math.abs(dy) >= 6) {
+                  st.movedBeyondTap = true;
+                }
+                st.lastDx = dx;
+                setDragOffset(dx);
+              }}
+              onPointerUp={(e) => {
+                const st = promoDragRef.current;
+                if (!st.active || st.pointerId !== e.pointerId) return;
+                const dx = e.clientX - st.startX;
+                const totalMovement = Math.hypot(dx, e.clientY - st.startY);
+                promoDragRef.current.active = false;
+                promoDragRef.current.pointerId = null;
+                setIsDraggingPromo(false);
+                setDragOffset(0);
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
 
-                  {slide.kind === 'ant' ? (
-                    <AntChartGraphic />
-                  ) : slide.kind === 'dxn' ? (
-                    <DerivExchangeTagsGraphic />
-                  ) : slide.kind === 'tradingview' ? (
-                    <TradingViewPairGraphic />
-                  ) : (
-                    <CrashBoomGraphic />
-                  )}
-                </button>
-              ))}
+                if (dx < -45) {
+                  jumpToPromoSlide(safePromoIdx + 1);
+                } else if (dx > 45) {
+                  jumpToPromoSlide(safePromoIdx - 1);
+                } else if (!st.movedBeyondTap && totalMovement < 6 && st.slideId) {
+                  const tapped = visiblePromoSlides.find((s) => s.id === st.slideId);
+                  if (tapped) handleOpenPromoSlide(tapped);
+                }
+              }}
+              onPointerCancel={(e) => {
+                const st = promoDragRef.current;
+                if (!st.active || st.pointerId !== e.pointerId) return;
+                promoDragRef.current.active = false;
+                promoDragRef.current.pointerId = null;
+                setIsDraggingPromo(false);
+                setDragOffset(0);
+              }}
+              className="w-full overflow-hidden touch-pan-y select-none"
+            >
+              <div
+                className="flex gap-3 items-stretch will-change-transform"
+                style={{
+                  paddingLeft: promoOuterPadding,
+                  paddingRight: promoOuterPadding,
+                  transform: `translate3d(${promoTranslateX}px, 0px, 0px)`,
+                  transition: isDraggingPromo
+                    ? 'none'
+                    : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+              >
+                {visiblePromoSlides.map((slide) => (
+                  <div
+                    key={slide.id}
+                    data-promo-slide-id={slide.id}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenPromoSlide(slide);
+                      }
+                    }}
+                    style={{
+                      width: promoSlideWidth > 0 ? `${promoSlideWidth}px` : '100%',
+                      background:
+                        slide.kind === 'dxn'
+                          ? 'linear-gradient(to right, #160A0C, #2A0E13, #3B1218)'
+                          : '#14181F',
+                    }}
+                    className="shrink-0 rounded-2xl min-h-[104px] px-4 py-3.5 relative overflow-hidden flex justify-between items-center gap-2 cursor-pointer text-left"
+                  >
+                    <button
+                      type="button"
+                      data-promo-dismiss="true"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDismissPromo(slide.id);
+                      }}
+                      aria-label={`Dismiss ${slide.title}`}
+                      className="absolute top-2 right-2 z-20 w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 text-white/85 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                        <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" />
+                      </svg>
+                    </button>
+
+                    <div className="flex-1 min-w-0 pr-1 z-10">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {slide.kind === 'dxn' && (
+                          <span className="w-[22px] h-[22px] rounded-[6px] bg-[#D92D3A] text-white text-[7.5px] font-black tracking-tighter flex items-center justify-center shrink-0 select-none">
+                            DXN
+                          </span>
+                        )}
+                        <h3 className="font-display text-[15.5px] leading-[20px] font-bold text-white truncate">
+                          {slide.title}
+                        </h3>
+                      </div>
+                      <p className="text-[12.5px] leading-[17px] text-[#9CA3AF] line-clamp-2 mt-1">
+                        {slide.desc}
+                      </p>
+                    </div>
+
+                    <div className="w-[120px] h-[84px] shrink-0 pr-2 flex items-center justify-center">
+                      {slide.kind === 'ant' ? (
+                        <AntChartGraphic />
+                      ) : slide.kind === 'crash' ? (
+                        <CrashBoomGraphic />
+                      ) : slide.kind === 'dxn' ? (
+                        <DerivExchangeTagsGraphic />
+                      ) : slide.kind === 'tradingview' ? (
+                        <TradingViewPairGraphic />
+                      ) : (
+                        <AiAnalysisGraphic />
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setPromoDismissed(true)}
-              aria-label="Dismiss promo"
-              className="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 text-white/85 flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* 4-dot carousel pagination */}
-          <div className="flex items-center justify-center gap-1.5 mt-2.5">
-            {PROMO_SLIDES.map((s, idx) => (
-              <button
-                key={s.id}
-                type="button"
-                aria-label={`Promo slide ${idx + 1}`}
-                onClick={() => setPromoIdx(idx)}
-                className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                  promoIdx === idx ? 'w-6 bg-[#111319] dark:bg-white' : 'w-1.5 bg-[#D1D5DB] dark:bg-white/25'
-                }`}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+            {/* Centered Progress Pagination Indicator */}
+            <div className="mt-2.5 flex items-center justify-center gap-1.5">
+              {visiblePromoSlides.map((s, index) => {
+                const isActive = index === safePromoIdx;
+                const isPast = index < safePromoIdx;
+                if (isActive) {
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-label={`Promo slide ${index + 1}`}
+                      onClick={() => jumpToPromoSlide(index)}
+                      className="w-9 h-[5px] rounded-full bg-[#D1D5DB] dark:bg-white/25 overflow-hidden relative cursor-pointer"
+                    >
+                      <span
+                        className="block h-full rounded-full bg-[#181C25] dark:bg-white"
+                        style={{ width: `${Math.min(100, Math.max(0, promoProgress))}%` }}
+                      />
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-label={`Promo slide ${index + 1}`}
+                    onClick={() => jumpToPromoSlide(index)}
+                    className={`w-[5px] h-[5px] rounded-full transition-colors cursor-pointer ${
+                      isPast
+                        ? 'bg-[#181C25] dark:bg-white/80'
+                        : 'bg-[#CBD0D8] hover:bg-[#9CA3AF] dark:bg-white/25 dark:hover:bg-white/45'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
 
       {/* Explore Deriv 3x2 Circular Icon Grid matching Screenshots */}
       <section className="px-4 sm:px-8 mt-6">

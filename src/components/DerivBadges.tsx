@@ -520,106 +520,261 @@ export const BotInstrumentIcon: React.FC<{
   );
 };
 
-export const CrashBoomGraphic: React.FC = () => (
-  <div className="relative w-24 h-16 shrink-0 select-none" aria-hidden="true">
-    <div className="animate-promo-tile-back absolute top-0.5 left-1.5 w-12 h-11 rounded-xl bg-gradient-to-br from-[#2B303D] to-[#171A21] border border-white/15 flex items-center justify-center shadow-md">
-      <svg viewBox="0 0 40 24" className="w-9 h-5" fill="none">
-        <path d="M2 16L10 13L17 15L23 6L29 14L38 10" stroke="#CBD5E1" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+export const CrashBoomGraphic: React.FC = () => {
+  const uid = React.useId().replace(/:/g, '');
+  return (
+    <div className="relative w-[120px] h-[84px] shrink-0 select-none flex items-center justify-center" aria-hidden="true">
+      {/* Upper-left back tile (rotate(-7)) */}
+      <div
+        className="absolute top-[5px] left-[6px] w-[52px] h-[52px] rounded-[10px] overflow-hidden shadow-[0_10px_20px_rgba(0,0,0,0.55)]"
+        style={{
+          transform: 'rotate(-7deg)',
+          background: 'linear-gradient(145deg, #6B7280 0%, #262B34 52%, #11141A 100%)',
+          border: '1px solid rgba(255,255,255,0.24)',
+        }}
+      >
+        <div
+          className="animate-promo-crash-shine pointer-events-none absolute -inset-6"
+          style={{
+            background: 'linear-gradient(90deg, rgba(255,255,255,0) 20%, rgba(255,255,255,0.88) 50%, rgba(255,255,255,0) 80%)',
+          }}
+        />
+        <svg viewBox="0 0 52 52" className="relative z-10 w-full h-full">
+          <defs>
+            <filter id={`crash-glow-${uid}`} x="-25%" y="-25%" width="150%" height="150%">
+              <feGaussianBlur stdDeviation="1.4" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <polyline
+            points="6,28 11,31 15,27 20,33 25,30 30,36 34,34 45,10"
+            fill="none"
+            stroke="rgba(255,255,255,0.86)"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <polyline
+            points="6,28 11,31 15,27 20,33 25,30 30,36 34,34 45,10"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            filter={`url(#crash-glow-${uid})`}
+            className="animate-promo-crash-glow"
+          />
+        </svg>
+      </div>
+
+      {/* Lower-right front tile (rotate(8)) */}
+      <div
+        className="absolute bottom-[4px] right-[4px] w-[52px] h-[52px] rounded-[10px] overflow-hidden shadow-[0_12px_24px_rgba(0,0,0,0.65)]"
+        style={{
+          transform: 'rotate(8deg)',
+          background: 'linear-gradient(145deg, #F87171 0%, #DC2626 52%, #7F1D1D 100%)',
+          border: '1px solid rgba(255,255,255,0.32)',
+        }}
+      >
+        <div
+          className="animate-promo-crash-shine pointer-events-none absolute -inset-6"
+          style={{
+            animationDelay: '0.28s',
+            background: 'linear-gradient(90deg, rgba(255,255,255,0) 20%, rgba(255,255,255,0.88) 50%, rgba(255,255,255,0) 80%)',
+          }}
+        />
+        <svg viewBox="0 0 52 52" className="relative z-10 w-full h-full">
+          <defs>
+            <filter id={`boom-glow-${uid}`} x="-25%" y="-25%" width="150%" height="150%">
+              <feGaussianBlur stdDeviation="1.4" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <polyline
+            points="6,27 12,23 16,25 22,19 27,21 33,15 38,17 44,41"
+            fill="none"
+            stroke="rgba(255,255,255,0.9)"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <polyline
+            points="6,27 12,23 16,25 22,19 27,21 33,15 38,17 44,41"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            filter={`url(#boom-glow-${uid})`}
+            className="animate-promo-crash-glow"
+            style={{ animationDelay: '0.28s' }}
+          />
+        </svg>
+      </div>
     </div>
-    <div className="animate-promo-tile-front absolute bottom-0.5 right-1.5 w-12 h-11 rounded-xl bg-gradient-to-br from-[#FF5660] to-[#B81D27] border border-white/20 flex items-center justify-center shadow-lg">
-      <svg viewBox="0 0 40 24" className="w-9 h-5" fill="none">
-        <path d="M2 18L11 10L17 13L25 5L31 12L38 16" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </div>
-  </div>
-);
+  );
+};
 
 export const AntChartGraphic: React.FC = () => (
-  <div className="relative w-24 sm:w-28 h-[72px] shrink-0 select-none flex flex-col items-center justify-end" aria-hidden="true">
-    {/* 3D Coral-Orange Blocky Ant */}
-    <div className="animate-promo-ant relative z-10 w-14 h-9 -mb-1 drop-shadow-[0_4px_8px_rgba(0,0,0,0.45)]">
-      <svg viewBox="0 0 64 42" className="w-full h-full" fill="none">
-        {/* Top antennas */}
-        <rect x="21" y="2" width="4" height="7" rx="1" fill="#C45E3B" />
-        <rect x="37" y="2" width="4" height="7" rx="1" fill="#C45E3B" />
-        {/* Main head/torso block (3D stepped edges) */}
-        <rect x="13" y="8" width="38" height="19" rx="2.5" fill="#D97757" />
-        <rect x="15" y="8" width="34" height="4" rx="1.5" fill="#EA9274" />
-        <rect x="46" y="10" width="5" height="17" rx="1.5" fill="#B85635" />
-        {/* Side ear/claw nubs */}
-        <rect x="8" y="13" width="5" height="6" rx="1" fill="#C45E3B" />
-        <rect x="51" y="13" width="5" height="6" rx="1" fill="#B85635" />
-        {/* Eyes */}
-        <rect x="21" y="14" width="3.5" height="5" rx="0.8" fill="#171A21" />
-        <rect x="37.5" y="14" width="3.5" height="5" rx="0.8" fill="#171A21" />
-        {/* Pixelated bottom legs */}
-        <rect x="17" y="27" width="4" height="7" rx="1" fill="#C45E3B" />
-        <rect x="24" y="27" width="4" height="8" rx="1" fill="#D97757" />
-        <rect x="34" y="27" width="4" height="8" rx="1" fill="#D97757" />
-        <rect x="41" y="27" width="4" height="7" rx="1" fill="#B85635" />
+  <div className="relative w-[120px] h-[84px] shrink-0 select-none flex flex-col items-center justify-end pb-0.5" aria-hidden="true">
+    {/* Tilted (8deg-12deg) orange pixel-art creature hovering above candles */}
+    <div className="animate-promo-ant relative z-10 w-[50px] h-[34px] -mb-0.5 mr-3 drop-shadow-[0_6px_10px_rgba(0,0,0,0.5)]">
+      <svg viewBox="0 0 64 44" className="w-full h-full" fill="none">
+        {/* Top pixel ears/nubs */}
+        <rect x="19" y="3" width="5" height="6" rx="1" fill="#C94E15" />
+        <rect x="40" y="3" width="5" height="6" rx="1" fill="#C94E15" />
+        {/* Side pixel arms */}
+        <rect x="7" y="13" width="6" height="7" rx="1" fill="#C94E15" />
+        <rect x="51" y="13" width="6" height="7" rx="1" fill="#C94E15" />
+        {/* Main 3D pixel body */}
+        <rect x="13" y="8" width="38" height="20" rx="2" fill="#E06224" />
+        <rect x="14" y="8" width="36" height="4" rx="1.2" fill="#EE7B3F" />
+        <rect x="46" y="10" width="5" height="18" rx="1.2" fill="#C94E15" />
+        {/* Dark #14181F eyes */}
+        <rect x="21" y="14" width="4" height="5" rx="0.8" fill="#14181F" />
+        <rect x="39" y="14" width="4" height="5" rx="0.8" fill="#14181F" />
+        {/* Four pixel legs */}
+        <rect x="16" y="28" width="4.5" height="9" rx="0.8" fill="#C94E15" />
+        <rect x="24" y="28" width="4.5" height="10" rx="0.8" fill="#E06224" />
+        <rect x="35.5" y="28" width="4.5" height="10" rx="0.8" fill="#E06224" />
+        <rect x="43.5" y="28" width="4.5" height="9" rx="0.8" fill="#C94E15" />
       </svg>
     </div>
 
-    {/* Three 3D Candlesticks (Green, Red, Green) */}
-    <div className="flex items-end justify-center gap-2 w-full">
-      <svg viewBox="0 0 88 38" className="w-22 h-9" fill="none">
-        {/* Candle 1 (Green left) */}
-        <g className="animate-promo-candle">
-          <line x1="16" y1="6" x2="16" y2="35" stroke="#10B981" strokeWidth="2.4" strokeLinecap="round" />
-          <rect x="9" y="13" width="11" height="16" rx="2" fill="#10B981" />
-          <rect x="18" y="13" width="5" height="16" rx="1.5" fill="#059669" />
-          <rect x="9" y="12" width="14" height="3.5" rx="1.5" fill="#34D399" />
-        </g>
+    {/* Three 3D-styled vertical candlesticks with staggered vertical scale pulse */}
+    <svg viewBox="0 0 108 42" className="w-[104px] h-[42px]" fill="none">
+      {/* Candle 1 (Teal-Green) */}
+      <g className="animate-promo-candle-a" style={{ transformBox: 'fill-box', transformOrigin: '50% 100%' }}>
+        <line x1="18" y1="9" x2="18" y2="39" stroke="#0D9488" strokeWidth="2.4" strokeLinecap="round" />
+        <rect x="9" y="15" width="14" height="17" rx="2" fill="#0D9488" />
+        <rect x="20" y="15" width="5" height="17" rx="1.5" fill="#0F766E" />
+        <rect x="9" y="14" width="16" height="4" rx="1.5" fill="#2DD4BF" />
+      </g>
 
-        {/* Candle 2 (Red center taller) */}
-        <g className="animate-promo-candle" style={{ animationDelay: '0.45s' }}>
-          <line x1="44" y1="3" x2="44" y2="36" stroke="#EF4444" strokeWidth="2.4" strokeLinecap="round" />
-          <rect x="37" y="9" width="11" height="22" rx="2" fill="#EF4444" />
-          <rect x="46" y="9" width="5" height="22" rx="1.5" fill="#B91C1C" />
-          <rect x="37" y="8" width="14" height="3.5" rx="1.5" fill="#F87171" />
-        </g>
+      {/* Candle 2 (Crimson taller) */}
+      <g className="animate-promo-candle-b" style={{ transformBox: 'fill-box', transformOrigin: '50% 100%' }}>
+        <line x1="54" y1="4" x2="54" y2="39" stroke="#DC2626" strokeWidth="2.4" strokeLinecap="round" />
+        <rect x="44" y="10" width="15" height="24" rx="2" fill="#DC2626" />
+        <rect x="56" y="10" width="5" height="24" rx="1.5" fill="#991B1B" />
+        <rect x="44" y="9" width="17" height="4" rx="1.5" fill="#F87171" />
+      </g>
 
-        {/* Candle 3 (Green right medium) */}
-        <g className="animate-promo-candle" style={{ animationDelay: '0.9s' }}>
-          <line x1="72" y1="7" x2="72" y2="34" stroke="#10B981" strokeWidth="2.4" strokeLinecap="round" />
-          <rect x="65" y="15" width="11" height="13" rx="2" fill="#10B981" />
-          <rect x="74" y="15" width="5" height="13" rx="1.5" fill="#059669" />
-          <rect x="65" y="14" width="14" height="3.5" rx="1.5" fill="#34D399" />
-        </g>
-      </svg>
-    </div>
+      {/* Candle 3 (Teal-Green shorter) */}
+      <g className="animate-promo-candle-c" style={{ transformBox: 'fill-box', transformOrigin: '50% 100%' }}>
+        <line x1="88" y1="12" x2="88" y2="39" stroke="#0D9488" strokeWidth="2.4" strokeLinecap="round" />
+        <rect x="79" y="17" width="14" height="14" rx="2" fill="#0D9488" />
+        <rect x="90" y="17" width="5" height="14" rx="1.5" fill="#0F766E" />
+        <rect x="79" y="16" width="16" height="4" rx="1.5" fill="#2DD4BF" />
+      </g>
+    </svg>
   </div>
 );
 
 export const DerivExchangeTagsGraphic: React.FC = () => {
+  const uid = React.useId().replace(/:/g, '');
   const tags = [
-    { symbol: '₿', left: 'left-0', top: 'top-2', z: 'z-40', scale: 'scale-100', delay: '0s', bg: 'from-[#FF5A5F] to-[#D92D3A]' },
-    { symbol: '♦', left: 'left-6', top: 'top-1.5', z: 'z-30', scale: 'scale-[0.95]', delay: '0.4s', bg: 'from-[#FF6B6B] to-[#DC2626]' },
-    { symbol: '✕', left: 'left-12', top: 'top-1', z: 'z-20', scale: 'scale-[0.90]', delay: '0.8s', bg: 'from-[#EF4444] to-[#B91C1C]' },
-    { symbol: 'K', left: 'left-[72px]', top: 'top-0.5', z: 'z-10', scale: 'scale-[0.85]', delay: '1.2s', bg: 'from-[#E11D48] to-[#9F1239]' },
+    { symbol: '₿', x: 6, y: 12, scale: 1, delay: '0s', z: 40 },
+    { symbol: '♦', x: 30, y: 15, scale: 0.94, delay: '-0.4s', z: 30 },
+    { symbol: '₮', x: 52, y: 18, scale: 0.88, delay: '-0.85s', z: 20 },
+    { symbol: '✕', x: 74, y: 20, scale: 0.82, delay: '-1.3s', z: 10 },
   ];
 
   return (
-    <div className="relative w-28 sm:w-32 h-[70px] shrink-0 select-none" aria-hidden="true">
+    <div className="relative w-[120px] h-[84px] shrink-0 select-none overflow-hidden" aria-hidden="true">
+      {/* Subtle curved hanging wire */}
+      <svg viewBox="0 0 120 84" className="absolute inset-0 w-full h-full pointer-events-none">
+        <path
+          d="M-6 10 Q 56 26 126 22"
+          fill="none"
+          stroke="rgba(255,255,255,0.22)"
+          strokeWidth="1.2"
+        />
+      </svg>
+
       {tags.map((tag) => (
         <div
           key={tag.symbol}
-          style={{ animationDelay: tag.delay }}
-          className={`animate-promo-tag absolute ${tag.left} ${tag.top} ${tag.z} ${tag.scale} w-10 h-14 rounded-xl bg-gradient-to-b from-white/14 via-white/8 to-black/45 border border-white/18 backdrop-blur-xs shadow-[0_8px_16px_rgba(0,0,0,0.45)] overflow-hidden flex flex-col items-center`}
+          className="animate-promo-tag-swing absolute"
+          style={{
+            left: tag.x,
+            top: tag.y,
+            zIndex: tag.z,
+            width: 38,
+            height: 56,
+            transformOrigin: '19px 3px',
+            animationDelay: tag.delay,
+          }}
         >
-          {/* Red lanyard top header with slot cutout */}
-          <div className="w-full h-3.5 bg-gradient-to-r from-[#FF757B] to-[#E63946] flex items-center justify-center border-b border-white/15">
-            <span className="w-3.5 h-1 rounded-full bg-[#240B10]/80" />
-          </div>
-          {/* Circular emblem */}
-          <div className="flex-1 flex items-center justify-center">
-            <span
-              className={`w-6 h-6 rounded-full bg-gradient-to-br ${tag.bg} text-white text-[12px] font-black leading-none flex items-center justify-center shadow-inner border border-white/25`}
+          <svg
+            viewBox="0 0 38 56"
+            className="w-full h-full overflow-visible drop-shadow-[0_6px_12px_rgba(0,0,0,0.45)]"
+            style={{ transform: `scale(${tag.scale})`, transformOrigin: '19px 3px' }}
+          >
+            <defs>
+              <linearGradient id={`tag-glass-${uid}-${tag.z}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="rgba(255,255,255,0.20)" />
+                <stop offset="55%" stopColor="rgba(35,18,22,0.72)" />
+                <stop offset="100%" stopColor="rgba(16,8,10,0.90)" />
+              </linearGradient>
+              <linearGradient id={`tag-cap-${uid}-${tag.z}`} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#FF8A90" />
+                <stop offset="100%" stopColor="#D92D3A" />
+              </linearGradient>
+              <linearGradient id={`tag-coin-${uid}-${tag.z}`} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#FF6B73" />
+                <stop offset="100%" stopColor="#B91C1C" />
+              </linearGradient>
+            </defs>
+
+            {/* Translucent frosted glass tag body */}
+            <rect
+              x="0.5"
+              y="0.5"
+              width="37"
+              height="55"
+              rx="7"
+              fill={`url(#tag-glass-${uid}-${tag.z})`}
+              stroke="rgba(255,255,255,0.22)"
+              strokeWidth="1"
+            />
+
+            {/* Glossy red header cap */}
+            <path
+              d="M1 7.5 A6.5 6.5 0 0 1 7.5 1 H30.5 A6.5 6.5 0 0 1 37 7.5 V14 H1 Z"
+              fill={`url(#tag-cap-${uid}-${tag.z})`}
+            />
+
+            {/* Hanging eyelet ring & pin */}
+            <circle cx="19" cy="4.2" r="2.2" fill="#1A090C" stroke="rgba(255,255,255,0.45)" strokeWidth="0.9" />
+            <line x1="19" y1="-3" x2="19" y2="3.2" stroke="rgba(255,255,255,0.65)" strokeWidth="1.2" strokeLinecap="round" />
+
+            {/* Circular red-rimmed coin medallion */}
+            <circle
+              cx="19"
+              cy="34"
+              r="11.5"
+              fill={`url(#tag-coin-${uid}-${tag.z})`}
+              stroke="rgba(255,255,255,0.34)"
+              strokeWidth="1"
+            />
+            <text
+              x="19"
+              y="38.2"
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="12.5"
+              fontWeight="800"
+              fontFamily="system-ui, sans-serif"
             >
               {tag.symbol}
-            </span>
-          </div>
+            </text>
+          </svg>
         </div>
       ))}
     </div>
@@ -627,68 +782,189 @@ export const DerivExchangeTagsGraphic: React.FC = () => {
 };
 
 export const TradingViewPairGraphic: React.FC = () => (
-  <div className="relative w-28 sm:w-32 h-16 shrink-0 select-none flex items-center justify-center gap-0.5" aria-hidden="true">
-    {/* 3D Red Deriv 'd' Tile */}
-    <div className="animate-promo-tv-left w-11 h-11 rounded-xl bg-gradient-to-br from-[#F24B55] via-[#D9202C] to-[#8C1119] border border-white/25 shadow-[0_8px_18px_rgba(225,29,72,0.35),inset_0_1px_1px_rgba(255,255,255,0.35)] flex items-center justify-center">
-      <svg viewBox="0 0 28 28" className="w-6 h-6 drop-shadow" fill="none">
-        <path
-          d="M17.5 5.5L15.6 15.2C15.1 17.8 13.7 19.3 11.4 19.3C9.4 19.3 8.1 18 8.5 15.7C8.9 13.3 10.6 11.8 12.9 11.8C14.1 11.8 15 12.2 15.5 12.9M17.5 5.5L15 21.5"
-          stroke="#F8FAFC"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    </div>
-
-    {/* Metallic Silver Chain Link */}
-    <div className="relative z-10 -mx-1 flex items-center justify-center">
-      <svg viewBox="0 0 22 14" className="w-5 h-3.5 drop-shadow" fill="none">
-        <rect x="1.5" y="3.5" width="11" height="7" rx="3.5" stroke="#CBD5E1" strokeWidth="2.2" />
-        <rect x="9.5" y="3.5" width="11" height="7" rx="3.5" stroke="#E2E8F0" strokeWidth="2.2" />
-      </svg>
-    </div>
-
-    {/* Dark TV TradingView Tile */}
-    <div className="animate-promo-tv-right w-11 h-11 rounded-xl bg-gradient-to-br from-[#1C2029] via-[#0B0D12] to-[#050608] border border-white/20 shadow-[0_8px_18px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.2)] flex flex-col items-center justify-center">
-      <span className="font-display font-black text-white text-[13px] leading-none tracking-tighter">TV</span>
-      <span className="text-[4.5px] font-semibold text-slate-300 leading-none mt-0.5 tracking-tight">TradingView</span>
-    </div>
-  </div>
-);
-
-export const AiAnalysisGraphic: React.FC = () => (
-  <div className="relative w-24 h-16 shrink-0 select-none flex items-center justify-center" aria-hidden="true">
-    <div className="w-16 h-12 rounded-lg bg-[#F8FAFC] border border-white/40 shadow-md p-1.5 flex flex-col justify-between -rotate-2">
-      <div className="flex gap-1">
-        <span className="w-1 h-1 rounded-full bg-[#FF444F]" />
-        <span className="w-1 h-1 rounded-full bg-[#F59E0B]" />
-        <span className="w-1 h-1 rounded-full bg-[#10B981]" />
+  <div
+    className="relative w-[120px] h-[84px] shrink-0 select-none flex items-center justify-center"
+    style={{ perspective: '420px' }}
+    aria-hidden="true"
+  >
+    <div className="relative flex items-center justify-center" style={{ transformStyle: 'preserve-3d' }}>
+      {/* Left Crimson 'd' Card */}
+      <div
+        className="animate-promo-tv-left w-[43px] h-[43px] rounded-[10px] border border-[#FCA5A5]/60 shadow-[0_8px_18px_rgba(185,28,28,0.45)] flex items-center justify-center"
+        style={{
+          background: 'linear-gradient(145deg, #EF4444 0%, #B91C1C 100%)',
+          transformOrigin: 'calc(100% + 9px) center',
+          transformStyle: 'preserve-3d',
+          backfaceVisibility: 'hidden',
+        }}
+      >
+        <span className="font-display font-black italic text-white text-[24px] leading-none select-none -translate-y-0.5">
+          d
+        </span>
       </div>
-      <svg viewBox="0 0 56 26" className="w-full h-7">
-        <line x1="6" y1="6" x2="6" y2="20" stroke="#EF4444" strokeWidth="1.5" />
-        <rect x="4.5" y="9" width="3" height="7" fill="#EF4444" />
-        <line x1="15" y1="4" x2="15" y2="18" stroke="#10B981" strokeWidth="1.5" />
-        <rect x="13.5" y="7" width="3" height="8" fill="#10B981" />
-        <line x1="24" y1="8" x2="24" y2="22" stroke="#EF4444" strokeWidth="1.5" />
-        <rect x="22.5" y="11" width="3" height="7" fill="#EF444F" />
-        <line x1="33" y1="5" x2="33" y2="19" stroke="#10B981" strokeWidth="1.5" />
-        <rect x="31.5" y="8" width="3" height="8" fill="#10B981" />
-        <line x1="42" y1="3" x2="42" y2="16" stroke="#10B981" strokeWidth="1.5" />
-        <rect x="40.5" y="6" width="3" height="6" fill="#10B981" />
-      </svg>
+
+      {/* Central Metallic Silver Chain-Link Pivot */}
+      <div className="relative z-20 -mx-[4px] flex items-center justify-center pointer-events-none">
+        <svg viewBox="0 0 26 16" className="w-[24px] h-[14px] drop-shadow-[0_2px_4px_rgba(0,0,0,0.65)]" fill="none">
+          <rect x="2" y="4" width="12" height="8" rx="4" stroke="#9CA3AF" strokeWidth="2.4" />
+          <rect x="12" y="4" width="12" height="8" rx="4" stroke="#E5E7EB" strokeWidth="2.4" />
+          <line x1="9" y1="8" x2="17" y2="8" stroke="#E5E7EB" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      </div>
+
+      {/* Right Dark Slate TradingView Card */}
+      <div
+        className="animate-promo-tv-right w-[43px] h-[43px] rounded-[10px] border border-[#6B7280]/55 shadow-[0_8px_18px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center"
+        style={{
+          background: 'linear-gradient(145deg, #181C24 0%, #080A0F 100%)',
+          transformOrigin: '-9px center',
+          transformStyle: 'preserve-3d',
+          backfaceVisibility: 'hidden',
+        }}
+      >
+        <svg viewBox="0 0 32 16" className="w-[24px] h-[12px]" fill="none">
+          <path d="M2 3H10V6H7.2V13H4.8V6H2V3Z" fill="#FFFFFF" />
+          <circle cx="13.2" cy="4.6" r="1.7" fill="#FFFFFF" />
+          <path d="M16.5 13L21 3H23.8L19.3 13H16.5Z" fill="#FFFFFF" />
+          <path d="M22.5 3H25.2L27.2 8.8L29.2 3H31.8L28.4 13H25.8L22.5 3Z" fill="#FFFFFF" />
+        </svg>
+        <span className="text-[5px] font-semibold text-[#D1D5DB] leading-none mt-1 tracking-tight">
+          TradingView
+        </span>
+      </div>
     </div>
-    <span className="absolute bottom-0.5 left-1 px-1.5 py-0.5 rounded bg-gradient-to-br from-slate-200 to-slate-400 text-[#111319] text-[6px] font-black -rotate-12 shadow">
-      SILVER
-    </span>
-    <span className="absolute bottom-0 right-7 w-5 h-5 rounded-full bg-[#F7931A] text-white text-[10px] font-black flex items-center justify-center shadow border border-white/40">
-      ₿
-    </span>
-    <span className="absolute bottom-0 right-0 px-2 py-1 rounded bg-gradient-to-br from-[#FACC15] to-[#CA8A04] text-[#111319] text-[6.5px] font-black rotate-12 shadow">
-      GOLD
-    </span>
   </div>
 );
+
+interface MiniCandle {
+  openY: number;
+  closeY: number;
+  highY: number;
+  lowY: number;
+  bull: boolean;
+}
+
+const INITIAL_AI_CANDLES: MiniCandle[] = [
+  { openY: 36, closeY: 26, highY: 22, lowY: 41, bull: true },
+  { openY: 27, closeY: 33, highY: 23, lowY: 38, bull: false },
+  { openY: 33, closeY: 22, highY: 18, lowY: 36, bull: true },
+  { openY: 24, closeY: 31, highY: 20, lowY: 36, bull: false },
+  { openY: 30, closeY: 18, highY: 14, lowY: 34, bull: true },
+];
+
+export const AiAnalysisGraphic: React.FC = () => {
+  const [candles, setCandles] = React.useState<MiniCandle[]>(INITIAL_AI_CANDLES);
+  const stepRef = React.useRef(0);
+
+  React.useEffect(() => {
+    const id = setInterval(() => {
+      stepRef.current += 1;
+      const tick = stepRef.current;
+      setCandles((prev) =>
+        prev.map((c, idx) => {
+          const wave = Math.sin(tick * 0.9 + idx * 1.25);
+          const wave2 = Math.cos(tick * 0.65 + idx * 0.85);
+          const center = 28 + wave * 6.5;
+          const span = 5.5 + Math.abs(wave2) * 7.5;
+          const bull = (tick + idx) % 3 === 0 ? !c.bull : wave2 >= -0.15;
+          const openY = Math.max(15, Math.min(43, bull ? center + span * 0.5 : center - span * 0.5));
+          const closeY = Math.max(14, Math.min(44, bull ? center - span * 0.5 : center + span * 0.5));
+          const highY = Math.max(11, Math.min(openY, closeY) - (3 + Math.abs(wave) * 3));
+          const lowY = Math.min(47, Math.max(openY, closeY) + (3 + Math.abs(wave2) * 3));
+          return { openY, closeY, highY, lowY, bull };
+        })
+      );
+    }, 650);
+    return () => clearInterval(id);
+  }, []);
+
+  const candleXs = [15, 28, 41, 54, 67];
+  const trendPoints = candles
+    .map((c, idx) => `${candleXs[idx]},${((c.openY + c.closeY) / 2 - 2).toFixed(1)}`)
+    .join(' ');
+  const transitionStyle = { transition: 'all 580ms cubic-bezier(0.22, 1, 0.36, 1)' };
+
+  return (
+    <div className="relative w-[120px] h-[84px] shrink-0 select-none flex items-center justify-end pr-1" aria-hidden="true">
+      {/* Left tilted (-7deg) red rounded-square 'd' tile */}
+      <div
+        className="relative z-10 w-[34px] h-[34px] rounded-[9px] -mr-2.5 translate-y-2 border border-[#FCA5A5]/50 shadow-[0_6px_14px_rgba(0,0,0,0.45)] flex items-center justify-center"
+        style={{
+          transform: 'rotate(-7deg)',
+          background: 'linear-gradient(145deg, #F43F5E 0%, #DC2626 55%, #991B1B 100%)',
+        }}
+      >
+        <span className="font-display font-black italic text-white text-[19px] leading-none -translate-y-0.5">
+          d
+        </span>
+      </div>
+
+      {/* Right 82x62px light chart card (#F8FAFC, rx=9) */}
+      <div className="relative w-[82px] h-[62px] rounded-[9px] bg-[#F8FAFC] border border-white/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] overflow-hidden">
+        <svg viewBox="0 0 82 62" className="w-full h-full">
+          {/* Header skeleton bar + live dot */}
+          <rect x="8" y="6" width="26" height="3.2" rx="1.6" fill="#CBD5E1" />
+          <circle cx="72" cy="7.5" r="2.2" fill="#10B981" />
+
+          {/* Subtle horizontal gridlines */}
+          <line x1="7" y1="16" x2="75" y2="16" stroke="#E2E8F0" strokeWidth="0.8" />
+          <line x1="7" y1="27" x2="75" y2="27" stroke="#E2E8F0" strokeWidth="0.8" />
+          <line x1="7" y1="38" x2="75" y2="38" stroke="#E2E8F0" strokeWidth="0.8" />
+          <line x1="7" y1="49" x2="75" y2="49" stroke="#E2E8F0" strokeWidth="0.8" />
+
+          {/* 5 real-time moving candlesticks */}
+          {candles.map((c, idx) => {
+            const x = candleXs[idx];
+            const color = c.bull ? '#10B981' : '#EF4444';
+            const bodyTop = Math.min(c.openY, c.closeY);
+            const bodyHeight = Math.max(3.5, Math.abs(c.closeY - c.openY));
+            return (
+              <g key={idx}>
+                <line
+                  x1={x}
+                  y1={c.highY}
+                  x2={x}
+                  y2={c.lowY}
+                  stroke={color}
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  style={transitionStyle}
+                />
+                <rect
+                  x={x - 3}
+                  y={bodyTop}
+                  width="6"
+                  height={bodyHeight}
+                  rx="1.4"
+                  fill={color}
+                  style={transitionStyle}
+                />
+              </g>
+            );
+          })}
+
+          {/* Overlaid #4F46E5 trend polyline */}
+          <polyline
+            points={trendPoints}
+            fill="none"
+            stroke="#4F46E5"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={transitionStyle}
+          />
+        </svg>
+      </div>
+
+      {/* Golden-amber (#F59E0B) ₿ coin badge in lower-right foreground */}
+      <span
+        className="absolute bottom-[3px] right-[0px] z-20 w-[24px] h-[24px] rounded-full bg-[#F59E0B] border-[1.5px] border-[#FEF3C7] text-white text-[12px] font-black flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
+      >
+        ₿
+      </span>
+    </div>
+  );
+};
 
 export const TradeOnGoldGraphic: React.FC = () => (
   <div className="w-full h-40 bg-[#050608] relative overflow-hidden flex items-center justify-center" aria-hidden="true">
