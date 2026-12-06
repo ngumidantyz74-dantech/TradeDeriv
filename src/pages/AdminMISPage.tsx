@@ -284,6 +284,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserBal, setNewUserBal] = useState('10000');
+  const [newUserSubPaid, setNewUserSubPaid] = useState('0');
 
   const [newStratName, setNewStratName] = useState('');
   const [newStratSymbol, setNewStratSymbol] = useState('1HZ100V');
@@ -1124,6 +1125,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   { label: 'Real / Demo Accounts', val: `${kpis.realAccounts ?? 0} / ${kpis.demoAccounts ?? 0}` },
                   { label: 'Gross Order Volume', val: `$${Number(kpis.grossVolume || 0).toFixed(2)}` },
                   { label: 'Total Deposits / Withdrawals', val: `$${Number(kpis.totalDeposits || 0).toFixed(0)} / $${Number(kpis.totalWithdrawals || 0).toFixed(0)}` },
+                  ...(isSuperAdmin
+                    ? [
+                        {
+                          label: 'Subscription Paid / Bal Due',
+                          val: `$${Number(kpis.totalSubscriptionPaidUsd || 0).toFixed(2)} / $${Number(
+                            kpis.totalSubscriptionBalanceDueUsd || 0
+                          ).toFixed(2)}`,
+                        },
+                      ]
+                    : []),
                 ].map((c) => (
                   <div key={c.label} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none">
                     <p className="text-xs text-slate-500 dark:text-slate-400">{c.label}</p>
@@ -2814,6 +2825,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   real_wallets: realWalletsNorm,
                   exchange_balances: parsedDemoExch,
                   real_exchange_balances: parsedRealExch,
+                  subscription_fee_paid: Number(u.subscription_fee_paid ?? 0),
                 });
                 setEditingUserActivity(null);
                 setEditingUserActivityLoading(true);
@@ -3010,12 +3022,16 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               phone: newUserPhone.trim() || undefined,
                               password: newUserPassword,
                               virtual_workspace_balance: Number(newUserBal),
+                              ...(isSuperAdmin
+                                ? { subscription_fee_paid: Math.max(0, Number(newUserSubPaid) || 0) }
+                                : {}),
                             }),
                           });
                           setNewUserEmail('');
                           setNewUserName('');
                           setNewUserPhone('');
                           setNewUserPassword('');
+                          setNewUserSubPaid('0');
                           await loadAllAdminData();
                           flash('Trader user created & bound to active admin/device scope');
                         } catch (err) {
@@ -3028,7 +3044,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <p className="text-xs font-bold text-slate-900 dark:text-white">Create Trader Account</p>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">Scoped to active admin &amp; device</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                      <div className={`grid grid-cols-1 ${isSuperAdmin ? 'sm:grid-cols-7' : 'sm:grid-cols-6'} gap-3 items-end`}>
                         <div>
                           <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Trader Email</label>
                           <input
@@ -3085,6 +3101,22 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
                           />
                         </div>
+                        {isSuperAdmin && (
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Paid Sub Fee ($ / $50)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={newUserSubPaid}
+                              onChange={(e) => setNewUserSubPaid(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white font-mono-num text-xs"
+                            />
+                          </div>
+                        )}
                         <button
                           type="submit"
                           className="w-full px-4 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -3160,22 +3192,36 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-200 dark:divide-[#262C3A]">
-                        {filteredUsers.map((u: any) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => openFullEditModal(u)}
-                            className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
-                          >
-                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                              {u.full_name || 'Unnamed Trader'}
-                            </span>
-                            <span className="inline-flex items-center gap-2 shrink-0 text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                              <span>{formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}</span>
-                              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500" />
-                            </span>
-                          </button>
-                        ))}
+                        {filteredUsers.map((u: any) => {
+                          const paidSub = Number(u.subscription_fee_paid ?? 0);
+                          const dueSub = Math.max(0, 50 - paidSub);
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => openFullEditModal(u)}
+                              className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <span className="text-sm font-semibold text-slate-900 dark:text-white truncate block">
+                                  {u.full_name || 'Unnamed Trader'}
+                                </span>
+                                {isSuperAdmin && (
+                                  <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 block mt-0.5">
+                                    Sub Paid: ${paidSub.toFixed(2)} · Bal Due:{' '}
+                                    <span className={dueSub > 0 ? 'text-[#FF444F] font-semibold' : 'text-[#00A878] font-semibold'}>
+                                      ${dueSub.toFixed(2)}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                              <span className="inline-flex items-center gap-2 shrink-0 text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                                <span>{formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}</span>
+                                <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -5885,7 +5931,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       poa_status: editingUser.poa_status || 'verified',
                       profile_verification_status: editingUser.profile_verification_status || 'verified',
                       ...(isSuperAdmin
-                        ? { ownership_verification_status: editingUser.ownership_verification_status || 'verified' }
+                        ? {
+                            ownership_verification_status: editingUser.ownership_verification_status || 'verified',
+                            subscription_fee_paid: Math.max(0, Number(editingUser.subscription_fee_paid ?? 0) || 0),
+                          }
                         : {}),
                     };
                     if (hasPwReset) {
@@ -6120,6 +6169,73 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </div>
                   )}
                 </div>
+
+                {/* Super Admin Only: Subscription Fee Payment Input & Balance Calculation */}
+                {isSuperAdmin && (() => {
+                  const monthlyUsd = 50;
+                  const paidUsd = Math.max(0, Number(editingUser.subscription_fee_paid ?? 0) || 0);
+                  const balanceDueUsd = Math.max(0, monthlyUsd - paidUsd);
+                  const creditUsd = Math.max(0, paidUsd - monthlyUsd);
+                  const rateNum = Number(kesRate) > 10 ? Number(kesRate) : 130;
+                  const dueKsh = balanceDueUsd * rateNum;
+                  return (
+                    <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-emerald-200 dark:border-[#00A878]/35 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            Subscription Fee &amp; Balance Calculation (Super Admin Only)
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Monthly plan: $50.00 USD (KSH {(monthlyUsd * rateNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) · Payable to DAN74TECH
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-mono-num font-bold ${
+                            balanceDueUsd > 0
+                              ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/15'
+                              : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/15'
+                          }`}
+                        >
+                          {balanceDueUsd > 0
+                            ? `Balance Due: $${balanceDueUsd.toFixed(2)} (KSH ${dueKsh.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+                            : creditUsd > 0
+                              ? `Settled (+$${creditUsd.toFixed(2)} Credit)`
+                              : 'Settled ($0.00 Due)'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <div>
+                          <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                            Already Paid Subscription Fees ($ USD)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={editingUser.subscription_fee_paid ?? 0}
+                            onChange={(e) =>
+                              setEditingUser((p: any) => ({ ...p, subscription_fee_paid: e.target.value }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-900 dark:bg-[#161A23] dark:border-[#262C3A] dark:text-white font-mono-num font-bold"
+                          />
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#161A23] border border-slate-200 dark:border-[#262C3A]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Monthly Fee / Paid</span>
+                          <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                            ${monthlyUsd.toFixed(2)} / <span className="text-[#00A878]">${paidUsd.toFixed(2)}</span>
+                          </span>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#161A23] border border-slate-200 dark:border-[#262C3A]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Net Outstanding Balance</span>
+                          <span className={`font-mono-num font-bold ${balanceDueUsd > 0 ? 'text-[#FF444F]' : 'text-[#00A878]'}`}>
+                            ${balanceDueUsd.toFixed(2)} (KSH {dueKsh.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })})
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* All Real Wallets One-by-One + Connected Real Accounts */}
                 <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F131A] border border-[#FF444F]/30 space-y-3">

@@ -12,6 +12,7 @@ import { CURATED_DERIV_INSTRUMENTS, CURATED_ORDER_RANK, EXCHANGE_PAIRS_CATALOG }
 import { derivWs } from '../deriv-client.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { randomId } from '../crypto.ts';
+import { sendFrozenTradeReminderEmail } from '../billing-email.ts';
 
 const router = Router();
 
@@ -442,7 +443,8 @@ router.post('/exchange/order', requireDb, requireAuth, async (req: AuthRequest, 
   try {
     await client.query('BEGIN');
     const userRes = await client.query<any>(
-      `SELECT status, COALESCE(trading_suspended, FALSE) as trading_suspended,
+      `SELECT id, email, full_name, status, COALESCE(trading_suspended, FALSE) as trading_suspended,
+              COALESCE(subscription_fee_paid, 0) as subscription_fee_paid,
               exchange_balances_json, real_exchange_balances_json,
               virtual_workspace_balance, real_wallets_json, demo_wallets_json
        FROM users WHERE id = $1 FOR UPDATE`,
@@ -456,6 +458,14 @@ router.post('/exchange/order', requireDb, requireAuth, async (req: AuthRequest, 
     }
     if (user.status !== 'active' || user.trading_suspended) {
       await client.query('ROLLBACK');
+      if (user.trading_suspended) {
+        void sendFrozenTradeReminderEmail(user, { symbol: String(pair), source: 'exchange' });
+        res.status(403).json({
+          error:
+            'Trading is currently frozen on your account due to an unpaid balance to DAN74TECH. Please check your email for payment instructions.',
+        });
+        return;
+      }
       res.status(403).json({ error: 'Trading is currently suspended on this account.' });
       return;
     }

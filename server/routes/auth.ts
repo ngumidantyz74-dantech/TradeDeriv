@@ -7,6 +7,7 @@ import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
+import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId } from '../client-ids.ts';
@@ -45,7 +46,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at`;
+const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at`;
 const USER_AUTH_COLS = `${USER_PUBLIC_COLS}, password_hash`;
 
 function parseWalletJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -467,8 +468,17 @@ router.post('/auth/login', requireDb, async (req, res) => {
       const upgraded = await hashPasswordArgon2id(String(password));
       await execute('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]);
     }
-    if (user.status === 'suspended' || user.status === 'closed') {
-      res.status(403).json({ error: `Account is ${user.status}` });
+    if (user.status === 'suspended') {
+      await sendSuspendedPaymentDemandEmail(user);
+      await logSecurityEvent(user.id, 'suspended_login_blocked', req.ip);
+      res.status(403).json({
+        error:
+          'Account is suspended. A payment demand for 50 USD Monthly (or KSH equivalent) to DAN74TECH has been sent to your email.',
+      });
+      return;
+    }
+    if (user.status === 'closed') {
+      res.status(403).json({ error: 'Account is closed' });
       return;
     }
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {

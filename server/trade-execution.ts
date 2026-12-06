@@ -4,6 +4,7 @@ import { decryptToken } from './crypto.ts';
 import { derivWs, derivRestRequest, OtpDerivClient, getActiveDerivAppId } from './deriv-client.ts';
 import { invalidateAuthUserCache } from './middleware/auth.ts';
 import { recordQuantumPredictionEvent } from './routes/quantum.ts';
+import { sendFrozenTradeReminderEmail } from './billing-email.ts';
 
 function extractDerivOtpWsUrl(otpResp: any): string {
   const raw = String(
@@ -376,14 +377,17 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
   const [user, modeAccounts] = await Promise.all([
     queryOne<{
       id: number;
+      email: string;
+      full_name: string;
       role: string;
       status: string;
       trading_suspended: boolean;
+      subscription_fee_paid: number;
       virtual_workspace_balance: number;
       real_wallets_json: string;
       demo_wallets_json: string;
     }>(
-      'SELECT id, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
+      'SELECT id, email, full_name, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
       [input.userId]
     ),
     query<{
@@ -409,7 +413,8 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
     throw new Error(`Account is currently ${user.status}. Contact support.`);
   }
   if (user.trading_suspended) {
-    throw new Error('Trading is currently frozen on your account by Administrator controls.');
+    void sendFrozenTradeReminderEmail(user, { symbol: input.symbol, source: input.source || 'trade' });
+    throw new Error('Trading is currently frozen on your account due to an unpaid balance to DAN74TECH. Please check your email for payment instructions.');
   }
 
   const tick = derivWs.getLiveTickFast(input.symbol, 4500) || (await derivWs.getLiveQuote(input.symbol));

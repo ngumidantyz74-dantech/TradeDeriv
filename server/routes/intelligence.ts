@@ -1346,87 +1346,64 @@ router.put('/workspace/preferences', requireDb, requireAuth, async (req: AuthReq
   res.json({ ok: true });
 });
 
-// 11. Ask Amy Support Chat (Claude / Anthropic with mandatory graceful maintenance fallback)
-const AMY_FALLBACK_REPLY = 'Please wait for a response after 30 mins. We are working on our system.';
-
+// 11. Ask Amy Support Chat (Gemini API via @google/genai with full Deriv FAQ expertise)
 router.post('/support/amy', requireAuth, async (req: AuthRequest, res) => {
   const userMessage = String(req.body?.message || '').trim();
   const displayName = String(req.body?.displayName || req.user?.email?.split('@')[0] || 'Trader').trim();
-  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
 
   if (!userMessage) {
-    res.json({
-      ok: true,
-      status: 'maintenance_wait',
-      reply: AMY_FALLBACK_REPLY,
-    });
+    res.status(400).json({ error: 'Please enter a message for Amy.' });
     return;
   }
 
-  const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  if (!anthropicKey) {
-    res.json({
-      ok: true,
-      status: 'maintenance_wait',
-      fallback: true,
-      reply: AMY_FALLBACK_REPLY,
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Ask Amy assistant is temporarily unavailable because GEMINI_API_KEY is not configured.',
     });
     return;
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const messages = [
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const systemInstruction = `You are Amy, the official Deriv Customer Support & FAQ Assistant speaking with ${displayName}.
+Answer questions clearly, politely, and accurately about Deriv and this trading platform:
+- Accounts & Modes: Demo accounts ($10,000 virtual funds to practice risk-free) vs Real accounts; Options, CFDs (MT5 Standard, MT5 Gold, Swap-Free, cTrader), and Deriv Exchange (DXN spot/crypto).
+- Deposits & Withdrawals: Funding and withdrawals via M-Pesa, Payment Agents, DusuPay, crypto, and internal wallet transfers between Options, CFDs, and Exchange accounts.
+- Deriv Contract Types: Digits (Matches/Differs, Over/Under, Even/Odd), Up/Down (Rise/Fall, Higher/Lower), Touch/No Touch, In/Out (Stays In/Goes Out, Ends In/Ends Out), Asians (Asian Up/Down), Reset Call/Reset Put, High/Low Ticks (5 ticks), Only Ups/Only Downs, Accumulators (1%–5% growth rate), and Multipliers (up to x1000 leverage with stop-loss/take-profit).
+- Platforms & Tools: Deriv Bot Builder (visual Blockly strategy builder & XML import/export), SmartTrader, DQI Analyser, TradingView charts, and Economic Calendar.
+- Verification & Security: Proof of Identity (POI), Proof of Address (POA), 2FA/session security, and account status inquiries.
+- Risk Disclaimer: Trading synthetic indices, options, CFDs, and crypto carries significant risk; never promise guaranteed profits or give personalized financial investment advice.
+Keep responses concise, structured, and easy to read for mobile/desktop traders.`;
+
+    const contents = [
       ...history
-        .filter((h: any) => h && typeof h.text === 'string' && (h.sender === 'user' || h.sender === 'amy'))
+        .filter((h: any) => h && typeof h.text === 'string' && h.text.trim() && (h.sender === 'user' || h.sender === 'amy'))
         .map((h: any) => ({
-          role: h.sender === 'user' ? 'user' : 'assistant',
-          content: String(h.text).slice(0, 1200),
+          role: h.sender === 'user' ? 'user' : 'model',
+          parts: [{ text: String(h.text).trim().slice(0, 1500) }],
         })),
-      { role: 'user', content: userMessage.slice(0, 1500) },
+      { role: 'user', parts: [{ text: userMessage.slice(0, 2000) }] },
     ];
 
-    const apiRes = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': anthropicKey,
-        'anthropic-version': '2023-06-01',
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents,
+      config: {
+        systemInstruction,
+        maxOutputTokens: 650,
+        temperature: 0.4,
       },
-      body: JSON.stringify({
-        model: 'claude-3-5-sonnet-latest',
-        max_tokens: 400,
-        system: `You are Amy, Deriv customer support assistant helping ${displayName}. Keep replies concise, helpful, and polite.`,
-        messages,
-      }),
     });
-    clearTimeout(timer);
 
-    if (!apiRes.ok) {
-      await logSystemError('ask-amy-claude', `Anthropic HTTP ${apiRes.status}`, 'warn', { userId: req.user?.id });
-      res.json({
-        ok: true,
-        status: 'maintenance_wait',
-        fallback: true,
-        reply: AMY_FALLBACK_REPLY,
-      });
-      return;
-    }
-
-    const data: any = await apiRes.json().catch(() => null);
-    const text =
-      Array.isArray(data?.content) && data.content[0]?.text ? String(data.content[0].text).trim() : '';
-
+    const text = (response.text || '').trim();
     if (!text) {
-      res.json({
-        ok: true,
-        status: 'maintenance_wait',
-        fallback: true,
-        reply: AMY_FALLBACK_REPLY,
-      });
-      return;
+      throw new Error('Empty response received from Gemini');
     }
 
     res.json({
@@ -1436,17 +1413,10 @@ router.post('/support/amy', requireAuth, async (req: AuthRequest, res) => {
       reply: text,
     });
   } catch (err) {
-    await logSystemError(
-      'ask-amy-claude',
-      err instanceof Error ? err.message : 'Claude request error',
-      'warn',
-      { userId: req.user?.id }
-    ).catch(() => {});
-    res.json({
-      ok: true,
-      status: 'maintenance_wait',
-      fallback: true,
-      reply: AMY_FALLBACK_REPLY,
+    const rawMsg = err instanceof Error ? err.message : 'Gemini support chat error';
+    await logSystemError('ask-amy-gemini', rawMsg, 'warn', { userId: req.user?.id }).catch(() => {});
+    res.status(502).json({
+      error: sanitizePublicError(err, 'Unable to reach Ask Amy right now. Please try again in a moment.'),
     });
   }
 });

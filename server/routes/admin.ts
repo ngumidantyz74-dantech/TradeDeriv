@@ -672,6 +672,7 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
     ? await query(
         `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status,
                 COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
+                CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(u.subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
                 u.email_verified, u.preferred_currency,
                 u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
                 u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id, u.demo_client_id,
@@ -691,6 +692,17 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
         kpiParams
       )
     : [];
+
+  const subscriptionStats = ctx.isSuperAdmin
+    ? (await queryOne<any>(
+        `SELECT
+          COALESCE(SUM(COALESCE(u.subscription_fee_paid, 0)), 0) as "totalPaidUsd",
+          COALESCE(SUM(GREATEST(0, 50 - COALESCE(u.subscription_fee_paid, 0))), 0) as "totalDueUsd"
+         FROM users u
+         WHERE u.role NOT IN ('owner', 'admin') AND ${kpiScopeWhere}`,
+        kpiParams
+      )) || { totalPaidUsd: 0, totalDueUsd: 0 }
+    : null;
 
   const connectedAccounts = canViewUsers
     ? await query(
@@ -804,6 +816,13 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
       totalDeposits: Number(cashierStats.totalDeposits || 0),
       totalWithdrawals: Number(cashierStats.totalWithdrawals || 0),
       totalTransfers: Number(cashierStats.totalTransfers || 0),
+      ...(ctx.isSuperAdmin && subscriptionStats
+        ? {
+            monthlySubscriptionUsd: 50,
+            totalSubscriptionPaidUsd: Number(subscriptionStats.totalPaidUsd || 0),
+            totalSubscriptionBalanceDueUsd: Number(subscriptionStats.totalDueUsd || 0),
+          }
+        : {}),
       derivDiagnostics: derivWs.getDiagnostics(),
     },
     quantumAnalytics,
@@ -1204,6 +1223,7 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
   const users = await query(
     `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status,
             COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
+            CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(u.subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
             u.email_verified, u.preferred_currency,
             u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
             u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_nickname, u.deriv_client_id, u.demo_client_id,
@@ -1297,7 +1317,24 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     virtual_workspace_balance = 10000,
     assignedAdminId,
     originatingDeviceId,
+    subscription_fee_paid,
   } = req.body || {};
+  if (!ctx.isSuperAdmin && subscription_fee_paid !== undefined && String(subscription_fee_paid).trim() !== '' && Number(subscription_fee_paid) !== 0) {
+    await logAdminAction(ctx.userId, 'blocked_subscription_fee_create', 'users', String(email || ''), { subscription_fee_paid }, {
+      ipAddress: reqIp(req),
+      actionResult: 'denied',
+      actorRole: ctx.adminRoleSlug,
+    });
+    res.status(403).json({ error: 'Super Admin authorization is required to set paid subscription fees.' });
+    return;
+  }
+  const initialSubPaid = ctx.isSuperAdmin && subscription_fee_paid !== undefined && String(subscription_fee_paid).trim() !== ''
+    ? Number(subscription_fee_paid)
+    : 0;
+  if (!Number.isFinite(initialSubPaid) || initialSubPaid < 0 || initialSubPaid > 100_000) {
+    res.status(400).json({ error: 'Subscription fee paid must be a valid non-negative USD amount.' });
+    return;
+  }
   if (!email) {
     res.status(400).json({ error: 'Email is required' });
     return;
@@ -1367,12 +1404,14 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
       const uRes = await client.query<any>(
         `INSERT INTO users
           (email, password_hash, full_name, phone, country, role, status, email_verified, poi_status, poa_status, profile_verification_status, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id,
-           originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14, $15)
+           originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status, subscription_fee_paid)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          RETURNING id, email, full_name, phone, country, role, status, email_verified,
                    poi_status, poa_status, profile_verification_status, preferred_currency,
                    virtual_workspace_balance, deriv_client_id, demo_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
-                   ownership_verification_status, created_at`,
+                   ownership_verification_status,
+                   CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
+                   created_at`,
         [
           cleanEmail,
           hash,
@@ -1389,6 +1428,7 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
           targetAdminId,
           ctx.userId,
           verificationStatus,
+          Number(initialSubPaid.toFixed(2)),
         ]
       );
       const created = uRes.rows[0];
@@ -1439,9 +1479,11 @@ router.get('/admin/users/:id/activity', requireDb, requireAdmin, async (req: Aut
     return;
   }
   if (!(await authorizeUserOrCreator(req, res, 'users.view', id, 'view_user_activity'))) return;
+  const activityCtx = getAdminRequestContext(req);
   const [user, accounts, orders, transactions] = await Promise.all([
     queryOne(
       `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status, COALESCE(u.trading_suspended, FALSE) as trading_suspended,
+              CASE WHEN ${activityCtx?.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(u.subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
               u.locked_until, u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json, u.exchange_balances_json, u.real_exchange_balances_json, u.deriv_client_id, u.demo_client_id,
               u.originating_device_id, u.assigned_admin_id, u.created_by_admin_id,
               COALESCE(NULLIF(u.ownership_verification_status, ''), 'verified') as ownership_verification_status,
@@ -1715,20 +1757,22 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
     poi_status,
     poa_status,
     profile_verification_status,
+    subscription_fee_paid,
   } = req.body || {};
 
   if (!ctx.isSuperAdmin) {
     if (
       assigned_admin_id !== undefined ||
       originating_device_id !== undefined ||
-      admin_role_id !== undefined
+      admin_role_id !== undefined ||
+      subscription_fee_paid !== undefined
     ) {
       await logAdminAction(ctx.userId, 'blocked_ownership_or_role_mutation', 'users', String(id), req.body || {}, {
         ipAddress: reqIp(req),
         actionResult: 'denied',
         actorRole: ctx.adminRoleSlug,
       });
-      res.status(403).json({ error: 'Super Admin authorization is required to modify client ownership or admin role attributes.' });
+      res.status(403).json({ error: 'Super Admin authorization is required to modify client ownership, admin role, or subscription fee attributes.' });
       return;
     }
     if (role !== undefined && !['user', 'trader'].includes(String(role).toLowerCase())) {
@@ -1848,11 +1892,21 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
     return fromCents(cents);
   };
 
+  let nextSubscriptionFeePaid: number | null = null;
+  if (ctx.isSuperAdmin && subscription_fee_paid !== undefined && String(subscription_fee_paid).trim() !== '') {
+    const rawSub = Number(subscription_fee_paid);
+    if (!Number.isFinite(rawSub) || rawSub < 0 || rawSub > 100_000) {
+      res.status(400).json({ error: 'Paid subscription fee must be a non-negative finite USD amount.' });
+      return;
+    }
+    nextSubscriptionFeePaid = Number(rawSub.toFixed(2));
+  }
+
   try {
     const out = await withTransaction(async (client) => {
       const existingRes = await client.query<any>(
         `SELECT id, role, status, virtual_workspace_balance, demo_wallets_json, real_wallets_json,
-                exchange_balances_json, real_exchange_balances_json
+                exchange_balances_json, real_exchange_balances_json, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid
          FROM users WHERE id = $1 FOR UPDATE`,
         [id]
       );
@@ -1994,9 +2048,11 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
           poa_status = COALESCE($19, poa_status),
           profile_verification_status = COALESCE($20, profile_verification_status),
           ownership_verification_status = COALESCE($21, ownership_verification_status),
+          subscription_fee_paid = COALESCE($22, subscription_fee_paid),
           updated_at = NOW()
-         WHERE id = $22
+         WHERE id = $23
          RETURNING id, email, full_name, deriv_nickname, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended,
+                   CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
                    locked_until, email_verified,
                    COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status,
                    COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status,
@@ -2028,6 +2084,7 @@ router.patch('/admin/users/:id', requireDb, requireAdmin, async (req: AuthReques
           nextPoaStatus,
           nextProfileVerificationStatus,
           nextOwnershipVerificationStatus,
+          nextSubscriptionFeePaid,
           id,
         ]
       );

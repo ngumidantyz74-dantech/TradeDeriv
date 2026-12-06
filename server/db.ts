@@ -810,6 +810,7 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ALTER COLUMN ownership_verification_status SET DEFAULT 'verified';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_fee_paid DOUBLE PRECISION NOT NULL DEFAULT 0.00;
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS user_email TEXT NOT NULL DEFAULT '';
       UPDATE quantum_predictions qp
       SET user_email = LOWER(u.email)

@@ -116,13 +116,17 @@ export const ProfileHub: React.FC = () => {
     accountMode === 'demo'
       ? user?.demo_client_id || user?.deriv_client_id || 'dot0000000'
       : user?.deriv_client_id || 'rot0000000';
-  const rawClientId = String(activeClientIdRaw).toLowerCase();
+  const rawClientId = String(activeClientIdRaw).trim().toLowerCase();
   const displayClientId =
-    rawClientId.length > 14 ? `${rawClientId.slice(0, 4)}....${rawClientId.slice(-4)}` : rawClientId;
+    rawClientId.length > 6
+      ? `${rawClientId.slice(0, 3)}***${rawClientId.slice(-3)}`
+      : rawClientId.length >= 2
+        ? `${rawClientId.slice(0, 1)}***${rawClientId.slice(-1)}`
+        : rawClientId;
 
   const handleCopyId = () => {
     if (!activeClientIdRaw) return;
-    navigator.clipboard?.writeText(rawClientId);
+    navigator.clipboard?.writeText(displayClientId);
     showToast('Client ID copied to clipboard', 'success');
   };
 

@@ -13,6 +13,7 @@ import {
   getPredictionByIdForUser,
   verifyAndConsumeQuantumPrediction,
 } from './routes/quantum.ts';
+import { sendFrozenTradeReminderEmail } from './billing-email.ts';
 
 export const BOT_MAX_TRADES_PER_RUN = 3;
 export const BOT_EXECUTION_INTERVAL_MS = 3000;
@@ -1402,21 +1403,25 @@ function serializeTelemetry(s: InternalBotSession): BotTelemetry {
 
 export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemetry> {
   const userRow = await queryOne<{
+    id: number;
     email: string;
+    full_name: string;
     status: string;
     trading_suspended: boolean;
+    subscription_fee_paid: number;
     role: string;
     real_wallets_json: string | null;
     demo_wallets_json: string | null;
   }>(
-    'SELECT email, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
+    'SELECT id, email, full_name, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
     [cfg.userId]
   );
   if (!userRow || userRow.status !== 'active') {
     throw new Error('Account is inactive or suspended.');
   }
   if (userRow.trading_suspended) {
-    throw new Error('Trading is currently frozen on your account by Administrator controls.');
+    void sendFrozenTradeReminderEmail(userRow, { symbol: cfg.symbol, source: 'bot' });
+    throw new Error('Trading is currently frozen on your account due to an unpaid balance to DAN74TECH. Please check your email for payment instructions.');
   }
 
   const savedSettings = await getUserDbotSettings(cfg.userId);

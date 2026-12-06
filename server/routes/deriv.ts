@@ -18,6 +18,7 @@ import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest }
 import { derivWs, derivRestRequest, getActiveDerivAppId, OtpDerivClient } from '../deriv-client.ts';
 import { getDecryptedAccountToken } from '../trade-execution.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
+import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
 
@@ -32,7 +33,7 @@ router.use((_req, res, next) => {
 });
 
 const USER_PROFILE_COLS =
-  "id, email, full_name, phone, country, role, status, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, virtual_workspace_balance, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at";
+  "id, email, full_name, phone, country, role, status, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, virtual_workspace_balance, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at";
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')
@@ -992,6 +993,25 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       loginIds: derivAccounts.map((a) => a.account_id),
       preferredUserId: verifierJson.userId,
     });
+
+    if (session.user.status === 'suspended' || session.user.status === 'closed') {
+      if (session.user.status === 'suspended') {
+        await sendSuspendedPaymentDemandEmail(session.user);
+        await logSecurityEvent(session.user.id, 'suspended_oauth_login_blocked', req.ip);
+      }
+      const blockedMsg =
+        session.user.status === 'suspended'
+          ? 'Account is suspended. A payment demand for 50 USD Monthly (or KSH equivalent) to DAN74TECH has been sent to your email.'
+          : 'Account is closed.';
+      res.status(403).send(
+        `<html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;"><h3>Account Access Blocked</h3><p>${escapeHtml(
+          blockedMsg
+        )}</p><script>if(window.opener){try{window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${safeInlineJson(
+          blockedMsg
+        )}},window.location.origin);}catch(e){}}</script></body></html>`
+      );
+      return;
+    }
 
     const lockedRows = await query<{
       deriv_login_id: string;

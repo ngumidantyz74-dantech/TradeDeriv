@@ -21,8 +21,6 @@ interface AmyChatMessage {
   meta?: string;
 }
 
-const AMY_WAIT_MESSAGE = 'Please wait for a response after 30 mins. We are working on our system.';
-
 const AmyAvatar: React.FC<{ size?: number }> = ({ size = 34 }) => (
   <svg
     width={size}
@@ -154,7 +152,10 @@ export const AskAmyModal: React.FC = () => {
           history: nextHistory.slice(-8).map((m) => ({ sender: m.sender, text: m.text })),
         }),
       });
-      const replyText = (res?.reply || '').trim() || AMY_WAIT_MESSAGE;
+      const replyText = (res?.reply || '').trim();
+      if (!replyText) {
+        throw new Error('No response received from Amy.');
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -165,16 +166,17 @@ export const AskAmyModal: React.FC = () => {
           meta: 'Amy • Just now',
         },
       ]);
-    } catch {
-      // Graceful Claude / backend fallback: never display "Can't start conversation"
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to reach Ask Amy right now.';
+      showToast(errMsg, 'error');
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now() + 1}`,
           sender: 'amy',
-          text: AMY_WAIT_MESSAGE,
+          text: `Sorry, I could not complete that request (${errMsg}). Please try again.`,
           timestamp: 'Just now',
-          meta: 'Amy • Just now',
+          meta: 'Amy • Support Notice',
         },
       ]);
     } finally {
@@ -439,7 +441,7 @@ export const AskAmyModal: React.FC = () => {
                   <div className="flex items-center gap-3.5 text-[#7C828D]">
                     <button
                       type="button"
-                      onClick={() => showToast('Attachments are queued during system work', 'info')}
+                      onClick={() => showToast('Please describe your Deriv question in the message box.', 'info')}
                       aria-label="Attach file"
                       className="hover:text-[#111319] cursor-pointer"
                     >
