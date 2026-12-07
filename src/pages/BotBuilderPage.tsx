@@ -848,7 +848,6 @@ export const BotBuilderPage: React.FC = () => {
           (Number.isFinite(expMs) && expMs <= Date.now());
         if (explicitExpired) {
           resolvedPredictionId = null;
-          showToast('Prediction expired (>1m 30s) — starting instant gamble.', 'info');
         }
       }
 

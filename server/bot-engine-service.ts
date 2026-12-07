@@ -830,18 +830,12 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
   if (session.lockedPredictionId && session.quantumExpiresAt) {
     const expMs = new Date(session.quantumExpiresAt).getTime();
     if (Number.isFinite(expMs) && Date.now() >= expMs) {
-      const expiredId = session.lockedPredictionId;
       session.predictionEligibility = 'EXPIRED';
       session.analyserSync = false;
       session.lockedPredictionId = null;
       session.quantumPredictionId = null;
       session.lockedPredictedDigit = null;
-      session.lastSignal = `Prediction ${expiredId} expired (>90s) · Instant gamble active`;
-      appendJournal(
-        session,
-        'warning',
-        `Prediction ${expiredId} expired (>1m 30s) — switching instantly to gamble mode.`
-      );
+      session.lastSignal = `${session.contractType} (target ${session.targetDigit})`;
       derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
     }
   }
@@ -1083,7 +1077,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       });
 
       if (!exactPred || exactPred.execution_eligibility === 'EXPIRED') {
-        const expiredId = session.lockedPredictionId;
         session.predictionEligibility = 'EXPIRED';
         session.analyserSync = false;
         session.lockedPredictionId = null;
@@ -1092,11 +1085,6 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
         linkedPredictionId = null;
         hasFreshAnalyserPrediction = false;
         resolvedOriginalDigit = null;
-        appendJournal(
-          session,
-          'warning',
-          `Prediction ${expiredId} expired (>1m 30s) — starting instant gamble without stopping.`
-        );
       } else {
         linkedPredictionId = exactPred.prediction_id;
         hasFreshAnalyserPrediction = true;
@@ -1155,9 +1143,7 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     session.lastTradeContractType = decision.contractType;
     session.lastTradeSide = decision.side;
     session.lastTradeBarrier = effectiveTargetDigit;
-    session.lastSignal = hasFreshAnalyserPrediction
-      ? `${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`
-      : `GAMBLE ${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`;
+    session.lastSignal = `${decision.contractType} (target ${effectiveTargetDigit}) @ ${tick.quote.toFixed(2)}`;
     appendJournal(session, 'stake', `Trade #${session.tradesPlaced + 1}/${session.maxTrades} · Stake: $${session.currentStake.toFixed(2)}`, {
       symbol: targetSymbol,
       contractType: decision.contractType,
@@ -1529,7 +1515,6 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
       // Prediction expired (>1m 30s) or missing: start immediately in instant gamble mode without blocking
       initialLockedPred = null;
       initialEligibility = 'EXPIRED';
-      expiredStartNotice = `Prediction ${requestedPredId} expired (>1m 30s) — bot starting immediately in instant gamble mode.`;
     } else {
       initialLockedPred = exactPred;
       initialEligibility = 'VALID';
@@ -1642,7 +1627,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     runId,
     running: true,
     stoppedFlag: false,
-    strategyName: cfg.strategyName || 'Quantum DBOT',
+    strategyName: cfg.strategyName || 'Deriv Bot',
     strategyType: cfg.strategyType || 'QuantumProfitProgression',
     symbol: effectiveSymbol,
     contractType: normalizedCt,
@@ -1665,9 +1650,7 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     losses: 0,
     realizedPnl: 0,
     startedAt: new Date().toISOString(),
-    lastSignal: initialLockedPred
-      ? `Synced prediction ${initialLockedPred.prediction_id} · ${normalizedCt} target ${resolvedTargetDigit}`
-      : `${normalizedCt} target ${resolvedTargetDigit} ready`,
+    lastSignal: `${normalizedCt} target ${resolvedTargetDigit} ready`,
     coolingDownUntil: null,
     recentPrices: seedPrices.slice(-20),
     barrier: resolvedTargetDigit,
@@ -1735,22 +1718,10 @@ export async function startBotSession(cfg: BotSessionConfig): Promise<BotTelemet
     resolvedExecutionMode === 'deriv' && resolvedDerivLoginId
       ? `Using live Real Deriv account (${resolvedDerivLoginId}) · Max ${safeMaxTrades} trades · 3s cadence.`
       : resolvedIsDbLocked
-        ? `Using DB-locked ${targetMode === 'real' ? 'Real' : 'Demo'} account (site settlement) · Max ${safeMaxTrades} trades · 3s cadence.`
+        ? `Using ${targetMode === 'real' ? 'Real' : 'Demo'} USD account · Max ${safeMaxTrades} trades · 3s cadence.`
         : `Using ${targetMode === 'real' ? 'Real' : 'Demo'} USD account · Max ${safeMaxTrades} trades · 3s cadence.`
   );
-  if (initialLockedPred) {
-    appendJournal(
-      session,
-      'info',
-      `Prediction-linked run ${runId}: ${initialLockedPred.prediction_id} · ${normalizedCt} target ${resolvedTargetDigit}.`,
-      {
-        symbol: effectiveSymbol,
-        contractType: normalizedCt,
-        side: normalizedCt,
-        barrier: resolvedTargetDigit,
-      }
-    );
-  } else if (expiredStartNotice) {
+  if (expiredStartNotice) {
     appendJournal(session, 'warning', expiredStartNotice, {
       symbol: effectiveSymbol,
       contractType: normalizedCt,

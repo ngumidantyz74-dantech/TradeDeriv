@@ -906,6 +906,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
             symbol: targetSymbol,
             stake: cleanStake,
             previousDigit: discoveredDigit,
+            scannedDigit: String(finalDigit),
+            scannedProbability: finalConfidence,
             analysisMode,
             contractType: exactCt,
             duration: effectiveDuration,
@@ -918,27 +920,57 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
         setScanTelemetry(finalSimTelemetry);
 
         if (res.prediction) {
-          const randomizedPrediction: QuantumPrediction = {
-            ...res.prediction,
-            barrier: String(finalDigit),
-            probability: finalConfidence,
-          };
+          const syncedPrediction = res.prediction;
+          const lockedDigit =
+            syncedPrediction.barrier !== undefined &&
+            syncedPrediction.barrier !== '' &&
+            Number.isInteger(Number(syncedPrediction.barrier))
+              ? Math.max(0, Math.min(9, Number(syncedPrediction.barrier)))
+              : finalDigit;
 
-          setDiscoveredDigit(finalDigit);
-          setActivePrediction(randomizedPrediction);
+          setDiscoveredDigit(lockedDigit);
+          setActivePrediction(syncedPrediction);
           setPredictions((prev) => [
-            randomizedPrediction,
-            ...prev.filter((p) => p.prediction_id !== randomizedPrediction.prediction_id),
+            syncedPrediction,
+            ...prev.filter((p) => p.prediction_id !== syncedPrediction.prediction_id),
           ]);
+
+          const emailKey = String(user?.email || '').trim().toLowerCase();
+          if (emailKey) {
+            const bridgePayload = {
+              type: 'QUANTUM_SIGNAL',
+              userEmail: emailKey,
+              predictionId: syncedPrediction.prediction_id,
+              symbol: syncedPrediction.instrument,
+              contractType: syncedPrediction.contract_type,
+              barrier: String(syncedPrediction.barrier ?? lockedDigit),
+              expiresAt: syncedPrediction.expires_at,
+            };
+            try {
+              localStorage.setItem(`td_quantum_dbot_bridge:${emailKey}`, JSON.stringify(bridgePayload));
+            } catch {
+              // ignore storage errors
+            }
+            if (typeof BroadcastChannel !== 'undefined') {
+              try {
+                const ch = new BroadcastChannel('td_quantum_dbot_bridge');
+                ch.postMessage(bridgePayload);
+                ch.close();
+              } catch {
+                // ignore broadcast errors
+              }
+            }
+          }
+
           if (!silent) {
             setPredictedPopupOpen(true);
           }
           const heading = formatContractHeading(
-            randomizedPrediction.contract_type,
-            randomizedPrediction.barrier
+            syncedPrediction.contract_type,
+            syncedPrediction.barrier
           );
           showToast(
-            `${targetSymbol} · ${heading} locked (${Number(randomizedPrediction.probability).toFixed(1)}%)`,
+            `${targetSymbol} · ${heading} locked (${Number(syncedPrediction.probability).toFixed(1)}%)`,
             'success'
           );
         }
@@ -973,6 +1005,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
       showToast,
       activeInst?.price,
       decimals,
+      user?.email,
     ]
   );
 

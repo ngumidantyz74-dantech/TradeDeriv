@@ -1339,6 +1339,15 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   const requestedContractType = String(req.body?.contractType || 'DIGITMATCH').toUpperCase().trim();
   const requestedDuration = Number(req.body?.duration || 1);
   const requestedDurationUnit = String(req.body?.durationUnit || 't').toLowerCase().trim();
+  const rawScannedDigit = req.body?.scannedDigit;
+  const scannedDigit =
+    rawScannedDigit !== undefined &&
+    rawScannedDigit !== null &&
+    rawScannedDigit !== '' &&
+    /^\d$/.test(String(rawScannedDigit).trim())
+      ? String(rawScannedDigit).trim()
+      : null;
+  const rawScannedProbability = Number(req.body?.scannedProbability);
 
   const validInstrument =
     CURATED_DERIV_INSTRUMENTS.find((i) => i.symbol === requestedSymbol)?.symbol || requestedSymbol;
@@ -1389,17 +1398,40 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
     requestedDuration,
     requestedDurationUnit
   );
+
+  if (scannedDigit !== null) {
+    setup.barrier = scannedDigit;
+    setup.telemetry.targetDigit = Number(scannedDigit);
+    const ct = setup.contractType.toUpperCase();
+    if (ct === 'DIGITMATCH') {
+      setup.predictedCondition = `Exit last digit MATCHES ${scannedDigit}`;
+    } else if (ct === 'DIGITDIFF') {
+      setup.predictedCondition = `Exit last digit DIFFERS from ${scannedDigit}`;
+    } else if (ct === 'DIGITOVER') {
+      setup.predictedCondition = `Exit last digit OVER ${scannedDigit}`;
+    } else if (ct === 'DIGITUNDER') {
+      setup.predictedCondition = `Exit last digit UNDER ${scannedDigit}`;
+    }
+    if (Number.isFinite(rawScannedProbability) && rawScannedProbability >= 50 && rawScannedProbability <= 98) {
+      setup.probability = Number(rawScannedProbability.toFixed(2));
+      setup.lossRiskScore = Number((100 - setup.probability).toFixed(2));
+    }
+  }
+
   const predictionId = `QP-${randomId(6).toUpperCase()}`;
   const now = new Date();
   const tickEpochMs =
     latest?.epoch && Number.isFinite(latest.epoch) && latest.epoch > 0
       ? latest.epoch * 1000
       : now.getTime();
-  // Use real source tick timestamp when recent (within 15s), otherwise anchor to scan completion so a fresh 90s scan gets full validity
+  // When DQI Analyser completes a 30s scan (scannedDigit provided), grant full 90s from completion;
+  // otherwise anchor to recent source tick timestamp within 15s.
   const sourceTickDate =
-    now.getTime() - tickEpochMs >= 0 && now.getTime() - tickEpochMs < 15_000
-      ? new Date(tickEpochMs)
-      : now;
+    scannedDigit !== null
+      ? now
+      : now.getTime() - tickEpochMs >= 0 && now.getTime() - tickEpochMs < 15_000
+        ? new Date(tickEpochMs)
+        : now;
   const generatedAt = now;
   const expiresAt = new Date(sourceTickDate.getTime() + QUANTUM_VALIDITY_SECONDS * 1000);
   const sourceTickIso = sourceTickDate.toISOString();
