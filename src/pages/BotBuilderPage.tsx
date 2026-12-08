@@ -858,7 +858,7 @@ export const BotBuilderPage: React.FC = () => {
           ? sameEmailPrediction
           : null;
 
-      const targetSymbol = overrides?.symbol ?? (resolvedPredictionId && validSameEmailPred?.symbol ? validSameEmailPred.symbol : symbol);
+      const targetSymbol = overrides?.symbol ?? (symbol || (resolvedPredictionId && validSameEmailPred?.symbol ? validSameEmailPred.symbol : '1HZ100V'));
       const resolvedAnalyserSync =
         overrides?.analyserSync !== undefined
           ? Boolean(overrides.analyserSync)
@@ -874,9 +874,9 @@ export const BotBuilderPage: React.FC = () => {
         overrides?.barrier ?? (userInputDigit || predBarrier || xmlState.prediction);
       const resolvedContractType =
         overrides?.contractType ??
-        (resolvedPredictionId && validSameEmailPred?.contractType ? validSameEmailPred.contractType : contractType);
+        (contractType || (resolvedPredictionId && validSameEmailPred?.contractType ? validSameEmailPred.contractType : 'DIGITMATCH'));
       const resolvedTradeSide =
-        overrides?.tradeSide ?? (resolvedPredictionId ? resolvedContractType : tradeSide);
+        overrides?.tradeSide ?? resolvedContractType;
       const resolvedContractSideMode = resolvedPredictionId
         ? 'single'
         : overrides?.contractSideMode ?? (xmlState.contractTypeSelection === 'Both' ? 'both' : 'single');

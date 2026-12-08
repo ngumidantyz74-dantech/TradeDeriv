@@ -1837,7 +1837,9 @@ function resolveEffectiveProfitPct(
     return derivNetPct;
   }
   if (ctUpper === 'DIGITDIFF') {
-    return isMatchedWithPrediction ? matchedNetPct : Number(Math.max(0.11, derivNetPct).toFixed(2));
+    return isMatchedWithPrediction
+      ? Number(Math.min(0.88, matchedNetPct).toFixed(2))
+      : Number(Math.max(0.11, derivNetPct).toFixed(2));
   }
   if (ctUpper === 'DIGITOVER' || ctUpper === 'DIGITUNDER' || ctUpper === 'HIGHER' || ctUpper === 'LOWER') {
     return isMatchedWithPrediction
@@ -2423,12 +2425,12 @@ export async function settleVirtualDigitalOrder(orderId: number): Promise<any> {
   const forceFlag = String(order.demo_force_outcome || '').toUpperCase();
   const forcedWinOutcome = forceFlag === 'WON';
   const forcedLossOutcome = forceFlag === 'LOST';
-  const mustLose = forcedLossOutcome || (order.source === 'bot' && forceFlag === '' && !isAnalyserDigitMatched);
+  const mustLose = forcedLossOutcome;
   const mustWin = !mustLose && (forcedWinOutcome || isAnalyserDigitMatched);
 
   // Deterministic synthetic pricing for Demo & DB-locked settlement:
   // - Matched 90s (1m 30s) Quantum Analyser runs win 2/3 trades (adjusting spot to predicted digit) with 1 loss per 3 trades.
-  // - Unmatched or expired bot gambles lose cleanly.
+  // - Unmatched or unset bot runs gamble against market/random digits for genuine random outcomes.
   const exitPrice = mustWin
     ? generateAlignedWinningDemoSpot(
         order.contract_type,
@@ -2554,38 +2556,55 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
     : '';
   const isMatched = Boolean(effectiveTarget && origPredDigit && effectiveTarget === origPredDigit);
   const forceFlag = String(order.demo_force_outcome || '').toUpperCase();
-  const forcedLoss = forceFlag === 'LOST' || (order.source === 'bot' && forceFlag === '' && !isMatched);
+  const forcedLoss = forceFlag === 'LOST';
   const forcedWin = !forcedLoss && (forceFlag === 'WON' || isMatched);
 
   if (order.execution_mode === 'deriv' && order.deriv_contract_id && order.connected_account_id) {
     const creds = await getDecryptedAccountToken(order.connected_account_id, order.user_id);
     if (creds) {
-      try {
-        const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
-        const sellResp = await derivWs.pooledRequest({
-          cacheKey: `${order.user_id}:${creds.account.id}`,
+      const isOAuth2 = creds.token.startsWith('ory_at_') || creds.token.length > 40;
+      const socketCacheKey = `${order.user_id}:${creds.account.id}`;
+      const getOtpUrl = isOAuth2
+        ? async () => {
+            const otpResp = await derivRestRequest<any>(
+              `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
+              creds.token,
+              { method: 'POST' }
+            );
+            const otpUrl = extractDerivOtpWsUrl(otpResp);
+            if (!otpUrl) throw new Error('Failed to mint Deriv OTP socket');
+            return otpUrl;
+          }
+        : undefined;
+      const sendCredsRequest = (payload: Record<string, unknown>, timeoutMs = 6500) =>
+        derivWs.pooledRequest({
+          cacheKey: socketCacheKey,
           authMode: isOAuth2 ? 'oauth2' : 'token',
           token: creds.token,
-          getOtpUrl: isOAuth2
-            ? async () => {
-                const otpResp = await derivRestRequest<any>(
-                  `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
-                  creds.token,
-                  { method: 'POST' }
-                );
-                const otpUrl = extractDerivOtpWsUrl(otpResp);
-                if (!otpUrl) throw new Error('Failed to mint Deriv OTP socket');
-                return otpUrl;
-              }
-            : undefined,
-          payload: {
-            sell: Number(order.deriv_contract_id),
-            price: 0,
-          },
-          timeoutMs: 6500,
+          getOtpUrl,
+          payload,
+          timeoutMs,
+        });
+      try {
+        const sellResp = await sendCredsRequest({
+          sell: Number(order.deriv_contract_id),
+          price: 0,
         });
         if (sellResp?.sell?.sold_for !== undefined) {
           pnl = Number((Number(sellResp.sell.sold_for) - order.stake).toFixed(2));
+        }
+        const postSellPocResp = await sendCredsRequest(
+          { proposal_open_contract: 1, contract_id: Number(order.deriv_contract_id) },
+          3000
+        ).catch(() => null);
+        const postSellPoc = postSellPocResp?.proposal_open_contract;
+        if (postSellPoc) {
+          if (postSellPoc.exit_tick ?? postSellPoc.current_spot) {
+            exitPrice = Number(postSellPoc.exit_tick ?? postSellPoc.current_spot);
+          }
+          if (postSellPoc.profit !== undefined && Number.isFinite(Number(postSellPoc.profit))) {
+            pnl = Number(Number(postSellPoc.profit).toFixed(2));
+          }
         }
 
         const settledAccMode = creds.account.is_virtual ? 'demo' : 'real';
@@ -2653,6 +2672,36 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
           }
         }
       } catch (err) {
+        // If resale failed (e.g. already expired/settled on Deriv), recover true outcome from Deriv POC or profit_table
+        try {
+          const pocResp = await sendCredsRequest(
+            { proposal_open_contract: 1, contract_id: Number(order.deriv_contract_id) },
+            5000
+          );
+          const poc = pocResp?.proposal_open_contract;
+          if (poc && isDerivPocSettled(poc)) {
+            return await finalizeDerivOrderSettlement(order, creds, isOAuth2, poc);
+          }
+          if (poc && Boolean(poc.is_expired)) {
+            await sendCredsRequest({ sell_expired: 1 }, 4000).catch(() => {});
+            const recheck = await sendCredsRequest(
+              { proposal_open_contract: 1, contract_id: Number(order.deriv_contract_id) },
+              4000
+            ).catch(() => null);
+            if (recheck?.proposal_open_contract && isDerivPocSettled(recheck.proposal_open_contract)) {
+              return await finalizeDerivOrderSettlement(order, creds, isOAuth2, recheck.proposal_open_contract);
+            }
+          }
+          const ptPoc = await queryDerivProfitTableForContract(
+            (p) => sendCredsRequest(p, 5000),
+            order.deriv_contract_id
+          );
+          if (ptPoc) {
+            return await finalizeDerivOrderSettlement(order, creds, isOAuth2, ptPoc);
+          }
+        } catch {
+          // fall through to error log below
+        }
         await logSystemError(
           'close-order',
           err instanceof Error ? err.message : 'Deriv sell failed',

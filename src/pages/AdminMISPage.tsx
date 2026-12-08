@@ -3175,12 +3175,12 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         </button>
                       )}
                       <span className="text-slate-500 dark:text-slate-400 font-mono-num whitespace-nowrap px-1">
-                        {filteredUsers.length} trader{filteredUsers.length === 1 ? '' : 's'}
+                        {filteredUsers.length} account{filteredUsers.length === 1 ? '' : 's'}
                       </span>
                     </div>
                   </div>
 
-                  {/* Compact Users CRUD Directory — Names & Last Login Only (Tap to inspect & manage everything) */}
+                  {/* Compact Users CRUD Directory — Names, Role Badges & Last Login (Tap to inspect & manage everything) */}
                   <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-hidden">
                     <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <span>Name</span>
@@ -3188,11 +3188,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     </div>
                     {filteredUsers.length === 0 ? (
                       <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                        No trader accounts match your filter.
+                        No accounts match your filter.
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {filteredUsers.map((u: any) => {
+                          const roleNorm = String(u.role || 'user').toLowerCase();
+                          const isAdminAcct = roleNorm === 'owner' || roleNorm === 'admin';
                           const paidSub = Number(u.subscription_fee_paid ?? 0);
                           const dueSub = Math.max(0, 50 - paidSub);
                           return (
@@ -3203,10 +3205,23 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                               className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
                             >
                               <div className="min-w-0">
-                                <span className="text-sm font-semibold text-slate-900 dark:text-white truncate block">
-                                  {u.full_name || 'Unnamed Trader'}
-                                </span>
-                                {isSuperAdmin && (
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-white truncate block">
+                                    {u.full_name || 'Unnamed Trader'}
+                                  </span>
+                                  {isAdminAcct && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                                        roleNorm === 'owner'
+                                          ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                                          : 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                                      }`}
+                                    >
+                                      {roleNorm === 'owner' ? 'Owner' : 'Admin'}
+                                    </span>
+                                  )}
+                                </div>
+                                {isSuperAdmin && !isAdminAcct && (
                                   <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 block mt-0.5">
                                     Sub Paid: ${paidSub.toFixed(2)} · Bal Due:{' '}
                                     <span className={dueSub > 0 ? 'text-[#FF444F] font-semibold' : 'text-[#00A878] font-semibold'}>
@@ -5742,6 +5757,17 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     #{editingUser.id} · {editingUser.email} · Last login: {formatLoginTime(editingUser.last_login_at || editingUser.updated_at || editingUser.created_at)}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px]">
+                    {['owner', 'admin'].includes(String(editingUser.role || '').toLowerCase()) && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase ${
+                          String(editingUser.role || '').toLowerCase() === 'owner'
+                            ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                            : 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                        }`}
+                      >
+                        {String(editingUser.role || '').toLowerCase() === 'owner' ? 'Owner' : 'Admin'}
+                      </span>
+                    )}
                     <span
                       className={`px-2 py-0.5 rounded font-bold uppercase ${
                         editingUser.status === 'active'
@@ -6171,7 +6197,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 </div>
 
                 {/* Super Admin Only: Subscription Fee Payment Input & Balance Calculation */}
-                {isSuperAdmin && (() => {
+                {isSuperAdmin && !['owner', 'admin'].includes(String(editingUser.role || '').toLowerCase()) && (() => {
                   const monthlyUsd = 50;
                   const paidUsd = Math.max(0, Number(editingUser.subscription_fee_paid ?? 0) || 0);
                   const balanceDueUsd = Math.max(0, monthlyUsd - paidUsd);

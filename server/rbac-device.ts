@@ -551,17 +551,17 @@ export function requirePermission(perm: PermissionKey) {
 /**
  * Returns a parameterized SQL WHERE condition restricting trader rows (`userAlias`)
  * strictly to clients personally created by or explicitly assigned to the administrator.
- * Super Admin (`isSuperAdmin === true`) receives `u.role NOT IN ('owner', 'admin')`.
+ * Super Admin (`isSuperAdmin === true`) sees all accounts including admins and owners (`1=1`).
  */
 export function buildScopedClientCondition(
   ctx: AdminContext,
   userAlias: string,
   params: unknown[]
 ): string {
-  const base = `${userAlias}.role NOT IN ('owner', 'admin')`;
   if (ctx.isSuperAdmin) {
-    return base;
+    return '1=1';
   }
+  const base = `${userAlias}.role NOT IN ('owner', 'admin')`;
   params.push(ctx.userId);
   const pIdx = `$${params.length}`;
   return `(

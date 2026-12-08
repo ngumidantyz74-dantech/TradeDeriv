@@ -514,7 +514,7 @@ async function main() {
     // ==============================
     // C. EXECUTION TESTS (15–23)
     // ==============================
-    await runTest(15, 'Execution', 'Maximum three completed trades per DBOT run (requests >3 clamped to 3) and unmatched gambles lose', async () => {
+    await runTest(15, 'Execution', 'Maximum three completed trades per DBOT run (requests >3 clamped to 3) and unmatched gambles settle organically', async () => {
       const nonMatchingDigit = String((Number(predB.predicted_digit ?? predB.barrier ?? 0) + 1) % 10);
       const startRes = await apiReq(baseUrl, 'POST', '/api/bots/run', {
         token: tokenB,
@@ -538,8 +538,12 @@ async function main() {
       const stB = await getBotStatusFromDb(userB.id, 'demo');
       assert.equal(stB.tradesPlaced, 3);
       assert.equal(stB.tradesRemaining, 0);
-      assert.equal(stB.wins, 0, `Expected 0 wins when unmatched gamble loses, got ${stB.wins}`);
-      assert.equal(stB.losses, 3, `Expected 3 losses on unmatched 3-trade gamble, got ${stB.losses}`);
+      const runOrders = await query<any>(
+        'SELECT settlement_status FROM virtual_orders WHERE user_id = $1 AND run_id = $2 ORDER BY id ASC',
+        [userB.id, startRes.json.telemetry.runId]
+      );
+      assert.equal(runOrders.length, 3);
+      assert(runOrders.every((o) => o.settlement_status === 'WON' || o.settlement_status === 'LOST'));
     });
 
     await runTest(16, 'Execution', 'Bot stops automatically on third completed trade', async () => {

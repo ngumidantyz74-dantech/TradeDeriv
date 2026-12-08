@@ -2817,7 +2817,7 @@ router.post('/admin/users/bulk-sync-deriv', requireDb, requireAdmin, requirePerm
     : [];
 
   const params: unknown[] = [];
-  const where: string[] = [buildScopedClientCondition(ctx, 'u', params), "u.role = 'user'"];
+  const where: string[] = [buildScopedClientCondition(ctx, 'u', params)];
   if (requestedIds.length > 0) {
     params.push(requestedIds);
     where.push(`u.id = ANY($${params.length}::int[])`);

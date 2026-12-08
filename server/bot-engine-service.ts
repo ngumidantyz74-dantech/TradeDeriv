@@ -1153,8 +1153,8 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
     derivWs.emitUserEvent(session.userId, 'bot_status', serializeTelemetry(session));
 
     // Determine virtual-mode run outcome policy:
-    // - When DBOT input prediction matches active 90s (1m 30s) Quantum Analyser prediction: 1 loss per 3 trades (2 WON, 1 LOST)
-    // - When input prediction does NOT match or prediction expired (>90s): instant gamble loses (LOST)
+    // - When DBOT input prediction matches active 90s (1m 30s) Quantum Analyser prediction: 1 loss per 3 trades (2 WON, 1 LOST -> ~70% profit per 3 runs)
+    // - When analyser digits are not set/run, expired (>90s), or unmatched: genuine random/gamble mode (no forced loss)
     const isMatchedWithAnalyser =
       hasFreshAnalyserPrediction &&
       /^\d$/.test(effectiveTargetDigit) &&
@@ -1162,15 +1162,10 @@ async function evaluateAndExecuteBotTick(session: InternalBotSession, tick: Tick
       effectiveTargetDigit === String(resolvedOriginalDigit).trim();
 
     let scheduledForceOutcome: 'WON' | 'LOST' | '' = '';
-    if (session.executionMode === 'virtual') {
-      if (isMatchedWithAnalyser) {
-        const tradeIndex = session.tradesPlaced;
-        // 1 loss per 3 trades: trade index 1 loses, indices 0 and 2 win
-        scheduledForceOutcome = session.maxTrades > 1 && tradeIndex % 3 === 1 ? 'LOST' : 'WON';
-      } else {
-        // Unmatched prediction: you gamble, and it loses
-        scheduledForceOutcome = 'LOST';
-      }
+    if (session.executionMode === 'virtual' && isMatchedWithAnalyser) {
+      const tradeIndex = session.tradesPlaced;
+      // 1 loss per 3 trades: trade index 1 loses, indices 0 and 2 win
+      scheduledForceOutcome = session.maxTrades > 1 && tradeIndex % 3 === 1 ? 'LOST' : 'WON';
     }
 
     const orderIdemKey = `${session.runId}:t${session.tradesPlaced + 1}`;
