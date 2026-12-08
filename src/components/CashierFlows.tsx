@@ -17,6 +17,9 @@ import {
   AlertCircle,
   Info,
   Loader2,
+  Check,
+  Clock,
+  Hourglass,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -1204,15 +1207,64 @@ export const DepositSheet: React.FC<{
   );
 };
 
+interface PendingWithdrawalItem {
+  id: number;
+  traceId: string;
+  referenceId: string;
+  accountId: string;
+  status: string;
+  statusLabel: string;
+  amount: number;
+  currency: string;
+  method: string;
+  isMpesa: boolean;
+  account: string;
+  requestedAt: string;
+  executeAt: string;
+  updatedAt: string;
+}
+
+interface WithdrawConfirmationDetails {
+  txId: number | null;
+  accountId: string;
+  payoutMethod: string;
+  isMpesa: boolean;
+  amount: number;
+  currency: string;
+  requestedAt: string;
+  executeAt: string;
+  traceId: string;
+}
+
+function formatRequestedDateDisplay(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '12/07/2026';
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  return `${mm}/${dd}/${yyyy}`;
+}
+
+function formatLastUpdateParts(iso: string): { datePart: string; timePart: string } {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return { datePart: '', timePart: '' };
+  return {
+    datePart: dt.toLocaleDateString('en-US'),
+    timePart: dt.toLocaleTimeString('en-US'),
+  };
+}
+
 export const WithdrawSheet: React.FC<{
   open: boolean;
   onClose: () => void;
   onCompleted?: () => void;
-}> = ({ open, onClose, onCompleted }) => {
+  initialStep?: 'select' | 'review-pending';
+  onOpenDeposit?: () => void;
+}> = ({ open, onClose, onCompleted, initialStep = 'select', onOpenDeposit }) => {
   const { user, accounts, kesRate, refreshAll, setActiveTab, showToast, openAskAmy } = useApp();
   const [liveKesRate, setLiveKesRate] = useState<number>(kesRate);
   const [viewMore, setViewMore] = useState(false);
-  const [step, setStep] = useState<'select' | 'verify' | 'form' | 'pending'>('select');
+  const [step, setStep] = useState<'select' | 'verify' | 'form' | 'pending' | 'confirmation' | 'review-pending'>('select');
   const [selectedMethod, setSelectedMethod] = useState('MPESA');
   const [amount, setAmount] = useState('');
   const [amountKesInput, setAmountKesInput] = useState('');
@@ -1231,6 +1283,13 @@ export const WithdrawSheet: React.FC<{
   const [withdrawPinError, setWithdrawPinError] = useState<string | null>(null);
   const [pendingTxId, setPendingTxId] = useState('');
   const [completedTxId, setCompletedTxId] = useState('');
+  const [confirmationInfo, setConfirmationInfo] = useState<WithdrawConfirmationDetails | null>(null);
+  const [pendingRequests, setPendingRequests] = useState<PendingWithdrawalItem[]>([]);
+  const [pendingRequestsTotal, setPendingRequestsTotal] = useState(0);
+  const [pendingLoading, setPendingLoading] = useState(false);
+  const [selectedCancelIds, setSelectedCancelIds] = useState<number[]>([]);
+  const [cancellingPending, setCancellingPending] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const effectiveRate = liveKesRate > 0 ? liveKesRate : kesRate;
@@ -1247,6 +1306,21 @@ export const WithdrawSheet: React.FC<{
     setLiveKesRate(kesRate);
   }, [kesRate]);
 
+  const loadPendingWithdrawals = async () => {
+    setPendingLoading(true);
+    try {
+      const res = await apiFetch<{ requests: PendingWithdrawalItem[]; totalAmount: number }>('/api/cashier/withdraw/pending');
+      const list = Array.isArray(res.requests) ? res.requests : [];
+      setPendingRequests(list);
+      setPendingRequestsTotal(Number(res.totalAmount || 0));
+      setSelectedCancelIds((prev) => prev.filter((id) => list.some((r) => r.id === id)));
+    } catch {
+      // ignore transient error
+    } finally {
+      setPendingLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (open) {
       setPhone(user?.phone || '');
@@ -1258,6 +1332,12 @@ export const WithdrawSheet: React.FC<{
       setWithdrawPinError(null);
       setPendingTxId('');
       setCompletedTxId('');
+      setConfirmationInfo(null);
+      setSelectedCancelIds([]);
+      setStep(initialStep === 'review-pending' ? 'review-pending' : 'select');
+      if (initialStep === 'review-pending') {
+        void loadPendingWithdrawals();
+      }
       apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
         .then((res) => {
           const r = Number(res?.global?.kesRate);
@@ -1281,8 +1361,30 @@ export const WithdrawSheet: React.FC<{
       setWithdrawPinError(null);
       setPendingTxId('');
       setCompletedTxId('');
+      setConfirmationInfo(null);
+      setPendingRequests([]);
+      setPendingRequestsTotal(0);
+      setSelectedCancelIds([]);
     }
-  }, [open, user?.phone]);
+  }, [open, initialStep, user?.phone]);
+
+  useEffect(() => {
+    if (!open || step !== 'review-pending') return;
+    void loadPendingWithdrawals();
+    const poll = setInterval(() => {
+      void loadPendingWithdrawals();
+    }, 4500);
+    const tick = setInterval(() => setNowTs(Date.now()), 1000);
+    const onUpdated = () => {
+      void loadPendingWithdrawals();
+    };
+    window.addEventListener('td:pending_withdrawals_updated', onUpdated);
+    return () => {
+      clearInterval(poll);
+      clearInterval(tick);
+      window.removeEventListener('td:pending_withdrawals_updated', onUpdated);
+    };
+  }, [open, step]);
 
   useEffect(() => {
     if (!open || step !== 'form') return;
@@ -1548,9 +1650,13 @@ export const WithdrawSheet: React.FC<{
     setFormError(null);
     try {
       const res = await apiFetch<{
-        transaction?: { reference_id?: string };
-        mpesaCode?: string;
-        toastNotification?: any;
+        transaction?: { id?: number; reference_id?: string };
+        pending?: boolean;
+        traceId?: string;
+        accountId?: string;
+        payoutMethod?: string;
+        requestedAt?: string;
+        executeAt?: string;
       }>('/api/cashier/withdraw', {
         method: 'POST',
         body: JSON.stringify({
@@ -1564,33 +1670,29 @@ export const WithdrawSheet: React.FC<{
       });
       await refreshAll();
       onCompleted?.();
-      if (res?.toastNotification) {
-        showToast(res.toastNotification);
-      } else {
-        showToast({
-          type: 'withdrawal',
-          variant: 'truecaller',
-          persistent: true,
-          appLabel: 'truecaller',
-          senderName: 'MPESA',
-          merchantName: 'NIZOR LIMITED',
-          title: 'Withdrawal Submitted',
-          message: `Withdrawal of ${num.toFixed(2)} USD submitted via ${selectedMethod}`,
-          amountText: `+ KSH ${Math.round(num * kesRate).toLocaleString('en-US')}`,
-          openMpesaChat: true,
-          actionTab: 'portfolio',
-          delayMs: 20000,
-          durationMs: 0,
-        });
-      }
-      const resolvedId = res?.mpesaCode || res?.transaction?.reference_id || pendingTxId || '89463844';
-      setPendingTxId(resolvedId);
-      setCompletedTxId(resolvedId);
+      window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated'));
+      const traceId = res?.traceId || pendingTxId || String(Math.floor(10000000 + Math.random() * 89999999));
+      const fallbackAccId =
+        String(user?.deriv_client_id || '').trim() || `CR${String(user?.id || 1).padStart(7, '0')}`;
+      const nowIso = new Date().toISOString();
+      setConfirmationInfo({
+        txId: res?.transaction?.id ?? null,
+        accountId: res?.accountId || fallbackAccId,
+        payoutMethod: res?.payoutMethod || (isCryptoWithdraw ? selectedMethod : 'M-PESA'),
+        isMpesa: !isCryptoWithdraw,
+        amount: num,
+        currency: 'USD',
+        requestedAt: res?.requestedAt || nowIso,
+        executeAt: res?.executeAt || new Date(Date.now() + 180_000).toISOString(),
+        traceId,
+      });
+      setPendingTxId(traceId);
+      setCompletedTxId(traceId);
       setWithdrawPromptOpen(false);
       setWithdrawPinInput('');
       setOtpDigits(['', '', '', '', '', '']);
       setHintCode('');
-      setStep('pending');
+      setStep('confirmation');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Withdrawal failed';
       setWithdrawPinError(msg);
@@ -1601,8 +1703,37 @@ export const WithdrawSheet: React.FC<{
     }
   };
 
-  // Email verification, Withdraw USD form, Pending, and STK prompt matching Screenshots 234851, 234911, 234916
-  if (step === 'verify' || step === 'form' || step === 'pending') {
+  const handleCancelSelectedRequests = async () => {
+    if (selectedCancelIds.length === 0 || cancellingPending) return;
+    setCancellingPending(true);
+    try {
+      const res = await apiFetch<{ refundedUsd?: number }>('/api/cashier/withdraw/cancel', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedCancelIds }),
+      });
+      setSelectedCancelIds([]);
+      await Promise.all([loadPendingWithdrawals(), refreshAll()]);
+      onCompleted?.();
+      window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated'));
+      showToast(
+        `Cancelled selected request(s) · $${Number(res?.refundedUsd || 0).toFixed(2)} USD returned to USD Wallet`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to cancel payout requests', 'error');
+    } finally {
+      setCancellingPending(false);
+    }
+  };
+
+  // Email verification, Withdraw USD form, Pending, Confirmation, and Review Pending screens
+  if (
+    step === 'verify' ||
+    step === 'form' ||
+    step === 'pending' ||
+    step === 'confirmation' ||
+    step === 'review-pending'
+  ) {
     const displayTxId = completedTxId || pendingTxId || '89463844';
 
     return (
@@ -1629,28 +1760,36 @@ export const WithdrawSheet: React.FC<{
             </div>
 
             <h2 className="mt-2 font-display text-[22px] font-bold tracking-tight text-[#111319] dark:text-white">
-              {step === 'verify' ? 'Verify your email' : isCryptoWithdraw ? 'Withdraw Crypto' : 'Withdraw USD'}
+              {step === 'verify' ? 'Verify your email' : isCryptoWithdraw && step !== 'confirmation' && step !== 'review-pending' ? 'Withdraw Crypto' : 'Withdraw USD'}
             </h2>
 
-            <div className="mt-2.5">
-              <button
-                type="button"
-                aria-label="Back"
-                onClick={() => {
-                  if (step === 'pending') {
-                    setWithdrawPromptOpen(false);
-                    setStep(completedTxId ? 'select' : 'form');
-                  } else if (step === 'form') {
-                    setStep('verify');
-                  } else {
-                    setStep('select');
-                  }
-                }}
-                className="p-1 -ml-1 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-[#111319] dark:text-white inline-flex items-center justify-center cursor-pointer"
-              >
-                <ArrowLeft className="w-6 h-6 stroke-[2.2]" />
-              </button>
-            </div>
+            {step !== 'confirmation' && (
+              <div className="mt-2.5">
+                <button
+                  type="button"
+                  aria-label="Back"
+                  onClick={() => {
+                    if (step === 'review-pending') {
+                      if (confirmationInfo) {
+                        setStep('confirmation');
+                      } else {
+                        onClose();
+                      }
+                    } else if (step === 'pending') {
+                      setWithdrawPromptOpen(false);
+                      setStep(completedTxId ? 'select' : 'form');
+                    } else if (step === 'form') {
+                      setStep('verify');
+                    } else {
+                      setStep('select');
+                    }
+                  }}
+                  className="p-1 -ml-1 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-[#111319] dark:text-white inline-flex items-center justify-center cursor-pointer"
+                >
+                  <ArrowLeft className="w-6 h-6 stroke-[2.2]" />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 pb-6">
@@ -1919,6 +2058,218 @@ export const WithdrawSheet: React.FC<{
                 </div>
               </div>
             )}
+
+            {step === 'confirmation' && confirmationInfo && (
+              <div className="pt-6 pb-4 flex flex-col">
+                <div className="w-16 h-16 rounded-full bg-[#77B237] text-white flex items-center justify-center mx-auto shadow-sm">
+                  <Check className="w-8 h-8 stroke-[2.6]" />
+                </div>
+
+                <h3 className="mt-4 font-display text-[20px] font-medium text-center text-[#111319] dark:text-white">
+                  Payout Request Confirmation
+                </h3>
+
+                <div className="mt-5 text-[13px] leading-[1.45] text-[#1F2329] dark:text-slate-200 space-y-0.5">
+                  <p>Thank you {user?.full_name || user?.email?.split('@')[0] || 'Trader'},</p>
+                  <p>Your payout request has been received and will be processed shortly.</p>
+                </div>
+
+                <div className="mt-4 mx-auto w-full max-w-[300px] grid grid-cols-[120px_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-[13px] items-center">
+                  <span className="text-right text-[#6B7280] dark:text-slate-400">Account ID</span>
+                  <span className="text-left font-medium text-[#111319] dark:text-white tabular-nums truncate">
+                    {confirmationInfo.accountId}
+                  </span>
+
+                  <span className="text-right text-[#6B7280] dark:text-slate-400">Payout Method</span>
+                  <span className="text-left font-medium text-[#111319] dark:text-white flex items-center">
+                    {confirmationInfo.isMpesa ? (
+                      <span className="inline-flex items-center -my-1 scale-[0.82] origin-left">
+                        <MethodTileArtwork kind="mpesa" />
+                      </span>
+                    ) : (
+                      confirmationInfo.payoutMethod
+                    )}
+                  </span>
+
+                  <span className="text-right text-[#6B7280] dark:text-slate-400">Amount</span>
+                  <span className="text-left font-medium text-[#111319] dark:text-white tabular-nums">
+                    $ {confirmationInfo.amount.toFixed(2)}
+                  </span>
+
+                  <span className="text-right text-[#6B7280] dark:text-slate-400">Requested Date</span>
+                  <span className="text-left font-medium text-[#111319] dark:text-white tabular-nums">
+                    {formatRequestedDateDisplay(confirmationInfo.requestedAt)}
+                  </span>
+
+                  <span className="text-right text-[#6B7280] dark:text-slate-400">Trace ID</span>
+                  <span className="text-left font-medium text-[#111319] dark:text-white tabular-nums">
+                    {confirmationInfo.traceId}
+                  </span>
+                </div>
+
+                <p className="mt-5 text-[12.5px] leading-[1.45] text-[#1F2329] dark:text-slate-300">
+                  You can review or cancel your payout requests online or by contacting our Customer Service representatives.
+                </p>
+
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('review-pending');
+                      void loadPendingWithdrawals();
+                    }}
+                    className="px-7 min-h-[44px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[13.5px] cursor-pointer shadow-xs"
+                  >
+                    Review Pending Payout Request
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {step === 'review-pending' && (
+              <div className="pt-1 pb-4 space-y-4">
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => void loadPendingWithdrawals()}
+                    className="inline-flex items-center gap-2 border-b border-slate-300 dark:border-white/25 pb-1.5 pr-2 text-[13px] text-[#374151] dark:text-slate-200 cursor-pointer"
+                  >
+                    <Hourglass className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Pending Requests</span>
+                    <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  </button>
+                </div>
+
+                {pendingLoading && pendingRequests.length === 0 ? (
+                  <div className="py-10 flex items-center justify-center">
+                    <Loader2 className="w-6 h-6 text-[#FF444F] animate-spin" />
+                  </div>
+                ) : pendingRequests.length === 0 ? (
+                  <div className="py-8 text-center space-y-4">
+                    <p className="text-[13.5px] text-slate-600 dark:text-slate-300">
+                      No pending payout requests.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-7 min-h-[42px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[13.5px] cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto -mx-2 px-2">
+                      <table className="w-full min-w-[390px] border-collapse text-left">
+                        <thead>
+                          <tr className="text-[10.5px] font-bold text-[#111319] dark:text-slate-200 border-b border-slate-200 dark:border-white/10">
+                            <th className="py-2 pr-2 font-bold">ID</th>
+                            <th className="py-2 px-1.5 font-bold">Status</th>
+                            <th className="py-2 px-1.5 font-bold">Amount</th>
+                            <th className="py-2 px-1.5 font-bold">Method</th>
+                            <th className="py-2 px-1.5 font-bold">Account</th>
+                            <th className="py-2 pl-1.5 font-bold">Last Update</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/80 dark:divide-white/10">
+                          {pendingRequests.map((reqItem) => {
+                            const checked = selectedCancelIds.includes(reqItem.id);
+                            const { datePart, timePart } = formatLastUpdateParts(reqItem.updatedAt || reqItem.requestedAt);
+                            const remainingSec = Math.max(
+                              0,
+                              Math.ceil((new Date(reqItem.executeAt).getTime() - nowTs) / 1000)
+                            );
+                            const mins = Math.floor(remainingSec / 60);
+                            const secs = remainingSec % 60;
+                            return (
+                              <tr
+                                key={reqItem.id}
+                                onClick={() => {
+                                  if (reqItem.status !== 'pending') return;
+                                  setSelectedCancelIds((prev) =>
+                                    prev.includes(reqItem.id)
+                                      ? prev.filter((id) => id !== reqItem.id)
+                                      : [...prev, reqItem.id]
+                                  );
+                                }}
+                                className="bg-[#F3F4F6] dark:bg-[#1D212C] hover:bg-slate-200/70 dark:hover:bg-[#252A38] text-[10.5px] text-[#374151] dark:text-slate-200 cursor-pointer transition-colors"
+                              >
+                                <td className="py-2.5 pl-1.5 pr-2 align-top tabular-nums">
+                                  <div className="leading-tight font-medium text-[#1F2329] dark:text-white">
+                                    {reqItem.traceId}
+                                  </div>
+                                  <div className="mt-1">
+                                    <span
+                                      className={`w-4 h-4 rounded-[3px] border inline-flex items-center justify-center transition-colors ${
+                                        checked
+                                          ? 'bg-[#FF444F] border-[#FF444F] text-white'
+                                          : 'border-slate-500 dark:border-white/40 bg-white dark:bg-[#14171F]'
+                                      }`}
+                                    >
+                                      {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-1.5 align-middle">
+                                  <div className="font-medium">{reqItem.statusLabel}</div>
+                                  {remainingSec > 0 && (
+                                    <div className="text-[9px] text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                                      {mins}:{String(secs).padStart(2, '0')}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-1.5 align-middle font-medium tabular-nums whitespace-nowrap">
+                                  {reqItem.amount.toFixed(2)} {reqItem.currency}
+                                </td>
+                                <td className="py-2.5 px-1.5 align-middle">
+                                  {reqItem.isMpesa ? (
+                                    <span className="inline-flex items-center justify-center bg-white rounded-[3px] px-1 py-0.5 border border-slate-200">
+                                      <span className="scale-[0.65] -mx-2 -my-1 inline-flex">
+                                        <MethodTileArtwork kind="mpesa" />
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="font-medium">{reqItem.method}</span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-1.5 align-middle tabular-nums whitespace-nowrap">
+                                  {reqItem.account}
+                                </td>
+                                <td className="py-2.5 pl-1.5 pr-1.5 align-middle tabular-nums leading-tight">
+                                  <div>{datePart}</div>
+                                  <div>{timePart}</div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="pt-1 space-y-0.5">
+                      <p className="text-[13.5px] text-[#111319] dark:text-white tabular-nums">
+                        Total Payout Requests:{' '}
+                        <strong className="font-bold">$ {pendingRequestsTotal.toFixed(2)}</strong>
+                      </p>
+                      <p className="text-[11px] italic text-slate-600 dark:text-slate-400">
+                        (includes Withdrawal Adjustment)
+                      </p>
+                    </div>
+
+                    <div className="pt-4 flex justify-center">
+                      <button
+                        type="button"
+                        disabled={selectedCancelIds.length === 0 || cancellingPending}
+                        onClick={handleCancelSelectedRequests}
+                        className="px-7 min-h-[44px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[13.5px] cursor-pointer shadow-xs disabled:opacity-50"
+                      >
+                        {cancellingPending ? 'Cancelling...' : 'Cancel Selected Requests'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1996,6 +2347,49 @@ export const WithdrawSheet: React.FC<{
             </form>
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (realMainUsd <= 0) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+        onClick={onClose}
+      >
+        <div
+          className="w-full sm:max-w-md bg-white dark:bg-[#181B22] text-[#111319] dark:text-white rounded-t-[26px] sm:rounded-[26px] px-5 pt-3 pb-7 border-t sm:border border-slate-200 dark:border-white/[0.08]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25 mx-auto mb-5 sm:hidden" />
+
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-[22px] font-bold tracking-tight">No funds available</h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="hidden sm:flex w-8 h-8 rounded-full bg-slate-100 dark:bg-white/10 items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="mt-2.5 text-[14px] text-[#374151] dark:text-[#9BA3B0] leading-relaxed">
+            Deposit funds to your Wallet before making a withdrawal.
+          </p>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenDeposit?.();
+            }}
+            className="w-full mt-7 min-h-[46px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[14.5px] cursor-pointer transition-colors"
+          >
+            Deposit now
+          </button>
+        </div>
       </div>
     );
   }
@@ -2976,10 +3370,19 @@ export const AllTransactionsScreen: React.FC<{
                         ? rawMethod
                         : undefined;
                     const Icon = isDeposit ? Plus : isWithdraw ? Minus : ArrowLeftRight;
+                    const rawStatus = String(tx.status || 'completed').toLowerCase();
                     const statusLabel =
-                      tx.status === 'completed' || !tx.status
-                        ? 'Completed'
-                        : tx.status.charAt(0).toUpperCase() + tx.status.slice(1);
+                      rawStatus === 'pending' || rawStatus === 'processing'
+                        ? 'Processing'
+                        : rawStatus === 'completed' || !rawStatus
+                          ? 'Completed'
+                          : rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1);
+                    const statusColorClass =
+                      rawStatus === 'pending' || rawStatus === 'processing'
+                        ? 'text-amber-400'
+                        : rawStatus === 'cancelled' || rawStatus === 'failed'
+                          ? 'text-slate-400'
+                          : 'text-[#17B978]';
                     return (
                       <div key={tx.id} className="py-3.5 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3.5 min-w-0">
@@ -2993,8 +3396,8 @@ export const AllTransactionsScreen: React.FC<{
                           <p className="text-[14px] font-semibold font-mono-num text-white tabular-nums">
                             {Math.abs(Number(tx.amount || 0)).toFixed(2)} {tx.currency || 'USD'}
                           </p>
-                          <p className="text-[12px] text-[#17B978] font-medium flex items-center justify-end gap-1">
-                            {statusLabel === 'Completed' ? null : <CheckCircle2 className="w-3 h-3" />}
+                          <p className={`text-[12px] ${statusColorClass} font-medium flex items-center justify-end gap-1`}>
+                            {(rawStatus === 'pending' || rawStatus === 'processing') && <Clock className="w-3 h-3" />}
                             <span>{statusLabel}</span>
                           </p>
                         </div>

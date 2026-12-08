@@ -12,6 +12,7 @@ import {
   Globe,
   Wallet as WalletIcon,
   RotateCw,
+  ChevronRight,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -76,9 +77,20 @@ export const PortfolioHub: React.FC = () => {
 
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawInitialStep, setWithdrawInitialStep] = useState<'select' | 'review-pending'>('select');
   const [transferOpen, setTransferOpen] = useState(false);
   const [transactionsOpen, setTransactionsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  const [pendingWithdrawals, setPendingWithdrawals] = useState<
+    Array<{
+      id: number;
+      traceId: string;
+      amount: number;
+      currency: string;
+      requestedAt: string;
+      executeAt: string;
+    }>
+  >([]);
 
   const [modal, setModal] = useState<null | 'agent-withdraw' | 'p2p-order'>(null);
   const [selectedAgent, setSelectedAgent] = useState<PaymentAgent | null>(null);
@@ -94,14 +106,16 @@ export const PortfolioHub: React.FC = () => {
   // Portfolio hub always operates strictly on Real accounts (completely separated from Demo)
   const loadPortfolioData = useCallback(async () => {
     try {
-      const [txRes, agRes, p2pRes] = await Promise.all([
+      const [txRes, agRes, p2pRes, pendingRes] = await Promise.all([
         apiFetch<{ transactions: CashierTransaction[] }>('/api/cashier/transactions?accountMode=real'),
         apiFetch<{ agents: PaymentAgent[] }>('/api/cashier/payment-agents'),
         apiFetch<{ adverts: P2PAdvert[] }>('/api/cashier/p2p/adverts'),
+        apiFetch<{ requests: any[] }>('/api/cashier/withdraw/pending').catch(() => ({ requests: [] })),
       ]);
       setTransactions(txRes.transactions || []);
       setAgents(agRes.agents || []);
       setAdverts(p2pRes.adverts || []);
+      setPendingWithdrawals(Array.isArray(pendingRes?.requests) ? pendingRes.requests : []);
     } catch {
       // ignore
     }
@@ -110,6 +124,27 @@ export const PortfolioHub: React.FC = () => {
   useEffect(() => {
     loadPortfolioData();
   }, [loadPortfolioData]);
+
+  useEffect(() => {
+    const onUpdated = () => {
+      void loadPortfolioData();
+      void refreshAll();
+    };
+    window.addEventListener('td:pending_withdrawals_updated', onUpdated);
+    window.addEventListener('td:mpesa_ledger_updated', onUpdated);
+    return () => {
+      window.removeEventListener('td:pending_withdrawals_updated', onUpdated);
+      window.removeEventListener('td:mpesa_ledger_updated', onUpdated);
+    };
+  }, [loadPortfolioData, refreshAll]);
+
+  useEffect(() => {
+    if (pendingWithdrawals.length === 0) return;
+    const timer = setInterval(() => {
+      void loadPortfolioData();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [pendingWithdrawals.length, loadPortfolioData]);
 
   const {
     mainUsdBal,
@@ -155,7 +190,7 @@ export const PortfolioHub: React.FC = () => {
     const formatted = val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const unit = isKsh ? 'KSH' : 'USD';
     return (
-      <span className={`${hero ? 'text-[26px] sm:text-[30px]' : 'text-[14px]'} font-bold tabular-nums text-white`}>
+      <span className={`${hero ? 'font-display text-[26px] sm:text-[30px] tracking-tight' : 'text-[14px]'} font-bold tabular-nums text-white`}>
         {formatted} {unit}
       </span>
     );
@@ -313,7 +348,7 @@ export const PortfolioHub: React.FC = () => {
         </div>
 
         <p className="text-[13px] text-[#9BA3B0]">Est. total value</p>
-        <div className="mt-1 flex items-center gap-2">
+        <div className="mt-0.5 flex items-center gap-2">
           {renderAmountText(activeHeadlineUsd, true)}
           <button
             type="button"
@@ -325,6 +360,7 @@ export const PortfolioHub: React.FC = () => {
             <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
           </button>
         </div>
+        <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
 
         {(subTab === 'overview' || subTab === 'wallet') && (
           <div className="grid grid-cols-3 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-16 mt-6">
@@ -352,7 +388,10 @@ export const PortfolioHub: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setWithdrawOpen(true)}
+              onClick={() => {
+                setWithdrawInitialStep('select');
+                setWithdrawOpen(true);
+              }}
               className="flex flex-col items-center gap-1.5 cursor-pointer group"
             >
               <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center">
@@ -434,6 +473,63 @@ export const PortfolioHub: React.FC = () => {
 
       {/* Main Sub-Tab Body */}
       <div className="px-4 sm:px-8 mt-5 space-y-6 pb-8">
+        {subTab === 'overview' && pendingWithdrawals.length > 0 && (
+          <section>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white">
+                Pending transactions
+              </h2>
+              <button
+                type="button"
+                aria-label="Review pending transactions"
+                onClick={() => {
+                  setWithdrawInitialStep('review-pending');
+                  setWithdrawOpen(true);
+                }}
+                className="w-7 h-7 rounded-full border border-slate-200 dark:border-white/15 bg-[#F4F5F7] dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 flex items-center justify-center text-[#111319] dark:text-white cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-slate-200 dark:divide-white/[0.08]">
+              {pendingWithdrawals.map((pw) => {
+                const reqDt = new Date(pw.requestedAt);
+                const isToday = !Number.isNaN(reqDt.getTime()) && reqDt.toDateString() === new Date().toDateString();
+                const dateLabel = isToday
+                  ? 'Today'
+                  : Number.isNaN(reqDt.getTime())
+                    ? 'Today'
+                    : reqDt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+                return (
+                  <button
+                    key={pw.id}
+                    type="button"
+                    onClick={() => {
+                      setWithdrawInitialStep('review-pending');
+                      setWithdrawOpen(true);
+                    }}
+                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Minus className="w-[18px] h-[18px] text-[#374151] dark:text-slate-300 shrink-0" />
+                      <div>
+                        <p className="text-[14px] font-medium text-[#1F2329] dark:text-white">Withdraw</p>
+                        <p className="text-[12px] text-[#6B7280] dark:text-slate-400">{dateLabel}</p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-mono-num text-[14px] font-semibold text-[#111319] dark:text-white tabular-nums">
+                        {hideBalances ? '*****' : `${Number(pw.amount || 0).toFixed(2)} ${pw.currency || 'USD'}`}
+                      </p>
+                      <p className="text-[12px] font-medium text-[#E68A00] dark:text-amber-400">Processing</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {subTab !== 'p2p' && (
           <div>
             {(subTab === 'overview' || subTab === 'wallet') && (
@@ -659,7 +755,13 @@ export const PortfolioHub: React.FC = () => {
       />
       <WithdrawSheet
         open={withdrawOpen}
-        onClose={() => setWithdrawOpen(false)}
+        initialStep={withdrawInitialStep}
+        onOpenDeposit={() => setDepositOpen(true)}
+        onClose={() => {
+          setWithdrawOpen(false);
+          setWithdrawInitialStep('select');
+          void loadPortfolioData();
+        }}
         onCompleted={loadPortfolioData}
       />
       <TransferScreen

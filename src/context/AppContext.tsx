@@ -1052,6 +1052,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               durationMs: msg.data.durationMs ?? 0,
             });
             window.dispatchEvent(new CustomEvent('td:mpesa_ledger_updated', { detail: msg.data }));
+            window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated', { detail: msg.data }));
+            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
+              .then((n) => setNotifications(n.notifications || []))
+              .catch(() => {});
+          } else if (msg.type === 'pending_withdrawals_updated') {
+            window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated', { detail: msg.data }));
             apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});

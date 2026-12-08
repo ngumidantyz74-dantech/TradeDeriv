@@ -7,6 +7,7 @@ import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
+import { buildDerivDarkEmailHtml } from '../deriv-email-template.ts';
 import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
@@ -198,21 +199,20 @@ router.post('/auth/send-verification-code', requireDb, async (req, res) => {
       purpose === 'password_reset'
         ? 'Your Deriv password reset verification code'
         : 'Verify your Deriv email address';
-    const htmlContent = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 28px 24px; background: #ffffff; color: #111319;">
-        <div style="font-size: 24px; font-weight: 800; font-style: italic; color: #FF444F; letter-spacing: -0.03em; margin-bottom: 18px;">deriv</div>
-        <h2 style="margin: 0 0 10px; font-size: 20px; font-weight: 700;">Verify your email</h2>
-        <p style="margin: 0 0 20px; font-size: 14px; color: #4B5563; line-height: 1.5;">
-          Enter this 6-digit verification code to continue ${purpose === 'password_reset' ? 'resetting your password' : 'creating your account'} for <strong>${escapeEmailHtml(rawEmail)}</strong>:
+    const htmlContent = buildDerivDarkEmailHtml({
+      title: subject,
+      bodyHtml: `
+        <h1 style="margin:6px 0 20px;font-size:22px;font-weight:700;text-align:center;color:#FFFFFF;">Your verification code is here</h1>
+        <p style="margin:0 0 18px;font-size:14px;color:#D1D5DB;line-height:1.5;">
+          Use this code to verify your identity to continue ${purpose === 'password_reset' ? 'resetting your password' : 'creating your account'} for <strong style="color:#FFFFFF;">${escapeEmailHtml(rawEmail)}</strong>:
         </p>
-        <div style="background: #F4F5F7; border-radius: 10px; padding: 18px; text-align: center; font-size: 30px; font-weight: 800; letter-spacing: 8px; color: #111319; margin-bottom: 20px;">
+        <div style="background:#20232C;border-radius:10px;padding:18px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#FFFFFF;margin-bottom:20px;">
           ${code}
         </div>
-        <p style="margin: 0; font-size: 12px; color: #6B7280;">
-          This code expires in 10 minutes. If you did not request this email, you can safely ignore it.
-        </p>
-      </div>
-    `;
+        <p style="margin:0 0 6px;font-size:13px;color:#9CA3AF;">This code is valid for 10 minutes.</p>
+        <p style="margin:0;font-size:13px;color:#9CA3AF;">For security purposes, never share it with anyone.</p>
+      `,
+    });
 
     const mailRes = await sendTransactionalEmail({
       to: rawEmail,
@@ -427,7 +427,17 @@ router.post('/auth/register', requireDb, async (req, res) => {
         toName: newUser.full_name,
         template: 'welcome_verification',
         subject: 'Verify your Deriv account',
-        htmlContent: `<p>Welcome to Deriv, ${escapeEmailHtml(newUser.full_name)}. Verify your email: <a href="${config.appUrl}/api/auth/verify-email?token=${verifyToken}">Verify Email</a></p>`,
+        htmlContent: buildDerivDarkEmailHtml({
+          title: 'Verify your Deriv account',
+          bodyHtml: `
+            <h1 style="margin:6px 0 18px;font-size:21px;font-weight:700;text-align:center;color:#FFFFFF;">Verify your email</h1>
+            <p style="margin:0 0 14px;font-size:14px;color:#E5E7EB;">Hi ${escapeEmailHtml(newUser.full_name)},</p>
+            <p style="margin:0 0 20px;font-size:14px;color:#D1D5DB;line-height:1.55;">Welcome to Deriv. Click below to confirm your email address and activate your workspace:</p>
+            <div style="text-align:center;margin:20px 0;">
+              <a href="${escapeEmailHtml(config.appUrl)}/api/auth/verify-email?token=${encodeURIComponent(verifyToken || '')}" style="display:inline-block;padding:12px 26px;border-radius:999px;background-color:#FF444F;color:#FFFFFF;font-size:14px;font-weight:700;text-decoration:none;">Verify Email</a>
+            </div>
+          `,
+        }),
       });
     } else {
       await sendTransactionalEmail({
@@ -435,7 +445,14 @@ router.post('/auth/register', requireDb, async (req, res) => {
         toName: newUser.full_name,
         template: 'welcome_verification',
         subject: 'Welcome to Deriv',
-        htmlContent: `<div style="font-family:sans-serif;padding:20px;"><div style="font-size:22px;font-weight:800;font-style:italic;color:#FF444F;">deriv</div><h3>Welcome, ${escapeEmailHtml(newUser.full_name)}!</h3><p>Your account is now verified and active with a $10,000.00 Demo wallet and Real wallet ready in USD.</p></div>`,
+        htmlContent: buildDerivDarkEmailHtml({
+          title: 'Welcome to Deriv',
+          bodyHtml: `
+            <h1 style="margin:6px 0 18px;font-size:22px;font-weight:700;text-align:center;color:#FFFFFF;">Welcome to Deriv</h1>
+            <p style="margin:0 0 12px;font-size:14px;color:#E5E7EB;">Hi ${escapeEmailHtml(newUser.full_name)},</p>
+            <p style="margin:0 0 16px;font-size:14px;color:#D1D5DB;line-height:1.6;">Your account is now verified and active with a $10,000.00 Demo wallet and Real wallet ready in USD.</p>
+          `,
+        }),
       }).catch(() => {});
     }
 
@@ -554,7 +571,15 @@ router.post('/auth/forgot-password', requireDb, async (req, res) => {
       toName: user.full_name,
       template: 'password_reset',
       subject: 'Deriv Password Reset',
-      htmlContent: `<p>Reset your password using code: <strong>${resetToken}</strong></p>`,
+      htmlContent: buildDerivDarkEmailHtml({
+        title: 'Deriv Password Reset',
+        bodyHtml: `
+          <h1 style="margin:6px 0 18px;font-size:21px;font-weight:700;text-align:center;color:#FFFFFF;">Password reset code</h1>
+          <p style="margin:0 0 14px;font-size:14px;color:#E5E7EB;">Hi ${escapeEmailHtml(user.full_name || 'Trader')},</p>
+          <p style="margin:0 0 16px;font-size:14px;color:#D1D5DB;">Use the reset code below to update your password:</p>
+          <div style="background:#20232C;border-radius:10px;padding:16px;text-align:center;font-size:22px;font-weight:800;letter-spacing:3px;color:#FFFFFF;margin-bottom:16px;">${escapeEmailHtml(resetToken)}</div>
+        `,
+      }),
     });
   }
   res.json({ ok: true, message: 'If an account matches that email, a reset link has been sent.' });

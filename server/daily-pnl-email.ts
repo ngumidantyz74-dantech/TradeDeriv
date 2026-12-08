@@ -1,5 +1,6 @@
 import { pool, query, queryOne, pruneStaleOperationalData } from './db.ts';
 import { sendTransactionalEmail } from './email-service.ts';
+import { buildDerivEmailFooterHtml } from './deriv-email-template.ts';
 
 interface DailyOrderRow {
   id: number;
@@ -287,7 +288,10 @@ function buildDailyPnlHtml(params: {
       <tbody>${ledgerRowsHtml}</tbody>
     </table>
 
-    <p style="margin:0;font-size:11px;color:#64748b;">Sent automatically at 8:00 PM (${escapeHtml(timeZone)}). Bot start/stop email alerts are disabled per your preferences.</p>
+    <p style="margin:0 0 18px;font-size:11px;color:#64748b;">Sent automatically at 8:00 PM (${escapeHtml(timeZone)}). Bot start/stop email alerts are disabled per your preferences.</p>
+    <div style="border-radius:10px;overflow:hidden;border:1px solid #222630;">
+      ${buildDerivEmailFooterHtml()}
+    </div>
   </div>`;
 }
 

@@ -4,6 +4,12 @@ import { pool, query, queryOne, execute, requireDb, addNotification, getSetting 
 import { config } from '../config.ts';
 import { randomId, decryptToken } from '../crypto.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
+import {
+  buildDerivDarkEmailHtml,
+  buildWithdrawPendingAlertEmailHtml,
+  buildWithdrawSuccessfulEmailHtml,
+  buildWithdrawCancelledEmailHtml,
+} from '../deriv-email-template.ts';
 import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
 import {
@@ -599,6 +605,7 @@ function sanitizeCashierTransactionForClient(row: any) {
 }
 
 router.get('/cashier/transactions', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  await processDuePendingWithdrawals(req.user!.id).catch(() => {});
   const txType = typeof req.query.tx_type === 'string' ? req.query.tx_type.toLowerCase() : '';
   const mode = req.query.accountMode === 'real' ? 'real' : req.query.accountMode === 'demo' ? 'demo' : '';
   const limit = Math.min(150, Math.max(1, Number(req.query.limit || 40)));
@@ -1210,18 +1217,18 @@ router.post('/cashier/withdraw/request-code', requireDb, requireAuth, async (req
       [cleanEmail, codeHash]
     );
 
-    const htmlContent = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 32px 24px; background: #14161D; color: #FFFFFF; border-radius: 12px;">
-        <div style="text-align: center; font-size: 28px; font-weight: 800; font-style: italic; color: #FF444F; letter-spacing: -0.03em; margin-bottom: 24px;">deriv</div>
-        <h2 style="margin: 0 0 14px; font-size: 22px; font-weight: 700; text-align: center; color: #FFFFFF;">Your verification code is here</h2>
-        <p style="margin: 0 0 18px; font-size: 14px; color: #D1D5DB;">Use this code to verify your identity for your withdrawal request:</p>
+    const htmlContent = buildDerivDarkEmailHtml({
+      title: 'Your verification code is here',
+      bodyHtml: `
+        <h2 style="margin: 6px 0 16px; font-size: 22px; font-weight: 700; text-align: center; color: #FFFFFF;">Your verification code is here</h2>
+        <p style="margin: 0 0 18px; font-size: 14px; color: #D1D5DB; line-height: 1.55;">Use this code to verify your identity for your withdrawal request:</p>
         <div style="background: #20232C; border-radius: 10px; padding: 18px; text-align: center; font-size: 26px; font-weight: 800; letter-spacing: 4px; color: #FFFFFF; margin-bottom: 20px;">
           ${escapeHtml(code)}
         </div>
         <p style="margin: 0 0 6px; font-size: 13px; color: #9CA3AF;">This code is valid for 15 minutes.</p>
-        <p style="margin: 0; font-size: 13px; color: #9CA3AF;">For security purposes, never share it with anyone.</p>
-      </div>
-    `;
+        <p style="margin: 0 0 8px; font-size: 13px; color: #9CA3AF;">For security purposes, never share it with anyone.</p>
+      `,
+    });
 
     const mailRes = await sendTransactionalEmail({
       to: cleanEmail,
@@ -1235,7 +1242,8 @@ router.post('/cashier/withdraw/request-code', requireDb, requireAuth, async (req
       req.user!.id,
       'Withdrawal Verification Code',
       `Use verification code ${code} to authorize your withdrawal.`,
-      'security'
+      'security',
+      { skipEmail: true }
     ).catch(() => {});
 
     res.json({
@@ -1272,6 +1280,624 @@ router.post('/cashier/withdraw/verify-code', requireDb, requireAuth, async (req:
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Verification check failed' });
   }
+});
+
+const PENDING_WITHDRAWAL_DURATION_MS = 3 * 60 * 1000;
+
+function generateTraceId(): string {
+  return String(crypto.randomInt(10000000, 100000000));
+}
+
+function maskPayoutAccount(rawAccount: string, isCrypto: boolean): string {
+  const clean = String(rawAccount || '').trim();
+  if (!clean) return '******';
+  if (isCrypto) {
+    if (clean.length <= 8) return clean;
+    return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
+  }
+  const digits = clean.replace(/\D/g, '');
+  if (digits.length >= 6) {
+    return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 6))}${digits.slice(-4)}`;
+  }
+  if (clean.length >= 6) {
+    return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+  }
+  return clean;
+}
+
+function serializePendingWithdrawalRow(row: any) {
+  const meta =
+    typeof row.metadata_json === 'string'
+      ? parseJsonObj<Record<string, any>>(row.metadata_json, {})
+      : (row.metadata_json || {});
+  const isCrypto = Boolean(meta.isCryptoOnlyMethod) || String(row.currency || 'USD') !== 'USD';
+  const traceId = String(meta.traceId || row.reference_id || row.id);
+  const rawAccount = String(meta.userPhone || row.account_to || '');
+  const maskedAccount = String(meta.maskedAccount || maskPayoutAccount(rawAccount, isCrypto));
+  const payoutMethod = String(meta.payoutMethod || (isCrypto ? row.method : 'M-PESA') || 'M-PESA');
+  const requestedAt = String(meta.requestedAt || row.created_at || new Date().toISOString());
+  const executeAt = String(meta.executeAt || new Date(new Date(requestedAt).getTime() + PENDING_WITHDRAWAL_DURATION_MS).toISOString());
+  const updatedAt = String(meta.updatedAt || row.created_at || requestedAt);
+
+  return {
+    id: Number(row.id),
+    traceId,
+    referenceId: String(row.reference_id || ''),
+    accountId: String(meta.accountId || ''),
+    status: String(row.status || 'pending'),
+    statusLabel: 'Requested',
+    amount: Number(row.amount || 0),
+    currency: String(row.currency || 'USD'),
+    method: payoutMethod,
+    isMpesa: !isCrypto,
+    account: maskedAccount,
+    requestedAt,
+    executeAt,
+    updatedAt,
+    accountFrom: String(row.account_from || 'USD Wallet'),
+    accountTo: String(row.account_to || payoutMethod),
+  };
+}
+
+let pendingWithdrawalSweepRunning = false;
+
+async function finalizeSinglePendingWithdrawal(txId: number): Promise<void> {
+  if (!pool) return;
+
+  // Step 1: Atomically claim the pending withdrawal row so no concurrent worker processes it
+  const claimClient = await pool.connect();
+  let claimedRow: any = null;
+  let meta: Record<string, any> = {};
+  let userRow: any = null;
+
+  try {
+    await claimClient.query('BEGIN');
+    const resRow = await claimClient.query<any>(
+      `SELECT id, user_id, method, provider, account_to, amount, currency, reference_id, status, account_mode, created_at, metadata_json
+       FROM cashier_transactions
+       WHERE id = $1 AND status = 'pending'
+       FOR UPDATE SKIP LOCKED`,
+      [txId]
+    );
+    const row = resRow.rows?.[0];
+    if (!row) {
+      await claimClient.query('ROLLBACK');
+      return;
+    }
+    meta =
+      typeof row.metadata_json === 'string'
+        ? parseJsonObj<Record<string, any>>(row.metadata_json, {})
+        : (row.metadata_json || {});
+    if (!meta.pendingFlow) {
+      await claimClient.query('ROLLBACK');
+      return;
+    }
+
+    const uRes = await claimClient.query<any>(
+      'SELECT id, email, full_name, phone, deriv_client_id FROM users WHERE id = $1',
+      [row.user_id]
+    );
+    userRow = uRes.rows?.[0] || null;
+
+    await claimClient.query(
+      `UPDATE cashier_transactions SET status = 'processing' WHERE id = $1`,
+      [txId]
+    );
+    await claimClient.query('COMMIT');
+    claimedRow = row;
+  } catch (err) {
+    await claimClient.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    claimClient.release();
+  }
+
+  if (!claimedRow) return;
+
+  const userId = Number(claimedRow.user_id);
+  const amt = Number(claimedRow.amount || 0);
+  const currency = String(claimedRow.currency || 'USD');
+  const ref = String(claimedRow.reference_id || `WDR-${txId}`);
+  const method = String(claimedRow.method || 'MPESA');
+  const isCryptoOnlyMethod = Boolean(meta.isCryptoOnlyMethod) || currency !== 'USD';
+  const resolvedPhone = String(meta.userPhone || userRow?.phone || '');
+  const kesRate = Number(meta.kesRate || (await getLiveKesRate()));
+  const amountKsh = Number(meta.amountKsh ?? Number((amt * kesRate).toFixed(2)));
+  const merchantName = String(meta.merchantName || DEFAULT_MPESA_MERCHANT);
+  const accountRef = String(meta.accountRef || '');
+  const generatedMpesaCode = String(meta.generatedMpesaCode || generateMpesaCode());
+  const shouldSyncBridge = Boolean(meta.shouldSyncBridge && resolvedPhone && !isCryptoOnlyMethod);
+  const computedDailyLimit = Number(meta.computedDailyLimit ?? DAILY_MPESA_LIMIT_KSH);
+  const attempts = Number(meta.attempts || 0) + 1;
+
+  let bridgeSynced = false;
+  let finalMpesaCode = generatedMpesaCode;
+  let finalMpesaBalKsh = Number(meta.projectedMpesaBalanceKsh ?? amountKsh);
+  let finalDailyLimitRemaining = computedDailyLimit;
+  let finalMerchantName = merchantName;
+  let finalSmsBody = '';
+  let bridgeFailureError = '';
+  let bridgeFailurePermanent = false;
+
+  // Step 2: Execute external bridge payout (if enabled) outside DB lock
+  if (shouldSyncBridge) {
+    const bridgeRes = await notifyZuritradeBridge({
+      event: 'withdraw',
+      userPhone: resolvedPhone,
+      amountUsd: amt,
+      amountKsh,
+      kesRate,
+      reference: ref,
+      transactionCostKsh: 0,
+      merchantName,
+      accountRef,
+      mpesaCode: generatedMpesaCode,
+      dailyLimitRemaining: computedDailyLimit,
+    });
+    if (!bridgeRes.ok) {
+      bridgeFailureError = bridgeRes.error || 'M-Pesa payout failed on ZuriTrade Connect.';
+      const status = Number(bridgeRes.status || 0);
+      bridgeFailurePermanent = (status >= 400 && status < 500) || attempts >= 3;
+    } else {
+      bridgeSynced = true;
+      const zFields = extractZuriResponseFields(bridgeRes.data);
+      if (zFields.mpesaCode) finalMpesaCode = zFields.mpesaCode;
+      if (zFields.mpesaBalanceKsh !== null) finalMpesaBalKsh = zFields.mpesaBalanceKsh;
+      if (zFields.dailyLimitRemaining !== null) finalDailyLimitRemaining = zFields.dailyLimitRemaining;
+      if (zFields.merchantName) finalMerchantName = zFields.merchantName;
+      if (zFields.smsBody) finalSmsBody = zFields.smsBody;
+    }
+  }
+
+  // Handle transient retry or permanent failure (refund USD wallet)
+  if (bridgeFailureError) {
+    if (!bridgeFailurePermanent) {
+      const nextRetryAt = new Date(Date.now() + 15_000).toISOString();
+      await execute(
+        `UPDATE cashier_transactions
+         SET status = 'pending',
+             metadata_json = $1
+         WHERE id = $2 AND status = 'processing'`,
+        [
+          JSON.stringify({
+            ...meta,
+            attempts,
+            lastError: bridgeFailureError,
+            executeAt: nextRetryAt,
+            updatedAt: new Date().toISOString(),
+          }),
+          txId,
+        ]
+      ).catch(() => {});
+      return;
+    }
+
+    const refundClient = await pool.connect();
+    let refundedUser: any = null;
+    try {
+      await refundClient.query('BEGIN');
+      const uRes = await refundClient.query<any>(
+        'SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      const u = uRes.rows?.[0];
+      if (u) {
+        const rw = parseJsonObj(u.real_wallets_json, {
+          main_usd: 0,
+          options: 0,
+          mt5_standard: 0,
+          mt5_gold: 0,
+          exchange_usdt: 0,
+        });
+        rw.main_usd = Number((Number(rw.main_usd || 0) + amt).toFixed(2));
+        const updated = await refundClient.query<any>(
+          'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+          [JSON.stringify(rw), userId]
+        );
+        refundedUser = updated.rows?.[0];
+      }
+      await refundClient.query(
+        `UPDATE cashier_transactions
+         SET status = 'failed',
+             metadata_json = $1
+         WHERE id = $2`,
+        [
+          JSON.stringify({
+            ...meta,
+            attempts,
+            failedAt: new Date().toISOString(),
+            failureReason: bridgeFailureError,
+            updatedAt: new Date().toISOString(),
+          }),
+          txId,
+        ]
+      );
+      await refundClient.query('COMMIT');
+    } catch (err) {
+      await refundClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      refundClient.release();
+    }
+
+    invalidateAuthUserCache(userId);
+    derivWs.emitUserEvent(userId, 'balance_updated', {
+      mode: 'real',
+      amount: amt,
+      virtual_workspace_balance: refundedUser?.virtual_workspace_balance,
+      real_wallets: parseJsonObj(refundedUser?.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+      demo_wallets: parseJsonObj(refundedUser?.demo_wallets_json, { main_usd: Number(refundedUser?.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+    });
+    derivWs.emitUserEvent(userId, 'pending_withdrawals_updated', { userId, action: 'failed', txId });
+    await addNotification(
+      userId,
+      'Withdrawal Failed — Funds Returned',
+      `Your $${amt.toFixed(2)} ${currency} payout request (Trace ID: ${meta.traceId || ref}) could not be completed (${bridgeFailureError}) and has been refunded to your USD Wallet.`,
+      'cashier'
+    ).catch(() => {});
+    return;
+  }
+
+  // Step 3: Complete payout atomically & record M-Pesa SMS ledger
+  if (!isCryptoOnlyMethod && !finalSmsBody) {
+    const limitsSnap = await resolveMpesaLimitsForUser(pool, userId, resolvedPhone || undefined).catch(() => null);
+    const liveBal = limitsSnap?.mpesaBalance;
+    if (liveBal !== null && liveBal !== undefined && !bridgeSynced) {
+      finalMpesaBalKsh = Number((liveBal + amountKsh).toFixed(2));
+    }
+    finalSmsBody = formatMpesaSmsMessage({
+      kind: 'withdraw',
+      code: finalMpesaCode,
+      amountKsh,
+      merchantName: finalMerchantName,
+      accountRef: resolvedPhone || accountRef,
+      newMpesaBalanceKsh: finalMpesaBalKsh,
+      transactionCostKsh: 0,
+      dailyLimitRemaining: finalDailyLimitRemaining,
+    });
+  }
+
+  const completedAt = new Date();
+  const completeClient = await pool.connect();
+  let savedMpesaRow: any = null;
+  let finalTx: any = null;
+
+  try {
+    await completeClient.query('BEGIN');
+    const updatedMeta = {
+      ...meta,
+      bridgeSynced,
+      newMpesaBalanceKsh: finalMpesaBalKsh,
+      dailyLimitRemaining: finalDailyLimitRemaining,
+      mpesaCode: finalMpesaCode,
+      merchantName: finalMerchantName,
+      smsBody: finalSmsBody,
+      completedAt: completedAt.toISOString(),
+      updatedAt: completedAt.toISOString(),
+    };
+
+    const upTx = await completeClient.query<any>(
+      `UPDATE cashier_transactions
+       SET status = 'completed',
+           method = $1,
+           provider = $2,
+           account_to = $3,
+           metadata_json = $4
+       WHERE id = $5
+       RETURNING ${CASHIER_TX_COLS}`,
+      [
+        bridgeSynced ? `M-Pesa · ${finalMerchantName}` : method,
+        bridgeSynced ? 'zuritrade' : 'deriv',
+        bridgeSynced ? `M-Pesa ${resolvedPhone}` : claimedRow.account_to,
+        JSON.stringify(updatedMeta),
+        txId,
+      ]
+    );
+    finalTx = upTx.rows?.[0];
+
+    if (!isCryptoOnlyMethod && finalSmsBody) {
+      savedMpesaRow = await recordMpesaSmsEntry(completeClient, {
+        userId,
+        userPhone: resolvedPhone,
+        mpesaCode: finalMpesaCode,
+        direction: 'in',
+        counterpartyName: finalMerchantName,
+        accountRef: resolvedPhone || accountRef,
+        amountKsh,
+        feeKsh: 0,
+        newBalanceKsh: finalMpesaBalKsh,
+        dailyLimitRemaining: finalDailyLimitRemaining,
+        smsBody: finalSmsBody,
+        source: bridgeSynced ? 'zuritrade' : 'deriv',
+        referenceId: ref,
+        popupDismissed: false,
+        txTimestamp: completedAt,
+      });
+    }
+    await completeClient.query('COMMIT');
+  } catch (err) {
+    await completeClient.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    completeClient.release();
+  }
+
+  // Step 4: Emit WebSocket toast + notification + Deriv "Withdrawal successful" email
+  const { timeStr } = formatMpesaTimestamp(completedAt);
+  const isMpesaTruecaller = !isCryptoOnlyMethod;
+  const toastNotification = isMpesaTruecaller
+    ? {
+        type: 'withdrawal' as const,
+        variant: 'truecaller' as const,
+        persistent: true,
+        delayMs: 2000,
+        durationMs: 0,
+        ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
+        appLabel: 'truecaller',
+        senderName: 'MPESA',
+        merchantName: finalMerchantName,
+        accountRef: resolvedPhone || 'M-PESA',
+        title: `Received from ${finalMerchantName}`,
+        message: `Received from ${finalMerchantName}`,
+        smsBody: finalSmsBody,
+        mpesaCode: finalMpesaCode,
+        amountText: `+ KSH ${formatKshCompact(amountKsh)}`,
+        timeLabel: timeStr,
+        reference: ref,
+        openMpesaChat: true,
+        actionTab: 'portfolio' as const,
+      }
+    : {
+        type: 'withdrawal' as const,
+        variant: 'standard' as const,
+        durationMs: 3200,
+        title: 'Withdrawal completed',
+        message: `${amt.toFixed(2)} ${currency} payout completed`,
+        reference: ref,
+        actionTab: 'portfolio' as const,
+      };
+
+  derivWs.emitUserEvent(userId, 'cashier_notification', toastNotification);
+  derivWs.emitUserEvent(userId, 'pending_withdrawals_updated', { userId, action: 'completed', txId, transaction: finalTx });
+  derivWs.emitUserEvent(userId, 'account_updated', { userId });
+
+  await addNotification(
+    userId,
+    'Withdrawal Successful',
+    finalSmsBody ||
+      `[REAL] ${amt.toFixed(2)} ${currency} withdrawn from Main USD Wallet via ${bridgeSynced ? `M-Pesa (${resolvedPhone})` : method} (Trace ID: ${meta.traceId || ref})`,
+    'cashier',
+    { skipEmail: true }
+  ).catch(() => {});
+
+  if (userRow?.email) {
+    const htmlContent = buildWithdrawSuccessfulEmailHtml({
+      fullName: userRow.full_name || String(userRow.email).split('@')[0],
+      amountUsd: amt,
+      currency,
+      completedAt,
+    });
+    await sendTransactionalEmail({
+      to: userRow.email,
+      toName: userRow.full_name || String(userRow.email).split('@')[0],
+      template: 'system_alert',
+      subject: 'Withdraw Successful',
+      htmlContent,
+    }).catch(() => {});
+  }
+}
+
+export async function processDuePendingWithdrawals(onlyUserId?: number): Promise<void> {
+  if (!pool) return;
+  if (!onlyUserId && pendingWithdrawalSweepRunning) return;
+  if (!onlyUserId) pendingWithdrawalSweepRunning = true;
+
+  try {
+    const params: any[] = [];
+    let userClause = '';
+    if (onlyUserId) {
+      params.push(onlyUserId);
+      userClause = ` AND user_id = $1`;
+    }
+    const dueRows = await query<{ id: number }>(
+      `SELECT id FROM cashier_transactions
+       WHERE tx_type = 'withdrawal'
+         AND status = 'pending'
+         ${userClause}
+         AND COALESCE((metadata_json::jsonb->>'pendingFlow')::boolean, FALSE) = TRUE
+         AND NULLIF(metadata_json::jsonb->>'executeAt', '') IS NOT NULL
+         AND (metadata_json::jsonb->>'executeAt')::timestamptz <= NOW()
+       ORDER BY id ASC
+       LIMIT 25`,
+      params
+    ).catch(() => []);
+
+    for (const r of dueRows) {
+      await finalizeSinglePendingWithdrawal(Number(r.id)).catch((err) => {
+        console.error(`[PendingWithdrawal] Failed finalizing tx #${r.id}:`, err instanceof Error ? err.message : err);
+      });
+    }
+  } finally {
+    if (!onlyUserId) pendingWithdrawalSweepRunning = false;
+  }
+}
+
+let pendingWithdrawalSchedulerTimer: ReturnType<typeof setInterval> | null = null;
+export function startPendingWithdrawalScheduler(): void {
+  if (pendingWithdrawalSchedulerTimer) return;
+  pendingWithdrawalSchedulerTimer = setInterval(() => {
+    processDuePendingWithdrawals().catch(() => {});
+  }, 5000);
+  setTimeout(() => {
+    processDuePendingWithdrawals().catch(() => {});
+  }, 3000);
+}
+
+router.get('/cashier/withdraw/pending', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  await processDuePendingWithdrawals(req.user!.id).catch(() => {});
+  const rows = await query<any>(
+    `SELECT ${CASHIER_TX_COLS}, metadata_json
+     FROM cashier_transactions
+     WHERE user_id = $1
+       AND tx_type = 'withdrawal'
+       AND status IN ('pending', 'processing')
+       AND COALESCE((metadata_json::jsonb->>'pendingFlow')::boolean, FALSE) = TRUE
+     ORDER BY id DESC`,
+    [req.user!.id]
+  );
+  const requests = rows.map(serializePendingWithdrawalRow);
+  const totalAmount = Number(requests.reduce((sum, r) => sum + Number(r.amount || 0), 0).toFixed(2));
+  res.json({ requests, totalAmount });
+});
+
+router.post('/cashier/withdraw/cancel', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  if (!pool) {
+    res.status(503).json({ error: 'Database unavailable' });
+    return;
+  }
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = rawIds.map((v: any) => Number(v)).filter((n: number) => Number.isSafeInteger(n) && n > 0);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one pending payout request to cancel.' });
+    return;
+  }
+
+  const client = await pool.connect();
+  let refundedUsd = 0;
+  let cancelledIds: number[] = [];
+  let traceIds: string[] = [];
+  let freshUser: any = null;
+  let userEmail = '';
+  let userFullName = '';
+
+  try {
+    await client.query('BEGIN');
+    const uRes = await client.query<any>(
+      'SELECT email, full_name, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+      [req.user!.id]
+    );
+    const user = uRes.rows?.[0];
+    if (!user) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    userEmail = String(user.email || '');
+    userFullName = String(user.full_name || '');
+
+    const txRes = await client.query<any>(
+      `SELECT id, amount, reference_id, metadata_json
+       FROM cashier_transactions
+       WHERE id = ANY($1::int[])
+         AND user_id = $2
+         AND tx_type = 'withdrawal'
+         AND status = 'pending'
+       FOR UPDATE`,
+      [ids, req.user!.id]
+    );
+
+    const rows = txRes.rows || [];
+    if (rows.length === 0) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Selected payout request(s) are no longer pending or already completed.' });
+      return;
+    }
+
+    const cancelledAtIso = new Date().toISOString();
+    for (const row of rows) {
+      const amt = Number(row.amount || 0);
+      if (Number.isFinite(amt) && amt > 0) refundedUsd += amt;
+      cancelledIds.push(Number(row.id));
+      const meta =
+        typeof row.metadata_json === 'string'
+          ? parseJsonObj<Record<string, any>>(row.metadata_json, {})
+          : (row.metadata_json || {});
+      traceIds.push(String(meta.traceId || row.reference_id || row.id));
+      await client.query(
+        `UPDATE cashier_transactions
+         SET status = 'cancelled',
+             metadata_json = $1
+         WHERE id = $2`,
+        [JSON.stringify({ ...meta, cancelledAt: cancelledAtIso, updatedAt: cancelledAtIso }), row.id]
+      );
+    }
+
+    refundedUsd = Number(refundedUsd.toFixed(2));
+    const rw = parseJsonObj(user.real_wallets_json, {
+      main_usd: 0,
+      options: 0,
+      mt5_standard: 0,
+      mt5_gold: 0,
+      exchange_usdt: 0,
+    });
+    rw.main_usd = Number((Number(rw.main_usd || 0) + refundedUsd).toFixed(2));
+    const updatedUser = await client.query<any>(
+      'UPDATE users SET real_wallets_json = $1, updated_at = NOW() WHERE id = $2 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
+      [JSON.stringify(rw), req.user!.id]
+    );
+    freshUser = updatedUser.rows?.[0];
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to cancel payout requests' });
+    return;
+  } finally {
+    client.release();
+  }
+
+  invalidateAuthUserCache(req.user!.id);
+  const realWallets = parseJsonObj(freshUser?.real_wallets_json, {
+    main_usd: 0,
+    options: 0,
+    mt5_standard: 0,
+    mt5_gold: 0,
+    exchange_usdt: 0,
+  });
+  derivWs.emitUserEvent(req.user!.id, 'balance_updated', {
+    mode: 'real',
+    amount: refundedUsd,
+    virtual_workspace_balance: freshUser?.virtual_workspace_balance,
+    real_wallets: realWallets,
+    demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, {
+      main_usd: Number(freshUser?.virtual_workspace_balance ?? 0),
+      options: 0,
+      mt5_standard: 0,
+      mt5_gold: 0,
+      exchange_usdt: 0,
+    }),
+  });
+  derivWs.emitUserEvent(req.user!.id, 'pending_withdrawals_updated', {
+    userId: req.user!.id,
+    action: 'cancelled',
+    cancelledIds,
+  });
+
+  await addNotification(
+    req.user!.id,
+    'Payout Request Cancelled',
+    `Cancelled payout request(s) (${traceIds.join(', ')}) and returned $${refundedUsd.toFixed(2)} USD to your USD Wallet.`,
+    'cashier',
+    { skipEmail: true }
+  ).catch(() => {});
+
+  if (userEmail) {
+    const htmlContent = buildWithdrawCancelledEmailHtml({
+      fullName: userFullName || userEmail.split('@')[0],
+      refundedUsd,
+      currency: 'USD',
+      traceIds,
+    });
+    await sendTransactionalEmail({
+      to: userEmail,
+      toName: userFullName || userEmail.split('@')[0],
+      template: 'system_alert',
+      subject: 'Payout Request Cancelled',
+      htmlContent,
+    }).catch(() => {});
+  }
+
+  res.json({ ok: true, cancelledIds, refundedUsd, traceIds, realWallets });
 });
 
 router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -1343,26 +1969,27 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
   );
 
   const ref = `WDR-${randomId(4).toUpperCase()}`;
+  const traceId = generateTraceId();
   const generatedMpesaCode = generateMpesaCode();
   const merchantName = bridgeCfg?.merchantName || DEFAULT_MPESA_MERCHANT;
   const accountRef = deriveAccountMpesaRef(req.user!.id, bridgeCfg?.accountNumber);
+  const requestedAt = new Date();
+  const executeAt = new Date(requestedAt.getTime() + PENDING_WITHDRAWAL_DURATION_MS);
+
   const client = await pool.connect();
   let tx: any;
   let freshUser: any;
-  let bridgeSynced = false;
   let resolvedPhone = '';
-  let finalMpesaCode = generatedMpesaCode;
-  let finalMpesaBalKsh = amountKsh;
-  let finalDailyLimitRemaining = DAILY_MPESA_LIMIT_KSH;
-  let finalMerchantName = merchantName;
-  let finalSmsBody = '';
-  let newDerivMainUsd = 0;
-  let savedMpesaRow: any = null;
+  let userEmail = '';
+  let userFullName = '';
+  let accountId = '';
+  let payoutMethodLabel = isCryptoOnlyMethod ? String(method || currency) : 'M-PESA';
+  let maskedAccount = '';
 
   try {
     await client.query('BEGIN');
     const uRes = await client.query<any>(
-      'SELECT email, phone, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
+      'SELECT email, full_name, deriv_client_id, phone, virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE',
       [req.user!.id]
     );
     const user = uRes.rows[0];
@@ -1371,6 +1998,9 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    userEmail = String(user.email || '');
+    userFullName = String(user.full_name || '');
+    accountId = String(user.deriv_client_id || '').trim() || `CR${String(req.user!.id).padStart(7, '0')}`;
 
     if (verification_code) {
       const otpCheck = await verifyWithdrawOtpCode(client, user.email, String(verification_code), true);
@@ -1401,6 +2031,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       return;
     }
     resolvedPhone = profilePhone || requestedPhone;
+    maskedAccount = maskPayoutAccount(isCryptoOnlyMethod ? String(method || currency) : resolvedPhone, isCryptoOnlyMethod);
 
     const limits = await resolveMpesaLimitsForUser(client, req.user!.id, !isCryptoOnlyMethod ? resolvedPhone : undefined);
     if (!isCryptoOnlyMethod) {
@@ -1428,8 +2059,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     }
 
     const computedDailyLimit = limits.remainingDailySendKsh;
-    finalDailyLimitRemaining = computedDailyLimit;
-    finalMpesaBalKsh = Number(((limits.mpesaBalance ?? 0) + amountKsh).toFixed(2));
+    const projectedMpesaBalanceKsh = Number(((limits.mpesaBalance ?? 0) + amountKsh).toFixed(2));
 
     const rw = parseJsonObj(user.real_wallets_json, {
       main_usd: 0,
@@ -1447,7 +2077,6 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
       return;
     }
     rw.main_usd = Number(Math.max(0, avail - amt).toFixed(2));
-    newDerivMainUsd = rw.main_usd;
     const nextPhone = user.phone ? user.phone : resolvedPhone || '';
     const updated = await client.query<any>(
       'UPDATE users SET real_wallets_json = $1, phone = $2, updated_at = NOW() WHERE id = $3 RETURNING virtual_workspace_balance, real_wallets_json, demo_wallets_json',
@@ -1455,107 +2084,47 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     );
     freshUser = updated.rows[0];
 
-    if (shouldSyncBridge && resolvedPhone) {
-      const bridgeRes = await notifyZuritradeBridge({
-        event: 'withdraw',
-        userPhone: resolvedPhone,
-        amountUsd: amt,
-        amountKsh,
-        kesRate,
-        reference: ref,
-        transactionCostKsh: 0,
-        merchantName,
-        accountRef,
-        mpesaCode: generatedMpesaCode,
-        dailyLimitRemaining: computedDailyLimit,
-      });
-      if (!bridgeRes.ok) {
-        await client.query('ROLLBACK');
-        const failStatus =
-          bridgeRes.status && [400, 401, 403, 422].includes(bridgeRes.status)
-            ? bridgeRes.status
-            : bridgeRes.status && bridgeRes.status >= 400 && bridgeRes.status < 500
-              ? 400
-              : 502;
-        res.status(failStatus).json({
-          error: bridgeRes.error || 'M-Pesa payout failed on ZuriTrade Connect.',
-        });
-        return;
-      }
-      bridgeSynced = true;
-      const zFields = extractZuriResponseFields(bridgeRes.data);
-      if (zFields.mpesaCode) finalMpesaCode = zFields.mpesaCode;
-      if (zFields.mpesaBalanceKsh !== null) finalMpesaBalKsh = zFields.mpesaBalanceKsh;
-      if (zFields.dailyLimitRemaining !== null) finalDailyLimitRemaining = zFields.dailyLimitRemaining;
-      if (zFields.merchantName) finalMerchantName = zFields.merchantName;
-      if (zFields.smsBody) finalSmsBody = zFields.smsBody;
-    }
-
-    if (!isCryptoOnlyMethod && !finalSmsBody) {
-      finalSmsBody = formatMpesaSmsMessage({
-        kind: 'withdraw',
-        code: finalMpesaCode,
-        amountKsh,
-        merchantName: finalMerchantName,
-        accountRef: resolvedPhone || accountRef,
-        newMpesaBalanceKsh: finalMpesaBalKsh,
-        transactionCostKsh: 0,
-        dailyLimitRemaining: finalDailyLimitRemaining,
-      });
-    }
-
     const txRes = await client.query(
       `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode, metadata_json)
-       VALUES ($1, 'withdrawal', $2, $3, 'USD Wallet', $4, $5, $6, $7, 'completed', $8, $9)
+       VALUES ($1, 'withdrawal', $2, $3, 'USD Wallet', $4, $5, $6, $7, 'pending', $8, $9)
        RETURNING ${CASHIER_TX_COLS}`,
       [
         req.user!.id,
-        bridgeSynced ? `M-Pesa · ${finalMerchantName}` : method,
-        bridgeSynced ? 'zuritrade' : 'deriv',
-        bridgeSynced ? `M-Pesa ${resolvedPhone}` : method,
+        isCryptoOnlyMethod ? method : `M-Pesa · ${merchantName}`,
+        shouldSyncBridge ? 'zuritrade' : 'deriv',
+        isCryptoOnlyMethod ? method : `M-Pesa ${resolvedPhone}`,
         amt,
         currency,
         ref,
         mode,
         JSON.stringify({
+          pendingFlow: true,
+          traceId,
+          accountId,
+          payoutMethod: payoutMethodLabel,
+          maskedAccount,
+          isCryptoOnlyMethod,
+          shouldSyncBridge,
           cashierUrl,
           accountMode: mode,
           walletBucket: 'main_usd',
-          bridgeSynced,
           userPhone: resolvedPhone,
           kesRate,
           amountKsh,
           transactionCostKsh: 0,
-          newMpesaBalanceKsh: finalMpesaBalKsh,
-          dailyLimitRemaining: finalDailyLimitRemaining,
-          mpesaCode: finalMpesaCode,
-          merchantName: finalMerchantName,
+          projectedMpesaBalanceKsh,
+          computedDailyLimit,
+          merchantName,
           accountRef,
-          smsBody: finalSmsBody,
+          generatedMpesaCode,
+          requestedAt: requestedAt.toISOString(),
+          executeAt: executeAt.toISOString(),
+          updatedAt: requestedAt.toISOString(),
+          attempts: 0,
         }),
       ]
     );
     tx = txRes.rows[0];
-
-    if (!isCryptoOnlyMethod && finalSmsBody) {
-      savedMpesaRow = await recordMpesaSmsEntry(client, {
-        userId: req.user!.id,
-        userPhone: resolvedPhone,
-        mpesaCode: finalMpesaCode,
-        direction: 'in',
-        counterpartyName: finalMerchantName,
-        accountRef: resolvedPhone || accountRef,
-        amountKsh,
-        feeKsh: 0,
-        newBalanceKsh: finalMpesaBalKsh,
-        dailyLimitRemaining: finalDailyLimitRemaining,
-        smsBody: finalSmsBody,
-        source: bridgeSynced ? 'zuritrade' : 'deriv',
-        referenceId: ref,
-        popupDismissed: false,
-        txTimestamp: tx?.created_at || new Date(),
-      });
-    }
 
     await client.query('COMMIT');
   } catch (err) {
@@ -1574,59 +2143,49 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     real_wallets: parseJsonObj(freshUser?.real_wallets_json, { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
     demo_wallets: parseJsonObj(freshUser?.demo_wallets_json, { main_usd: Number(freshUser?.virtual_workspace_balance ?? 0), options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
   });
-
-  const { timeStr } = formatMpesaTimestamp();
-  const isMpesaTruecaller = !isCryptoOnlyMethod;
-  const toastNotification = isMpesaTruecaller
-    ? {
-        type: 'withdrawal' as const,
-        variant: 'truecaller' as const,
-        persistent: true,
-        delayMs: 20000,
-        durationMs: 0,
-        ledgerId: savedMpesaRow?.id ? Number(savedMpesaRow.id) : undefined,
-        appLabel: 'truecaller',
-        senderName: 'MPESA',
-        merchantName: finalMerchantName,
-        accountRef: resolvedPhone || 'M-PESA',
-        title: `Received from ${finalMerchantName}`,
-        message: `Received from ${finalMerchantName}`,
-        smsBody: finalSmsBody,
-        mpesaCode: finalMpesaCode,
-        amountText: `+ KSH ${formatKshCompact(amountKsh)}`,
-        timeLabel: timeStr,
-        reference: ref,
-        openMpesaChat: true,
-        actionTab: 'portfolio' as const,
-      }
-    : {
-        type: 'withdrawal' as const,
-        variant: 'standard' as const,
-        durationMs: 2200,
-        title: 'Withdrawal submitted',
-        message: 'Payout submitted',
-        reference: ref,
-        actionTab: 'portfolio' as const,
-      };
-
-  derivWs.emitUserEvent(req.user!.id, 'cashier_notification', toastNotification);
+  derivWs.emitUserEvent(req.user!.id, 'pending_withdrawals_updated', {
+    userId: req.user!.id,
+    action: 'created',
+    txId: tx?.id,
+  });
 
   await addNotification(
     req.user!.id,
-    'Withdrawal Submitted',
-    finalSmsBody ||
-      `[REAL] ${amt.toFixed(2)} ${currency} withdrawn from Main USD Wallet via ${bridgeSynced ? `M-Pesa (${resolvedPhone})` : method} (Ref: ${ref})`,
-    'cashier'
-  );
+    'Payout Request Received',
+    `Your withdrawal request of $${amt.toFixed(2)} ${currency} via ${payoutMethodLabel} (Trace ID: ${traceId}) has been received and is pending processing (approx. 3 minutes).`,
+    'cashier',
+    { skipEmail: true }
+  ).catch(() => {});
+
+  if (userEmail) {
+    const htmlContent = buildWithdrawPendingAlertEmailHtml({
+      fullName: userFullName || userEmail.split('@')[0],
+      accountId,
+      payoutMethod: payoutMethodLabel,
+      amountUsd: amt,
+      currency,
+      traceId,
+      requestedAt,
+    });
+    await sendTransactionalEmail({
+      to: userEmail,
+      toName: userFullName || userEmail.split('@')[0],
+      template: 'system_alert',
+      subject: 'Payout Request Confirmation — Pending Processing',
+      htmlContent,
+    }).catch(() => {});
+  }
+
   res.json({
     transaction: tx,
+    pending: true,
+    traceId,
+    accountId,
+    payoutMethod: payoutMethodLabel,
+    maskedAccount,
+    requestedAt: requestedAt.toISOString(),
+    executeAt: executeAt.toISOString(),
     cashierUrl,
-    bridgeSynced,
-    mpesaCode: finalMpesaCode,
-    newMpesaBalanceKsh: finalMpesaBalKsh,
-    dailyLimitRemaining: finalDailyLimitRemaining,
-    smsBody: finalSmsBody,
-    toastNotification,
   });
 });
 

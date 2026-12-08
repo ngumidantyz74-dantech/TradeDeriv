@@ -36,7 +36,7 @@ import { restoreBotRunsOnStartup } from './server/bot-engine-service.ts';
 
 import authRoutes from './server/routes/auth.ts';
 import derivRoutes, { handleDerivOAuthCallback } from './server/routes/deriv.ts';
-import cashierRoutes from './server/routes/cashier.ts';
+import cashierRoutes, { startPendingWithdrawalScheduler } from './server/routes/cashier.ts';
 import marketRoutes from './server/routes/market.ts';
 import ordersRoutes from './server/routes/orders.ts';
 import adminRoutes from './server/routes/admin.ts';
@@ -59,6 +59,7 @@ async function bootstrapServer() {
   derivWs.startMarketFeed();
   startMtmPositionMonitor();
   startDailyPnlEmailScheduler();
+  startPendingWithdrawalScheduler();
 
   const app = express();
   app.set('trust proxy', 1);

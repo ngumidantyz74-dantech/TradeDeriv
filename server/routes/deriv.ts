@@ -18,6 +18,7 @@ import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest }
 import { derivWs, derivRestRequest, getActiveDerivAppId, OtpDerivClient } from '../deriv-client.ts';
 import { getDecryptedAccountToken } from '../trade-execution.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
+import { buildDerivDarkEmailHtml } from '../deriv-email-template.ts';
 import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
@@ -1270,7 +1271,16 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
         toName: user.full_name,
         template: 'connection_status',
         subject: `Deriv Account ${displayAccountId} Connected`,
-        htmlContent: `<p>Your Deriv account <strong>${escapeHtml(displayAccountId)}</strong> (${escapeHtml(currency)}) has been linked to TradeDeriv.</p>`,
+        htmlContent: buildDerivDarkEmailHtml({
+          title: `Deriv Account ${displayAccountId} Connected`,
+          bodyHtml: `
+            <h1 style="margin:6px 0 18px;font-size:21px;font-weight:700;text-align:center;color:#FFFFFF;">Account connected</h1>
+            <p style="margin:0 0 12px;font-size:14px;color:#E5E7EB;">Hi ${escapeHtml(user.full_name || 'Trader')},</p>
+            <p style="margin:0 0 16px;font-size:14px;color:#D1D5DB;line-height:1.55;">
+              Your Deriv account <strong style="color:#FFFFFF;">${escapeHtml(displayAccountId)}</strong> (${escapeHtml(currency)}) has been linked to your workspace.
+            </p>
+          `,
+        }),
       });
     }
 

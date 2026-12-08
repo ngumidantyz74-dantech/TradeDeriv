@@ -415,7 +415,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Mobile Top App Bar matching exact per-tab screenshot layout */}
         {activeTab !== 'profile' && isCoreMobileHub && (
-          <header className="lg:hidden bg-[#171A21] text-white px-4 pt-3 pb-2 flex items-center justify-between sticky top-0 z-30">
+          <header className="lg:hidden bg-[#171A21] text-white px-4 pt-3 pb-2 min-h-[56px] flex items-center justify-between sticky top-0 z-30">
             {/* Left Slot */}
             <div className="w-20 flex items-center justify-start gap-2 shrink-0">
               {activeTab === 'home' ? (

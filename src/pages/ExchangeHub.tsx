@@ -485,28 +485,13 @@ export const ExchangeHub: React.FC = () => {
         /* Main Exchange Overview matching screenshots 141546 - 141631 */
         <>
           {/* Dark Hero Section */}
-          <section className="bg-[#171A21] text-white px-5 sm:px-8 pt-4 pb-7 rounded-b-[28px] lg:rounded-3xl lg:mx-6 lg:mt-6">
-            <div className="flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setBalancesSheetOpen(true)}
-                className="inline-flex items-center gap-1.5 text-[13px] text-[#9BA3B0] hover:text-white cursor-pointer"
-              >
-                <span>Estimated total value</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-                {accountMode === 'demo' && (
-                  <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 text-[10px] font-semibold">
-                    Demo
-                  </span>
-                )}
-              </button>
-
-              {/* Desktop Real/Demo quick toggle without altering mobile screenshot look */}
-              <div className="hidden lg:inline-flex items-center bg-[#232732] p-0.5 rounded-full">
+          <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
+            <div className="hidden lg:flex items-center mb-4">
+              <div className="inline-flex items-center bg-[#232732] p-1 rounded-full">
                 <button
                   type="button"
                   onClick={() => setAccountMode('real')}
-                  className={`px-3.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                  className={`px-5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
                     accountMode === 'real' ? 'bg-[#383D4A] text-white' : 'text-[#8E95A2]'
                   }`}
                 >
@@ -515,7 +500,7 @@ export const ExchangeHub: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setAccountMode('demo')}
-                  className={`px-3.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                  className={`px-5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
                     accountMode === 'demo' ? 'bg-[#383D4A] text-white' : 'text-[#8E95A2]'
                   }`}
                 >
@@ -524,9 +509,23 @@ export const ExchangeHub: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 mt-1.5">
-              <span className="font-mono-num text-[24px] sm:text-[28px] font-bold tracking-tight">
-                {hideBalances ? '•••••• USDT' : `${estimatedTotalUsdt.toFixed(2)} USDT`}
+            <button
+              type="button"
+              onClick={() => setBalancesSheetOpen(true)}
+              className="inline-flex items-center gap-1.5 text-[13px] text-[#9BA3B0] hover:text-white cursor-pointer"
+            >
+              <span>Estimated total value</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+              {accountMode === 'demo' && (
+                <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 text-[10px] font-semibold">
+                  Demo
+                </span>
+              )}
+            </button>
+
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="font-display text-[26px] sm:text-[30px] font-bold tracking-tight tabular-nums text-white">
+                {hideBalances ? '*****' : `${estimatedTotalUsdt.toFixed(2)} USDT`}
               </span>
               <button
                 type="button"
@@ -546,29 +545,30 @@ export const ExchangeHub: React.FC = () => {
                 <RotateCw className={`w-[15px] h-[15px] ${refreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
+            <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
 
             {/* Add funds / Send circular action buttons */}
-            <div className="grid grid-cols-2 max-w-xs mx-auto lg:mx-0 mt-6">
+            <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
               <button
                 type="button"
                 onClick={openAddFundsFlow}
-                className="flex flex-col items-center gap-2 cursor-pointer group"
+                className="flex flex-col items-center gap-1.5 cursor-pointer group"
               >
                 <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] flex items-center justify-center transition-colors shadow-sm">
                   <Plus className="w-5 h-5 text-white stroke-[2.2]" />
                 </span>
-                <span className="text-[12px] font-medium text-white">Add funds</span>
+                <span className="text-[12px] font-medium text-white/95">Add funds</span>
               </button>
 
               <button
                 type="button"
                 onClick={openSendFlow}
-                className="flex flex-col items-center gap-2 cursor-pointer group"
+                className="flex flex-col items-center gap-1.5 cursor-pointer group"
               >
-                <span className="w-11 h-11 rounded-full border border-white/25 group-hover:bg-white/10 flex items-center justify-center transition-colors">
+                <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 flex items-center justify-center transition-colors">
                   <Send className="w-4 h-4 text-white" />
                 </span>
-                <span className="text-[12px] font-medium text-white">Send</span>
+                <span className="text-[12px] font-medium text-white/95">Send</span>
               </button>
             </div>
           </section>
@@ -600,7 +600,7 @@ export const ExchangeHub: React.FC = () => {
           <div className="px-4 sm:px-8 mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left Column: Buy & Sell Crypto + DXN Banner */}
             <section className="lg:col-span-5">
-              <h2 className="font-display text-[18px] font-bold text-[#111319] dark:text-white mb-3">
+              <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
                 Buy &amp; sell crypto
               </h2>
 
@@ -879,7 +879,7 @@ export const ExchangeHub: React.FC = () => {
 
             {/* Right Column: Markets Preview + View More */}
             <section className="lg:col-span-7 pb-6">
-              <h2 className="font-display text-[18px] font-bold text-[#111319] dark:text-white mb-3">
+              <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
                 Markets
               </h2>
 

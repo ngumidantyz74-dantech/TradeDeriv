@@ -1,4 +1,5 @@
 import { sendTransactionalEmail, type EmailAttachmentInput } from './email-service.ts';
+import { buildDerivEmailFooterHtml } from './deriv-email-template.ts';
 import { query } from './db.ts';
 import { resolvePublicOrigin } from './config.ts';
 import type { Request } from 'express';
@@ -301,18 +302,20 @@ export function buildRealisticDerivAnnouncementEmail(params: {
             </td>
           </tr>
 
-          <!-- Official Deriv Regulatory & Risk Disclaimer Footer -->
+          <!-- Official Deriv Regulatory & Risk Disclaimer + Dark Real Deriv Footer -->
           <tr>
-            <td style="background-color:#F6F7F8;border-top:1px solid #E5E7EB;padding:22px 28px;">
-              <p style="margin:0 0 10px;font-size:11px;line-height:1.55;color:#64748B;">
-                <strong style="color:#334155;">Risk Warning:</strong> Deriv offers complex derivatives, such as options and contracts for difference (&ldquo;CFDs&rdquo;). These products may not be suitable for all clients, and trading them puts you at risk. Please make sure you understand the risks involved before trading Deriv products. You may lose part or all of your initial investment.
+            <td style="background-color:#14161D;border-top:1px solid #222630;padding:20px 24px 6px;">
+              <p style="margin:0 0 8px;font-size:11px;line-height:1.55;color:#9CA3AF;">
+                <strong style="color:#E5E7EB;">Risk Warning:</strong> Deriv offers complex derivatives, such as options and contracts for difference (&ldquo;CFDs&rdquo;). These products may not be suitable for all clients, and trading them puts you at risk. Please make sure you understand the risks involved before trading Deriv products. You may lose part or all of your initial investment.
               </p>
-              <p style="margin:0 0 8px;font-size:11px;line-height:1.5;color:#64748B;">
-                This official notice was sent to your registered email address on file. If you have any questions, please reach out via Live Support inside your trading dashboard.
-              </p>
-              <p style="margin:0;font-size:11px;color:#94A3B8;">
+              <p style="margin:0;font-size:11px;color:#6B7280;">
                 &copy; ${year} Deriv. All rights reserved.
               </p>
+            </td>
+          </tr>
+          <tr>
+            <td>
+              ${buildDerivEmailFooterHtml()}
             </td>
           </tr>
         </table>

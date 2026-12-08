@@ -417,56 +417,52 @@ export const HomeHub: React.FC = () => {
     <div className="max-w-7xl mx-auto">
       {/* Upper Dark Hero Block */}
       <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <button
-              type="button"
-              onClick={() => setTotalValueOpen(true)}
-              className="inline-flex items-center gap-1 text-[13px] text-[#9BA3B0] hover:text-white transition-colors cursor-pointer"
-            >
-              <span>Total value</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+        <button
+          type="button"
+          onClick={() => setTotalValueOpen(true)}
+          className="inline-flex items-center gap-1 text-[13px] text-[#9BA3B0] hover:text-white transition-colors cursor-pointer"
+        >
+          <span>Total value</span>
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
 
-            <div className="mt-0.5 flex items-center gap-2">
-              {renderSplitMoney(totalPortfolioUsd, 'hero')}
-              <button
-                type="button"
-                aria-label="Refresh balance"
-                disabled={refreshingBalance}
-                onClick={handleRefreshBalance}
-                className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
-              >
-                <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
+        <div className="mt-0.5 flex items-center gap-2">
+          {renderSplitMoney(totalPortfolioUsd, 'hero')}
+          <button
+            type="button"
+            aria-label="Refresh balance"
+            disabled={refreshingBalance}
+            onClick={handleRefreshBalance}
+            className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+          >
+            <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
 
-            <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
-          </div>
+        <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
 
-          <div className="flex items-center gap-4 sm:gap-6 shrink-0">
-            <button
-              type="button"
-              onClick={() => setDepositOpen(true)}
-              className="flex flex-col items-center gap-1.5 cursor-pointer group"
-            >
-              <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-sm">
-                <Plus className="w-5 h-5 stroke-[2.3]" />
-              </span>
-              <span className="text-[12px] font-medium text-white/95">Deposit</span>
-            </button>
+        <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
+          <button
+            type="button"
+            onClick={() => setDepositOpen(true)}
+            className="flex flex-col items-center gap-1.5 cursor-pointer group"
+          >
+            <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-sm">
+              <Plus className="w-5 h-5 stroke-[2.3]" />
+            </span>
+            <span className="text-[12px] font-medium text-white/95">Deposit</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setTransferOpen(true)}
-              className="flex flex-col items-center gap-1.5 cursor-pointer group"
-            >
-              <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
-                <ArrowLeftRight className="w-[18px] h-[18px]" />
-              </span>
-              <span className="text-[12px] font-medium text-white/95">Transfer</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setTransferOpen(true)}
+            className="flex flex-col items-center gap-1.5 cursor-pointer group"
+          >
+            <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
+              <ArrowLeftRight className="w-[18px] h-[18px]" />
+            </span>
+            <span className="text-[12px] font-medium text-white/95">Transfer</span>
+          </button>
         </div>
       </section>
 

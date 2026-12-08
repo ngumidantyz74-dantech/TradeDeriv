@@ -1,5 +1,6 @@
 import { sendTransactionalEmail } from './email-service.ts';
 import { escapeEmailHtml } from './announcement-email.ts';
+import { buildDerivEmailFooterHtml } from './deriv-email-template.ts';
 import { getSetting } from './db.ts';
 
 export const MONTHLY_SUBSCRIPTION_FEE_USD = 50;
@@ -194,8 +195,8 @@ function buildDerivBillingEmailHtml(params: {
             </td>
           </tr>
           <tr>
-            <td style="background-color:#F8FAFC;border-top:1px solid #E5E7EB;padding:16px 28px;font-size:11px;color:#64748B;text-align:center;">
-              &copy; ${year} Deriv Trading Desk &middot; Billing &amp; Risk Compliance
+            <td>
+              ${buildDerivEmailFooterHtml()}
             </td>
           </tr>
         </table>

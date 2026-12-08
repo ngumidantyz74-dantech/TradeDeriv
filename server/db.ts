@@ -1633,15 +1633,21 @@ function escapeHtmlText(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export async function addNotification(userId: number, title: string, message: string, category = 'system'): Promise<void> {
+export async function addNotification(
+  userId: number,
+  title: string,
+  message: string,
+  category = 'system',
+  options?: { skipEmail?: boolean }
+): Promise<void> {
   if (!pool) return;
   await execute(
     'INSERT INTO notifications (user_id, title, message, category) VALUES ($1, $2, $3, $4)',
     [userId, title, message, category]
   );
 
-  // Never send Brevo emails on bot start/stop or individual trade events (daily 8 PM digest handles P/L reporting)
-  if (category === 'bot' || category === 'trading') {
+  // Never send Brevo emails on bot start/stop, individual trade events, or callers with explicit branded email
+  if (category === 'bot' || category === 'trading' || options?.skipEmail) {
     return;
   }
 
@@ -1657,24 +1663,28 @@ export async function addNotification(userId: number, title: string, message: st
       if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.endsWith('.local')) return;
 
       const { sendTransactionalEmail } = await import('./email-service.ts');
+      const { buildDerivDarkEmailHtml } = await import('./deriv-email-template.ts');
       const safeTitle = escapeHtmlText(title);
       const safeMessage = escapeHtmlText(message);
       const safeCategory = escapeHtmlText(category.toUpperCase());
       const safeName = escapeHtmlText(user.full_name || 'Trader');
+
+      const htmlContent = buildDerivDarkEmailHtml({
+        title: safeTitle,
+        bodyHtml: `
+          <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:#FF444F;margin-bottom:10px;text-align:center;">${safeCategory} NOTIFICATION</div>
+          <h1 style="margin:0 0 18px;font-size:21px;font-weight:700;text-align:center;color:#FFFFFF;">${safeTitle}</h1>
+          <p style="margin:0 0 12px;font-size:14px;color:#E5E7EB;">Hi ${safeName},</p>
+          <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#D1D5DB;">${safeMessage}</p>
+        `,
+      });
 
       await sendTransactionalEmail({
         to: cleanEmail,
         toName: user.full_name || cleanEmail,
         template: 'system_alert',
         subject: title,
-        htmlContent: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;">
-          <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:#FF444F;margin-bottom:8px;">${safeCategory} NOTIFICATION</div>
-          <h2 style="margin:0 0 12px;font-size:18px;color:#0f172a;">${safeTitle}</h2>
-          <p style="margin:0 0 12px;font-size:14px;line-height:1.5;color:#334155;">Hello ${safeName},</p>
-          <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">${safeMessage}</p>
-          <hr style="border:none;border-top:1px solid #e2e8f0;margin:16px 0;" />
-          <p style="margin:0;font-size:12px;color:#64748b;">Automated account notification from your trading workspace.</p>
-        </div>`,
+        htmlContent,
       });
     } catch {
       // Never block app flows if Brevo dispatch fails
