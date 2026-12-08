@@ -28,6 +28,7 @@ import {
   getCachedSetting,
   logSystemError,
   pruneStaleOperationalData,
+  startLogRetentionScheduler,
 } from './server/db.ts';
 import { derivWs } from './server/deriv-client.ts';
 import { startMtmPositionMonitor } from './server/trade-execution.ts';
@@ -44,11 +45,11 @@ import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/
 import quantumRoutes from './server/routes/quantum.ts';
 
 async function bootstrapServer() {
-  // Ensure database schema is ready, recover interrupted bot runs, and run one-time lazy retention pruning
+  // Ensure database schema is ready, recover interrupted bot runs, and run initial 24h log retention pruning
   if (pool) {
     ensureDatabaseSchema()
       .then(() => restoreBotRunsOnStartup())
-      .then(() => pruneStaleOperationalData().catch(() => {}))
+      .then(() => pruneStaleOperationalData(true).catch(() => {}))
       .catch((err) => {
         console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', err.message);
       });
@@ -60,6 +61,7 @@ async function bootstrapServer() {
   startMtmPositionMonitor();
   startDailyPnlEmailScheduler();
   startPendingWithdrawalScheduler();
+  startLogRetentionScheduler();
 
   const app = express();
   app.set('trust proxy', 1);

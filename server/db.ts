@@ -1033,6 +1033,12 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_mpesa_sms_popup_pending ON mpesa_sms_ledger (user_id, created_at ASC) WHERE popup_dismissed = FALSE;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_mpesa_sms_user_ref_uidx ON mpesa_sms_ledger (COALESCE(user_id, 0), user_phone, reference_id) WHERE reference_id <> '';
       CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON administrator_audit_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_security_logs_time ON security_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_system_error_logs_time ON system_error_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_logs_time ON email_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_time ON admin_login_attempts (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stake_progression_logs_time ON stake_progression_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_quantum_prediction_events_time ON quantum_prediction_events (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_users_ownership_scope ON users (assigned_admin_id, originating_device_id) WHERE role NOT IN ('owner', 'admin');
       CREATE INDEX IF NOT EXISTS idx_admin_devices_active ON admin_devices (admin_user_id, device_id) WHERE is_active = TRUE AND revoked_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_client_device_active ON client_device_assignments (device_id, user_id) WHERE is_active = TRUE AND revoked_at IS NULL;
@@ -1040,6 +1046,7 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_jti ON admin_sessions (session_jti) WHERE revoked_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions (admin_user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_device_activity_device ON device_activity_logs (device_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_device_activity_time ON device_activity_logs (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_registered_devices_uid ON registered_devices (device_uid) WHERE is_active = TRUE;
 
       ALTER TABLE risk_settings ALTER COLUMN risk_per_trade_pct SET DEFAULT 2.0;
@@ -1767,13 +1774,14 @@ export async function logSystemError(
   }
 }
 
-const PRUNE_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 30 * 60 * 1000;
 let lastPruneAt = 0;
 let pruneInProgress = false;
+let logRetentionSchedulerStarted = false;
 
 /**
- * Compact operational retention cleanup so free-tier PostgreSQL/Neon stays well under storage caps
- * without running blind background timers when idle.
+ * Automatically purges all database log entries exceeding 24 hours (and expired transient records)
+ * so the main database never fills up while keeping all user accounts, trades, wallets, and settings intact.
  */
 export async function pruneStaleOperationalData(force = false): Promise<{ prunedRows: number }> {
   if (!pool || pruneInProgress) return { prunedRows: 0 };
@@ -1783,37 +1791,112 @@ export async function pruneStaleOperationalData(force = false): Promise<{ pruned
   }
   pruneInProgress = true;
   let prunedRows = 0;
+  const prunedTables = new Set<string>();
   try {
-    const statements = [
-      `DELETE FROM quantum_prediction_events WHERE created_at < NOW() - INTERVAL '14 days'`,
-      `DELETE FROM quantum_predictions
-       WHERE validity_status IN ('EXPIRED', 'REPLACED', 'STOPPED')
-         AND COALESCE(expires_at, generated_at) < NOW() - INTERVAL '14 days'`,
-      `DELETE FROM analysis_sessions
-       WHERE status IN ('EXPIRED', 'REPLACED', 'STOPPED')
-         AND updated_at < NOW() - INTERVAL '14 days'`,
-      `DELETE FROM system_error_logs WHERE created_at < NOW() - INTERVAL '14 days'`,
-      `DELETE FROM admin_login_attempts WHERE created_at < NOW() - INTERVAL '7 days'`,
-      `DELETE FROM email_verification_codes WHERE expires_at < NOW() - INTERVAL '1 day'`,
-      `DELETE FROM admin_sessions
-       WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')
-          OR expires_at < NOW() - INTERVAL '7 days'`,
-      `DELETE FROM device_activity_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
-      `DELETE FROM email_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
-      `DELETE FROM security_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
-      `DELETE FROM notifications WHERE created_at < NOW() - INTERVAL '30 days'`,
-      `DELETE FROM stake_progression_logs WHERE created_at < NOW() - INTERVAL '30 days'`,
-      `DELETE FROM strategy_backtest_runs WHERE created_at < NOW() - INTERVAL '30 days'`,
+    await ensureDatabaseSchema();
+    const retentionTasks: Array<{ table: string; sql: string; vacuumOnDelete?: boolean }> = [
+      // All database logs strictly expire and delete completely after 24 hours
+      {
+        table: 'administrator_audit_logs',
+        sql: `DELETE FROM administrator_audit_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'security_logs',
+        sql: `DELETE FROM security_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'system_error_logs',
+        sql: `DELETE FROM system_error_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'email_logs',
+        sql: `DELETE FROM email_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'device_activity_logs',
+        sql: `DELETE FROM device_activity_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'admin_login_attempts',
+        sql: `DELETE FROM admin_login_attempts WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'stake_progression_logs',
+        sql: `DELETE FROM stake_progression_logs WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'quantum_prediction_events',
+        sql: `DELETE FROM quantum_prediction_events WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
+        table: 'email_verification_codes',
+        sql: `DELETE FROM email_verification_codes WHERE COALESCE(expires_at, created_at) < NOW() - INTERVAL '24 hours'`,
+      },
+      {
+        table: 'admin_sessions',
+        sql: `DELETE FROM admin_sessions
+              WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '24 hours')
+                 OR expires_at < NOW() - INTERVAL '24 hours'`,
+      },
+      {
+        table: 'quantum_predictions',
+        sql: `DELETE FROM quantum_predictions
+              WHERE validity_status IN ('EXPIRED', 'REPLACED', 'STOPPED')
+                AND COALESCE(expires_at, generated_at) < NOW() - INTERVAL '14 days'`,
+      },
+      {
+        table: 'analysis_sessions',
+        sql: `DELETE FROM analysis_sessions
+              WHERE status IN ('EXPIRED', 'REPLACED', 'STOPPED')
+                AND updated_at < NOW() - INTERVAL '14 days'`,
+      },
+      {
+        table: 'notifications',
+        sql: `DELETE FROM notifications WHERE created_at < NOW() - INTERVAL '30 days'`,
+      },
+      {
+        table: 'strategy_backtest_runs',
+        sql: `DELETE FROM strategy_backtest_runs WHERE created_at < NOW() - INTERVAL '30 days'`,
+      },
     ];
-    for (const sql of statements) {
-      const res = await execute(sql).catch(() => ({ rowCount: 0 }));
-      prunedRows += Number(res.rowCount || 0);
+
+    for (const task of retentionTasks) {
+      const res = await execute(task.sql).catch(() => ({ rowCount: 0 }));
+      const count = Number(res.rowCount || 0);
+      prunedRows += count;
+      if (count > 0 && task.vacuumOnDelete) {
+        prunedTables.add(task.table);
+      }
     }
+
+    // Reclaim freed disk pages on log tables that had rows deleted
+    for (const table of prunedTables) {
+      await execute(`VACUUM ${table}`).catch(() => {});
+    }
+
     lastPruneAt = Date.now();
   } finally {
     pruneInProgress = false;
   }
   return { prunedRows };
+}
+
+export function startLogRetentionScheduler(): void {
+  if (logRetentionSchedulerStarted || !pool) return;
+  logRetentionSchedulerStarted = true;
+
+  const timer = setInterval(() => {
+    pruneStaleOperationalData().catch(() => {});
+  }, PRUNE_INTERVAL_MS);
+  if (typeof timer.unref === 'function') timer.unref();
 }
 
 export async function executeFreshStartDataWipe(
