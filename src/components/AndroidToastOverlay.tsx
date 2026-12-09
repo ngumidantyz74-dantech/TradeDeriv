@@ -3,6 +3,11 @@ import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useApp, type AppToastPayload } from '../context/AppContext';
 
 let sharedAudioCtx: AudioContext | null = null;
+let decodedTruecallerBuffer: AudioBuffer | null = null;
+let rawTruecallerBytesPromise: Promise<ArrayBuffer | null> | null = null;
+let decodePromise: Promise<AudioBuffer | null> | null = null;
+
+const TRUECALLER_SOUND_URL = '/assets/truecaller_message.mp3';
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -20,143 +25,118 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
+function fetchTruecallerAudioBytes(): Promise<ArrayBuffer | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    return Promise.resolve(null);
+  }
+  if (!rawTruecallerBytesPromise) {
+    rawTruecallerBytesPromise = fetch(TRUECALLER_SOUND_URL, { cache: 'force-cache' })
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  return rawTruecallerBytesPromise;
+}
+
+function ensureDecodedTruecallerBuffer(ctx: AudioContext): Promise<AudioBuffer | null> {
+  if (decodedTruecallerBuffer) return Promise.resolve(decodedTruecallerBuffer);
+  if (decodePromise) return decodePromise;
+
+  decodePromise = fetchTruecallerAudioBytes()
+    .then(async (bytes) => {
+      if (!bytes) return null;
+      // Clone buffer because decodeAudioData detaches the passed ArrayBuffer
+      const cloned = bytes.slice(0);
+      const buffer = await ctx.decodeAudioData(cloned);
+      decodedTruecallerBuffer = buffer;
+      return buffer;
+    })
+    .catch(() => {
+      decodePromise = null;
+      return null;
+    });
+
+  return decodePromise;
+}
+
+function playSynthesizedTruecallerFallback(ctx: AudioContext): void {
+  const now = ctx.currentTime + 0.012;
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(0.85, now);
+
+  const warmthFilter = ctx.createBiquadFilter();
+  warmthFilter.type = 'lowpass';
+  warmthFilter.frequency.setValueAtTime(4800, now);
+  warmthFilter.connect(masterGain);
+  masterGain.connect(ctx.destination);
+
+  // Fallback tuned to decoded Truecaller Message spectrum (C6 -> A6/C6 shimmer)
+  const playTone = (freq: number, offset: number, duration: number, peak: number) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now + offset);
+    gain.gain.setValueAtTime(0.0001, now + offset);
+    gain.gain.linearRampToValueAtTime(peak, now + offset + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
+    osc.connect(gain);
+    gain.connect(warmthFilter);
+    osc.start(now + offset);
+    osc.stop(now + offset + duration + 0.02);
+  };
+
+  playTone(1033, 0, 0.19, 0.28);
+  playTone(1550, 0.09, 0.14, 0.12);
+  playTone(1033, 0.16, 0.34, 0.26);
+  playTone(1800, 0.17, 0.28, 0.22);
+}
+
 function playIncomingMessageChime(): void {
   const ctx = getAudioContext();
-  if (!ctx) return;
 
-  const scheduleNotes = () => {
-    const now = ctx.currentTime + 0.012;
+  const playViaHtmlAudio = () => {
+    if (typeof Audio === 'undefined') return;
+    try {
+      const el = new Audio(TRUECALLER_SOUND_URL);
+      el.volume = 0.95;
+      void el.play().catch(() => {
+        if (ctx) playSynthesizedTruecallerFallback(ctx);
+      });
+    } catch {
+      if (ctx) playSynthesizedTruecallerFallback(ctx);
+    }
+  };
 
-    // Master studio bus: gentle warmth filter + dynamics limiter + short room tail
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.88, now);
+  if (!ctx) {
+    playViaHtmlAudio();
+    return;
+  }
 
-    const warmthFilter = ctx.createBiquadFilter();
-    warmthFilter.type = 'lowpass';
-    warmthFilter.frequency.setValueAtTime(5200, now);
-    warmthFilter.Q.setValueAtTime(0.65, now);
-
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-14, now);
-    compressor.knee.setValueAtTime(12, now);
-    compressor.ratio.setValueAtTime(4, now);
-    compressor.attack.setValueAtTime(0.003, now);
-    compressor.release.setValueAtTime(0.12, now);
-
-    // Subtle acoustic room reflection like a real smartphone Truecaller .ogg chime
-    const echoDelay = ctx.createDelay(0.25);
-    echoDelay.delayTime.setValueAtTime(0.068, now);
-    const echoFilter = ctx.createBiquadFilter();
-    echoFilter.type = 'lowpass';
-    echoFilter.frequency.setValueAtTime(2400, now);
-    const echoGain = ctx.createGain();
-    echoGain.gain.setValueAtTime(0.14, now);
-
-    warmthFilter.connect(compressor);
-    warmthFilter.connect(echoDelay);
-    echoDelay.connect(echoFilter);
-    echoFilter.connect(echoGain);
-    echoGain.connect(compressor);
-    compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
-
-    // Synthesize a glassy liquid-marimba / bell-pop note characteristic of Truecaller's default SMS tone
-    const playTruecallerPop = (
-      freq: number,
-      startOffset: number,
-      duration: number,
-      peakGain: number,
-      options?: { glideFromRatio?: number; bodyFreq?: number; shimmerFreq?: number }
-    ) => {
-      const t0 = now + startOffset;
-      const glideRatio = options?.glideFromRatio ?? 0.935;
-
-      // Primary glassy fundamental
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq * glideRatio, t0);
-      osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.013);
-
-      // Marimba 2nd harmonic (decays quickly for crisp percussive attack)
-      const harmonic2 = ctx.createOscillator();
-      harmonic2.type = 'triangle';
-      harmonic2.frequency.setValueAtTime(freq * 2, t0);
-      const h2Gain = ctx.createGain();
-      h2Gain.gain.setValueAtTime(peakGain * 0.24, t0);
-      h2Gain.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.min(duration * 0.55, 0.095));
-
-      // Brief glassy 3rd sparkle transient
-      const harmonic3 = ctx.createOscillator();
-      harmonic3.type = 'sine';
-      harmonic3.frequency.setValueAtTime(freq * 3, t0);
-      const h3Gain = ctx.createGain();
-      h3Gain.gain.setValueAtTime(peakGain * 0.08, t0);
-      h3Gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.038);
-
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(peakGain, t0 + 0.006);
-      env.gain.exponentialRampToValueAtTime(peakGain * 0.42, t0 + Math.min(0.045, duration * 0.35));
-      env.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-
-      osc.connect(env);
-      harmonic2.connect(h2Gain);
-      h2Gain.connect(warmthFilter);
-      harmonic3.connect(h3Gain);
-      h3Gain.connect(warmthFilter);
-      env.connect(warmthFilter);
-
-      osc.start(t0);
-      harmonic2.start(t0);
-      harmonic3.start(t0);
-      osc.stop(t0 + duration + 0.03);
-      harmonic2.stop(t0 + duration + 0.03);
-      harmonic3.stop(t0 + 0.06);
-
-      // Optional warm sub-body / shimmer harmonic on the final resolution chime
-      if (options?.bodyFreq) {
-        const bodyOsc = ctx.createOscillator();
-        bodyOsc.type = 'sine';
-        bodyOsc.frequency.setValueAtTime(options.bodyFreq, t0);
-        const bodyGain = ctx.createGain();
-        bodyGain.gain.setValueAtTime(0.0001, t0);
-        bodyGain.gain.linearRampToValueAtTime(peakGain * 0.22, t0 + 0.008);
-        bodyGain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration * 0.85);
-        bodyOsc.connect(bodyGain);
-        bodyGain.connect(warmthFilter);
-        bodyOsc.start(t0);
-        bodyOsc.stop(t0 + duration + 0.03);
+  const playDecoded = async () => {
+    try {
+      const buf = decodedTruecallerBuffer || (await ensureDecodedTruecallerBuffer(ctx));
+      if (buf) {
+        const src = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        src.buffer = buf;
+        gain.gain.setValueAtTime(1.0, ctx.currentTime);
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+        return;
       }
-
-      if (options?.shimmerFreq) {
-        const shimmerOsc = ctx.createOscillator();
-        shimmerOsc.type = 'sine';
-        shimmerOsc.frequency.setValueAtTime(options.shimmerFreq, t0);
-        const shimmerGain = ctx.createGain();
-        shimmerGain.gain.setValueAtTime(0.0001, t0);
-        shimmerGain.gain.linearRampToValueAtTime(peakGain * 0.16, t0 + 0.01);
-        shimmerGain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration * 0.72);
-        shimmerOsc.connect(shimmerGain);
-        shimmerGain.connect(warmthFilter);
-        shimmerOsc.start(t0);
-        shimmerOsc.stop(t0 + duration + 0.03);
-      }
-    };
-
-    // Iconic Truecaller default incoming message cadence: snappy rising B5 -> E6 -> G#6 glassy chime
-    playTruecallerPop(987.77, 0, 0.105, 0.24, { glideFromRatio: 0.91 });
-    playTruecallerPop(1318.51, 0.072, 0.125, 0.26, { glideFromRatio: 0.93 });
-    playTruecallerPop(1661.22, 0.148, 0.38, 0.3, {
-      glideFromRatio: 0.95,
-      bodyFreq: 659.25,
-      shimmerFreq: 1975.53,
-    });
+    } catch {
+      // fall through to HTMLAudio / synthesized fallback
+    }
+    playViaHtmlAudio();
   };
 
   if (ctx.state === 'suspended') {
-    ctx.resume().then(scheduleNotes).catch(() => {});
+    ctx
+      .resume()
+      .then(() => playDecoded())
+      .catch(() => playViaHtmlAudio());
   } else {
-    scheduleNotes();
+    void playDecoded();
   }
 }
 
@@ -197,12 +177,19 @@ export const AndroidToastOverlay: React.FC = () => {
 
   const activePersistent = mpesaChatOpen ? null : persistentToast;
 
-  // Unlock browser audio context on first interaction so delayed 20s popups chime cleanly
+  // Preload and unlock decoded Truecaller message sound on mount & first user gesture
   useEffect(() => {
+    void fetchTruecallerAudioBytes();
     const unlock = () => {
       const ctx = getAudioContext();
-      if (ctx && ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx
+          .resume()
+          .then(() => ensureDecodedTruecallerBuffer(ctx))
+          .catch(() => {});
+      } else {
+        void ensureDecodedTruecallerBuffer(ctx);
       }
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
