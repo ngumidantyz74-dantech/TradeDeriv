@@ -7,7 +7,7 @@ let decodedTruecallerBuffer: AudioBuffer | null = null;
 let rawTruecallerBytesPromise: Promise<ArrayBuffer | null> | null = null;
 let decodePromise: Promise<AudioBuffer | null> | null = null;
 
-const TRUECALLER_SOUND_URL = '/assets/truecaller_message.mp3?v=2';
+const TRUECALLER_SOUND_URL = '/assets/truecaller_message.mp3?v=3';
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -65,18 +65,18 @@ function playSynthesizedTruecallerFallback(ctx: AudioContext): void {
 
   const warmthFilter = ctx.createBiquadFilter();
   warmthFilter.type = 'lowpass';
-  warmthFilter.frequency.setValueAtTime(4800, now);
+  warmthFilter.frequency.setValueAtTime(4200, now);
   warmthFilter.connect(masterGain);
   masterGain.connect(ctx.destination);
 
-  // Fallback tuned to decoded Truecaller Message spectrum (C6 -> A6/C6 shimmer)
+  // Fallback tuned to Truecaller Message 4-note chime (A4 -> D5 -> E5 -> F#5)
   const playTone = (freq: number, offset: number, duration: number, peak: number) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, now + offset);
     gain.gain.setValueAtTime(0.0001, now + offset);
-    gain.gain.linearRampToValueAtTime(peak, now + offset + 0.01);
+    gain.gain.linearRampToValueAtTime(peak, now + offset + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
     osc.connect(gain);
     gain.connect(warmthFilter);
@@ -84,10 +84,10 @@ function playSynthesizedTruecallerFallback(ctx: AudioContext): void {
     osc.stop(now + offset + duration + 0.02);
   };
 
-  playTone(1033, 0, 0.19, 0.28);
-  playTone(1550, 0.09, 0.14, 0.12);
-  playTone(1033, 0.16, 0.34, 0.26);
-  playTone(1800, 0.17, 0.28, 0.22);
+  playTone(440.0, 0, 0.22, 0.28);
+  playTone(587.33, 0.14, 0.28, 0.28);
+  playTone(659.25, 0.38, 0.24, 0.27);
+  playTone(739.99, 0.54, 0.52, 0.25);
 }
 
 function playIncomingMessageChime(): void {
