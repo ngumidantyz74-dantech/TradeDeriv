@@ -25,38 +25,132 @@ function playIncomingMessageChime(): void {
   if (!ctx) return;
 
   const scheduleNotes = () => {
-    const now = ctx.currentTime + 0.015;
-    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+    const now = ctx.currentTime + 0.012;
+
+    // Master studio bus: gentle warmth filter + dynamics limiter + short room tail
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.88, now);
+
+    const warmthFilter = ctx.createBiquadFilter();
+    warmthFilter.type = 'lowpass';
+    warmthFilter.frequency.setValueAtTime(5200, now);
+    warmthFilter.Q.setValueAtTime(0.65, now);
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-14, now);
+    compressor.knee.setValueAtTime(12, now);
+    compressor.ratio.setValueAtTime(4, now);
+    compressor.attack.setValueAtTime(0.003, now);
+    compressor.release.setValueAtTime(0.12, now);
+
+    // Subtle acoustic room reflection like a real smartphone Truecaller .ogg chime
+    const echoDelay = ctx.createDelay(0.25);
+    echoDelay.delayTime.setValueAtTime(0.068, now);
+    const echoFilter = ctx.createBiquadFilter();
+    echoFilter.type = 'lowpass';
+    echoFilter.frequency.setValueAtTime(2400, now);
+    const echoGain = ctx.createGain();
+    echoGain.gain.setValueAtTime(0.14, now);
+
+    warmthFilter.connect(compressor);
+    warmthFilter.connect(echoDelay);
+    echoDelay.connect(echoFilter);
+    echoFilter.connect(echoGain);
+    echoGain.connect(compressor);
+    compressor.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    // Synthesize a glassy liquid-marimba / bell-pop note characteristic of Truecaller's default SMS tone
+    const playTruecallerPop = (
+      freq: number,
+      startOffset: number,
+      duration: number,
+      peakGain: number,
+      options?: { glideFromRatio?: number; bodyFreq?: number; shimmerFreq?: number }
+    ) => {
+      const t0 = now + startOffset;
+      const glideRatio = options?.glideFromRatio ?? 0.935;
+
+      // Primary glassy fundamental
       const osc = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const overtoneGain = ctx.createGain();
-
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + startOffset);
+      osc.frequency.setValueAtTime(freq * glideRatio, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.013);
 
-      overtone.type = 'triangle';
-      overtone.frequency.setValueAtTime(freq * 2, now + startOffset);
-      overtoneGain.gain.setValueAtTime(0.18, now + startOffset);
+      // Marimba 2nd harmonic (decays quickly for crisp percussive attack)
+      const harmonic2 = ctx.createOscillator();
+      harmonic2.type = 'triangle';
+      harmonic2.frequency.setValueAtTime(freq * 2, t0);
+      const h2Gain = ctx.createGain();
+      h2Gain.gain.setValueAtTime(peakGain * 0.24, t0);
+      h2Gain.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.min(duration * 0.55, 0.095));
 
-      gain.gain.setValueAtTime(0.0001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.018);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      // Brief glassy 3rd sparkle transient
+      const harmonic3 = ctx.createOscillator();
+      harmonic3.type = 'sine';
+      harmonic3.frequency.setValueAtTime(freq * 3, t0);
+      const h3Gain = ctx.createGain();
+      h3Gain.gain.setValueAtTime(peakGain * 0.08, t0);
+      h3Gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.038);
 
-      osc.connect(gain);
-      overtone.connect(overtoneGain);
-      overtoneGain.connect(gain);
-      gain.connect(ctx.destination);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(peakGain, t0 + 0.006);
+      env.gain.exponentialRampToValueAtTime(peakGain * 0.42, t0 + Math.min(0.045, duration * 0.35));
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
 
-      osc.start(now + startOffset);
-      overtone.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.02);
-      overtone.stop(now + startOffset + duration + 0.02);
+      osc.connect(env);
+      harmonic2.connect(h2Gain);
+      h2Gain.connect(warmthFilter);
+      harmonic3.connect(h3Gain);
+      h3Gain.connect(warmthFilter);
+      env.connect(warmthFilter);
+
+      osc.start(t0);
+      harmonic2.start(t0);
+      harmonic3.start(t0);
+      osc.stop(t0 + duration + 0.03);
+      harmonic2.stop(t0 + duration + 0.03);
+      harmonic3.stop(t0 + 0.06);
+
+      // Optional warm sub-body / shimmer harmonic on the final resolution chime
+      if (options?.bodyFreq) {
+        const bodyOsc = ctx.createOscillator();
+        bodyOsc.type = 'sine';
+        bodyOsc.frequency.setValueAtTime(options.bodyFreq, t0);
+        const bodyGain = ctx.createGain();
+        bodyGain.gain.setValueAtTime(0.0001, t0);
+        bodyGain.gain.linearRampToValueAtTime(peakGain * 0.22, t0 + 0.008);
+        bodyGain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration * 0.85);
+        bodyOsc.connect(bodyGain);
+        bodyGain.connect(warmthFilter);
+        bodyOsc.start(t0);
+        bodyOsc.stop(t0 + duration + 0.03);
+      }
+
+      if (options?.shimmerFreq) {
+        const shimmerOsc = ctx.createOscillator();
+        shimmerOsc.type = 'sine';
+        shimmerOsc.frequency.setValueAtTime(options.shimmerFreq, t0);
+        const shimmerGain = ctx.createGain();
+        shimmerGain.gain.setValueAtTime(0.0001, t0);
+        shimmerGain.gain.linearRampToValueAtTime(peakGain * 0.16, t0 + 0.01);
+        shimmerGain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration * 0.72);
+        shimmerOsc.connect(shimmerGain);
+        shimmerGain.connect(warmthFilter);
+        shimmerOsc.start(t0);
+        shimmerOsc.stop(t0 + duration + 0.03);
+      }
     };
 
-    // Authentic two-note mobile SMS notification chime (G5 -> C6)
-    playTone(783.99, 0, 0.16, 0.22);
-    playTone(1046.5, 0.11, 0.28, 0.26);
+    // Iconic Truecaller default incoming message cadence: snappy rising B5 -> E6 -> G#6 glassy chime
+    playTruecallerPop(987.77, 0, 0.105, 0.24, { glideFromRatio: 0.91 });
+    playTruecallerPop(1318.51, 0.072, 0.125, 0.26, { glideFromRatio: 0.93 });
+    playTruecallerPop(1661.22, 0.148, 0.38, 0.3, {
+      glideFromRatio: 0.95,
+      bodyFreq: 659.25,
+      shimmerFreq: 1975.53,
+    });
   };
 
   if (ctx.state === 'suspended') {
@@ -112,9 +206,11 @@ export const AndroidToastOverlay: React.FC = () => {
       }
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
     window.addEventListener('keydown', unlock, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
       window.removeEventListener('keydown', unlock);
     };
   }, []);
