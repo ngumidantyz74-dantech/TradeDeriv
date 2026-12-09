@@ -7,7 +7,7 @@ let decodedTruecallerBuffer: AudioBuffer | null = null;
 let rawTruecallerBytesPromise: Promise<ArrayBuffer | null> | null = null;
 let decodePromise: Promise<AudioBuffer | null> | null = null;
 
-const TRUECALLER_SOUND_URL = '/assets/truecaller_message.mp3';
+const TRUECALLER_SOUND_URL = '/assets/truecaller_message.mp3?v=2';
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -30,7 +30,7 @@ function fetchTruecallerAudioBytes(): Promise<ArrayBuffer | null> {
     return Promise.resolve(null);
   }
   if (!rawTruecallerBytesPromise) {
-    rawTruecallerBytesPromise = fetch(TRUECALLER_SOUND_URL, { cache: 'force-cache' })
+    rawTruecallerBytesPromise = fetch(TRUECALLER_SOUND_URL)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .catch(() => null);
   }
