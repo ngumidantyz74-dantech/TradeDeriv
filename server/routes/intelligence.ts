@@ -13,11 +13,12 @@ import {
   scanStrategySetups,
   runStrategyBacktest,
 } from '../../src/lib/quant-engine.ts';
+import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 
 const router = Router();
 
 router.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   next();
@@ -761,9 +762,13 @@ const USER_STRATEGY_COLS =
   'id, user_id, strategy_key, name, enabled, execution_mode, symbol, timeframe, config_json, risk_json, updated_at';
 
 // 5. Strategy Catalog, User Config & Real Deriv Backtester
-router.get('/strategies/catalog', async (_req, res) => {
-  res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
-  res.json({ strategies: STRATEGY_CATALOG });
+const STRATEGY_CATALOG_JSON = JSON.stringify({ strategies: STRATEGY_CATALOG });
+const STRATEGY_CATALOG_ETAG = computeWeakEtag(STRATEGY_CATALOG_JSON);
+
+router.get('/strategies/catalog', async (req, res) => {
+  setPublicCacheHeaders(res, 'public, max-age=300, stale-while-revalidate=600', STRATEGY_CATALOG_ETAG);
+  if (checkNotModified(req, res, STRATEGY_CATALOG_ETAG)) return;
+  res.type('application/json').send(STRATEGY_CATALOG_JSON);
 });
 
 router.get('/strategies/user', requireDb, requireAuth, async (req: AuthRequest, res) => {

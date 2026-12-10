@@ -614,24 +614,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  const fetchPublicData = useCallback(async () => {
+  const fetchPublicSettingsOnly = useCallback(async () => {
+    try {
+      const settingsRes = await apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true });
+      if (settingsRes?.global?.derivAppId) {
+        setClientDerivAppId(settingsRes.global.derivAppId);
+      }
+      setPublicSettings(settingsRes);
+    } catch {
+      // ignore initial error
+    }
+  }, []);
+
+  const fetchMarketCatalog = useCallback(async () => {
     const isQuantumIsolated =
       typeof window !== 'undefined' &&
       ((window as unknown as { __QUANTUM_ISOLATED__?: boolean }).__QUANTUM_ISOLATED__ === true ||
         window.location.hostname.toLowerCase() === 'dqianalyser.site' ||
         window.location.hostname.toLowerCase() === 'www.dqianalyser.site');
     try {
-      const [settingsRes, instRes, exRes] = await Promise.all([
-        apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true }),
-        apiFetch<{ instruments: MarketInstrument[] }>('/api/market/instruments', { skipAuth: true }),
+      const [instRes, exRes] = await Promise.all([
+        apiFetch<{ instruments: MarketInstrument[] }>('/api/market/instruments?compact=1', { skipAuth: true }),
         isQuantumIsolated
           ? Promise.resolve({ pairs: [] as ExchangePair[] })
-          : apiFetch<{ pairs: ExchangePair[] }>('/api/exchange/pairs?filter=trending', { skipAuth: true }),
+          : apiFetch<{ pairs: ExchangePair[] }>('/api/exchange/pairs?compact=1', { skipAuth: true }),
       ]);
-      if (settingsRes?.global?.derivAppId) {
-        setClientDerivAppId(settingsRes.global.derivAppId);
-      }
-      setPublicSettings(settingsRes);
       setInstruments(instRes.instruments || []);
       setExchangePairs(exRes.pairs || []);
     } catch {
@@ -671,7 +678,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>('/api/auth/me'),
         apiFetch<{ orders: OrderRecord[] }>('/api/orders'),
         apiFetch<{ symbols: string[] }>('/api/watchlists'),
-        apiFetch<{ notifications: NotificationItem[] }>('/api/notifications'),
+        apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15'),
         apiFetch<WorkspacePreferences>('/api/workspace/preferences').catch(() => ({} as WorkspacePreferences)),
       ]);
       setUser(meRes.user);
@@ -691,17 +698,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         initialLiveSyncUserRef.current !== meRes.user.id
       ) {
         initialLiveSyncUserRef.current = meRes.user.id;
+        const prevSnapshot = (meRes.accounts || []).map((a) => `${a.id}:${a.balance}`).join('|');
         apiFetch<{ accounts: ConnectedAccount[] }>('/api/deriv/accounts?sync=1')
           .then(async (syncRes) => {
             if (syncRes?.accounts) {
               setAccounts(syncRes.accounts);
-            }
-            const freshMe = await apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>('/api/auth/me').catch(
-              () => null
-            );
-            if (freshMe?.user) {
-              setUser(freshMe.user);
-              if (freshMe.accounts) setAccounts(freshMe.accounts);
+              const nextSnapshot = syncRes.accounts.map((a) => `${a.id}:${a.balance}`).join('|');
+              if (nextSnapshot !== prevSnapshot) {
+                const freshMe = await apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>(
+                  '/api/auth/me'
+                ).catch(() => null);
+                if (freshMe?.user) {
+                  setUser(freshMe.user);
+                  if (freshMe.accounts) setAccounts(freshMe.accounts);
+                }
+              }
             }
           })
           .catch(() => {});
@@ -863,9 +874,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [loginWithToken, setActiveTab, showToast]);
 
   useEffect(() => {
-    fetchPublicData();
+    fetchPublicSettingsOnly();
     refreshAll();
-  }, [fetchPublicData, refreshAll]);
+  }, [fetchPublicSettingsOnly, refreshAll]);
+
+  useEffect(() => {
+    if (!token) return;
+    fetchMarketCatalog();
+  }, [token, fetchMarketCatalog]);
 
   const activeSymbolsSignature = [
     selectedSymbol,
@@ -880,25 +896,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const instrumentsRef = useRef(instruments);
   instrumentsRef.current = instruments;
 
-  // Connect to /ws with auto-reconnect & heartbeat for realtime ticks, exchange_ticks & order/balance/alert events
+  // Connect to /ws only when authenticated, with tab-scoped channels, visibility awareness & auto-reconnect
   useEffect(() => {
+    if (!token) {
+      setWsConnected(false);
+      return;
+    }
+
     let disposed = false;
     let reconnectAttempt = 0;
+    let lastActivityAt = Date.now();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
 
     const sendSubscriptions = (socket: WebSocket | null) => {
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
-      const syms = activeSymbolsSignature.split(',').filter(Boolean);
+      const syms = activeSymbolsRef.current.split(',').filter(Boolean);
       if (syms.length > 0) {
         socket.send(JSON.stringify({ type: 'subscribe_many', symbols: syms }));
       }
+      socket.send(
+        JSON.stringify({
+          type: 'subscribe_channel',
+          channel: 'exchange',
+          enabled: activeTabRef.current === 'exchange',
+        })
+      );
     };
 
     const connect = () => {
       if (disposed) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+      const hiddenParam = document.visibilityState === 'hidden' ? '&hidden=1' : '';
+      const exchangeParam = activeTabRef.current === 'exchange' ? '&exchange=1' : '';
+      const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}${hiddenParam}${exchangeParam}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -908,17 +939,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         reconnectAttempt = 0;
+        lastActivityAt = Date.now();
         setWsConnected(true);
         sendSubscriptions(ws);
-        if (token) {
-          syncPendingPopups().catch(() => {});
-        }
+        syncPendingPopups().catch(() => {});
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (ws.readyState === WebSocket.OPEN && Date.now() - lastActivityAt >= 18000) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
-        }, 20000);
+        }, 25000);
       };
 
       ws.onclose = () => {
@@ -928,7 +958,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pingTimer = null;
         }
         if (!disposed) {
-          const delay = Math.min(6000, 1500 * Math.pow(1.4, Math.min(4, reconnectAttempt++)));
+          const delay = Math.min(12000, 1500 * Math.pow(1.5, Math.min(5, reconnectAttempt++)));
           reconnectTimer = setTimeout(connect, delay);
         }
       };
@@ -938,6 +968,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       ws.onmessage = (ev) => {
+        lastActivityAt = Date.now();
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'ticks_snapshot' && msg.ticks) {
@@ -964,7 +995,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             setLastDerivTickAt(Date.now());
           } else if (msg.type === 'exchange_ticks' && Array.isArray(msg.pairs)) {
-            setExchangePairs(msg.pairs);
+            setExchangePairs((prev) => {
+              const incoming = msg.pairs as Array<{ pair: string; price: number; change24h: number; base?: string; quote?: string; volume24hM?: number; color?: string; sparkline?: number[] }>;
+              if (prev.length === 0 && incoming.length > 0 && incoming[0].sparkline) {
+                return incoming as ExchangePair[];
+              }
+              if (prev.length === 0) return prev;
+              const byPair = new Map(incoming.map((x) => [x.pair, x]));
+              return prev.map((existing) => {
+                const u = byPair.get(existing.pair);
+                if (!u) return existing;
+                const nextPrice = Number(u.price);
+                if (!Number.isFinite(nextPrice)) return existing;
+                return {
+                  ...existing,
+                  price: nextPrice,
+                  change24h: Number.isFinite(Number(u.change24h)) ? Number(u.change24h) : existing.change24h,
+                  sparkline: Array.isArray(u.sparkline)
+                    ? u.sparkline
+                    : [...(existing.sparkline || []).slice(-11), nextPrice],
+                };
+              });
+            });
           } else if (msg.type === 'balance_updated' && msg.data) {
             setUser((prev) =>
               prev
@@ -1024,7 +1076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .catch(() => {});
           } else if (msg.type === 'alert_triggered' && msg.data) {
             showToast(`Alert: ${msg.data.symbol} @ ${msg.data.triggerPrice}`, 'info');
-            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
+            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});
           } else if (msg.type === 'cashier_notification' && msg.data) {
@@ -1053,14 +1105,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             window.dispatchEvent(new CustomEvent('td:mpesa_ledger_updated', { detail: msg.data }));
             window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated', { detail: msg.data }));
-            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
+            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15')
               .then((n) => setNotifications(n.notifications || []))
               .catch(() => {});
           } else if (msg.type === 'pending_withdrawals_updated') {
             window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated', { detail: msg.data }));
-            apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
-              .then((n) => setNotifications(n.notifications || []))
-              .catch(() => {});
           } else if (msg.type === 'quantum_prediction' && msg.data) {
             window.dispatchEvent(new CustomEvent('td:quantum_prediction', { detail: msg.data }));
           }
@@ -1073,14 +1122,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     connect();
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      const hidden = document.visibilityState === 'hidden';
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'visibility', hidden }));
+      }
+      if (!hidden) {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           connect();
         } else {
           sendSubscriptions(wsRef.current);
-          if (token) {
-            syncPendingPopups().catch(() => {});
-          }
+          syncPendingPopups().catch(() => {});
         }
       }
     };
@@ -1090,9 +1141,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         sendSubscriptions(wsRef.current);
       }
-      if (token) {
-        syncPendingPopups(true).catch(() => {});
-      }
+      syncPendingPopups(true).catch(() => {});
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('online', onOnline);
@@ -1110,6 +1159,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
   }, [token, refreshAccounts, showToast, syncPendingPopups]);
+
+  useEffect(() => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(
+      JSON.stringify({
+        type: 'subscribe_channel',
+        channel: 'exchange',
+        enabled: activeTab === 'exchange',
+      })
+    );
+  }, [activeTab, wsConnected]);
 
   const modeAccounts = accounts.filter((a) =>
     accountMode === 'demo' ? Boolean(a.is_virtual) : !a.is_virtual
@@ -1147,9 +1207,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isDbLocked = isTradingModeDbLocked(user, accounts, accountMode, activeConnectedAccount);
 
-  // Direct multiplexed browser Deriv WS live feed when synced/unlocked,
-  // OR simulated mock tick generator when DB is locked by Admin
+  // Direct multiplexed browser Deriv WS live feed when authenticated & unlocked,
+  // OR simulated mock tick generator when authenticated & DB is locked by Admin
   useEffect(() => {
+    if (!token) {
+      try {
+        directWsRef.current?.close();
+      } catch {
+        // ignore
+      }
+      directWsRef.current = null;
+      directSubscribedRef.current.clear();
+      return;
+    }
+
     if (isDbLocked) {
       try {
         directWsRef.current?.close();
@@ -1160,6 +1231,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       directSubscribedRef.current.clear();
 
       const mockTimer = setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
         const syms = activeSymbolsRef.current.split(',').filter(Boolean);
         if (syms.length === 0) return;
         const nowEpoch = Math.floor(Date.now() / 1000);
@@ -1193,13 +1265,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let disposed = false;
+    let directAttempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
 
     const pushSubscriptions = (ws: WebSocket | null) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const baseTop = ['1HZ100V', '1HZ75V', '1HZ50V', '1HZ25V', '1HZ15V', '1HZ10V', 'R_100', 'cryBTCUSD'];
-      const wanted = Array.from(new Set([...activeSymbolsSignature.split(',').filter(Boolean), ...baseTop]));
+      const wanted = Array.from(new Set([...activeSymbolsRef.current.split(',').filter(Boolean), ...baseTop]));
       for (const sym of wanted) {
         if (!directSubscribedRef.current.has(sym)) {
           directSubscribedRef.current.add(sym);
@@ -1208,8 +1281,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
+    const isDocHidden = () => document.visibilityState === 'hidden';
+
     const connectDirect = () => {
-      if (disposed) return;
+      if (disposed || isDocHidden()) return;
       try {
         const ws = new WebSocket(
           `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getClientDerivAppId())}&l=EN&brand=deriv`
@@ -1217,10 +1292,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         directWsRef.current = ws;
 
         ws.onopen = () => {
-          if (disposed) {
+          if (disposed || isDocHidden()) {
             ws.close();
             return;
           }
+          directAttempt = 0;
           directSubscribedRef.current.clear();
           pushSubscriptions(ws);
           if (pingTimer) clearInterval(pingTimer);
@@ -1265,20 +1341,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             clearInterval(pingTimer);
             pingTimer = null;
           }
-          if (!disposed) {
-            reconnectTimer = setTimeout(connectDirect, 3000);
+          if (!disposed && !isDocHidden()) {
+            const delay = Math.min(20000, 3000 * Math.pow(1.5, Math.min(5, directAttempt++)));
+            reconnectTimer = setTimeout(connectDirect, delay);
           }
         };
       } catch {
-        if (!disposed) {
-          reconnectTimer = setTimeout(connectDirect, 4000);
+        if (!disposed && !isDocHidden()) {
+          const delay = Math.min(20000, 3000 * Math.pow(1.5, Math.min(5, directAttempt++)));
+          reconnectTimer = setTimeout(connectDirect, delay);
         }
       }
     };
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        try {
+          directWsRef.current?.close();
+        } catch {
+          // ignore
+        }
+      } else if (!disposed && (!directWsRef.current || directWsRef.current.readyState !== WebSocket.OPEN)) {
+        connectDirect();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
     connectDirect();
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       directSubscribedRef.current.clear();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
@@ -1288,7 +1384,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // ignore
       }
     };
-  }, [isDbLocked]);
+  }, [token, isDbLocked]);
 
   useEffect(() => {
     const syms = activeSymbolsSignature.split(',').filter(Boolean);

@@ -108,6 +108,15 @@ function formatLoginTime(ts?: string | null): string {
   });
 }
 
+function formatBytesCompact(bytes: number): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(3)} GB`;
+}
+
 export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onReturnToSite }) => {
   const { theme, toggleTheme } = useApp();
   const [adminUser, setAdminUser] = useState<{
@@ -340,6 +349,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [pendingReauthAction, setPendingReauthAction] = useState<(() => Promise<void>) | null>(null);
   const [diagnostics, setDiagnostics] = useState<any>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+  const [bwResetting, setBwResetting] = useState(false);
 
   const flash = (msg: string, type: 'ok' | 'err' = 'ok') => {
     setNotice({ msg, type });
@@ -5546,6 +5556,147 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">Deriv App ID: {diagnostics.environment?.derivAppId}</p>
                     </div>
                   </div>
+
+                  {diagnostics.bandwidth && (() => {
+                    const bw = diagnostics.bandwidth;
+                    const totals = bw.totals || {};
+                    const sections = Array.isArray(bw.sectionBreakdown) ? bw.sectionBreakdown : [];
+                    const topEndpoints = Array.isArray(bw.topEndpoints) ? bw.topEndpoints : [];
+                    return (
+                      <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 sm:p-5 space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                              <Activity className="w-4 h-4 text-[#00A878]" /> Application Outbound Bandwidth &amp; Egress
+                            </h2>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Uptime {Math.floor((bw.uptimeSec || 0) / 3600)}h {Math.floor(((bw.uptimeSec || 0) % 3600) / 60)}m · Started{' '}
+                              {bw.startedAt ? new Date(bw.startedAt).toLocaleString() : 'just now'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={bwResetting}
+                            onClick={async () => {
+                              setBwResetting(true);
+                              try {
+                                const nextBw = await adminFetch('/api/admin/bandwidth/reset', { method: 'POST' });
+                                setDiagnostics((prev: any) => (prev ? { ...prev, bandwidth: nextBw } : prev));
+                                flash('Bandwidth telemetry counters reset');
+                              } catch (err) {
+                                flash(err instanceof Error ? err.message : 'Unable to reset bandwidth counters', 'err');
+                              } finally {
+                                setBwResetting(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:border-white/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {bwResetting ? 'Resetting...' : 'Reset Counters'}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">App Wire Egress</p>
+                            <p className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                              {formatBytesCompact(totals.totalWireBytes)}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                              Raw: {formatBytesCompact(totals.totalRawBytes)}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Compression &amp; 304 Savings</p>
+                            <p className="font-mono tabular-nums text-base font-bold text-[#00A878] mt-0.5">
+                              {Number(totals.compressionRatioPct || 0)}% ({formatBytesCompact(totals.bytesSavedByCompression)})
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                              Compressed: {totals.compressedResponses ?? 0} · 304 Hits: {totals.http304Responses ?? 0}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">WebSocket Outbound</p>
+                            <p className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                              {formatBytesCompact(totals.wsBytesOut)}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                              Clients: {bw.activeWsClients ?? 0} · Frames: {totals.wsMessagesOut ?? 0}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Projected Run Rate</p>
+                            <p className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                              {Number(totals.projectedMonthlyGb || 0).toFixed(3)} GB / 30d
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                              Daily: {Number(totals.projectedDailyMb || 0).toFixed(2)} MB/day
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                          <div className="rounded-xl border border-slate-200 dark:border-[#262C3A] overflow-hidden">
+                            <div className="px-3.5 py-2 bg-slate-50 dark:bg-[#0F131A] border-b border-slate-200 dark:border-[#262C3A] font-semibold text-slate-800 dark:text-slate-200">
+                              Egress by Subsystem
+                            </div>
+                            <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
+                              {sections.length === 0 ? (
+                                <p className="p-3 text-slate-500 dark:text-slate-400 text-center">No traffic recorded yet.</p>
+                              ) : (
+                                sections.map((s: any) => (
+                                  <div key={s.section} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{s.section}</span>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {s.requests} reqs/msgs · {s.compressedCount} gzip/br · {s.notModifiedCount} 304
+                                      </p>
+                                    </div>
+                                    <div className="text-right font-mono tabular-nums">
+                                      <span className="font-bold text-slate-900 dark:text-white">{formatBytesCompact(s.wireBytes)}</span>
+                                      {s.rawBytes > s.wireBytes && (
+                                        <p className="text-[10px] text-[#00A878]">from {formatBytesCompact(s.rawBytes)}</p>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-[#262C3A] overflow-hidden">
+                            <div className="px-3.5 py-2 bg-slate-50 dark:bg-[#0F131A] border-b border-slate-200 dark:border-[#262C3A] font-semibold text-slate-800 dark:text-slate-200">
+                              Top HTTP Endpoints (Wire Egress)
+                            </div>
+                            <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
+                              {topEndpoints.length === 0 ? (
+                                <p className="p-3 text-slate-500 dark:text-slate-400 text-center">No HTTP endpoints recorded yet.</p>
+                              ) : (
+                                topEndpoints.map((ep: any) => (
+                                  <div key={ep.path} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">{ep.path}</p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {ep.requests} hits · avg {formatBytesCompact(ep.avgWireBytes)}
+                                      </p>
+                                    </div>
+                                    <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white shrink-0">
+                                      {formatBytesCompact(ep.wireBytes)}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {bw.telemetryNote && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0F131A] border border-slate-200/80 dark:border-[#262C3A] rounded-xl px-3 py-2">
+                            Note: {bw.telemetryNote}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">

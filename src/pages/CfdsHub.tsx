@@ -715,8 +715,10 @@ export const CfdsHub: React.FC = () => {
                 <div className="p-3.5 pb-0">
                   <div className="h-36 sm:h-44 w-full rounded-xl bg-[#07090C] relative overflow-hidden">
                     <img
-                      src="/src/assets/images/mt5_gold_bars_1795009383164.jpg"
+                      src="/src/assets/images/mt5_gold_bars.webp"
                       alt="Precious metals gold bullion"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />

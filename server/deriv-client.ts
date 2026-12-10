@@ -122,6 +122,7 @@ export class DerivWebSocketClient {
   private lastOpenOrderSyncAt = 0;
   private latestTicks = new Map<string, TickData>();
   private latestTickMs = new Map<string, number>();
+  private lastExchangeBroadcastAt = 0;
   private tickHistoryBuffers = new Map<string, number[]>();
   private exchangePairsState = new Map<string, LiveExchangePair>();
   private dbCheckedSymbols = new Set<string>();
@@ -201,13 +202,13 @@ export class DerivWebSocketClient {
     }
   }
 
-  public getDiagnostics() {
+  public getDiagnostics(verbose = false) {
     return {
       connected: this.isConnected,
       endpoint: this.lastWorkingEndpoint || config.derivWsUrl,
       subscribedSymbols: this.subscribedSymbols.size,
       subscribedSymbolsCount: this.subscribedSymbols.size,
-      subscribedSymbolList: Array.from(this.subscribedSymbols),
+      ...(verbose ? { subscribedSymbolList: Array.from(this.subscribedSymbols) } : {}),
       trackedPrices: this.latestTicks.size,
       marketClosedCount: this.marketClosedSymbols.size,
       lastDerivTickAt: this.lastDerivTickAt,
@@ -366,37 +367,42 @@ export class DerivWebSocketClient {
       });
     }
 
-    // Update all 38 Exchange pairs smoothly
-    const updatedPairs: LiveExchangePair[] = [];
-    for (const [pairKey, entry] of this.exchangePairsState.entries()) {
-      const liveCrypto = entry.quote === 'USDT' ? this.latestTicks.get(`cry${entry.base}USD`) : undefined;
-      const dec = entry.price < 0.001 ? 8 : entry.price < 1 ? 5 : 2;
-      let nextPrice = entry.price;
-      if (liveCrypto && liveCrypto.quote > 0) {
-        nextPrice = Number(liveCrypto.quote.toFixed(dec));
-      } else {
-        const delta = (Math.random() - 0.495) * 0.0018;
-        nextPrice = Number(Math.max(1e-8, entry.price * (1 + delta)).toFixed(dec));
+    // Update all 38 Exchange pairs smoothly, throttled to every ~3s and only broadcast when listeners exist
+    if (nowMs - this.lastExchangeBroadcastAt >= 3000) {
+      this.lastExchangeBroadcastAt = nowMs;
+      const updatedPairs: LiveExchangePair[] = [];
+      for (const [pairKey, entry] of this.exchangePairsState.entries()) {
+        const liveCrypto = entry.quote === 'USDT' ? this.latestTicks.get(`cry${entry.base}USD`) : undefined;
+        const dec = entry.price < 0.001 ? 8 : entry.price < 1 ? 5 : 2;
+        let nextPrice = entry.price;
+        if (liveCrypto && liveCrypto.quote > 0) {
+          nextPrice = Number(liveCrypto.quote.toFixed(dec));
+        } else {
+          const delta = (Math.random() - 0.495) * 0.0018;
+          nextPrice = Number(Math.max(1e-8, entry.price * (1 + delta)).toFixed(dec));
+        }
+        const nextSpark = [...entry.sparkline.slice(-11), nextPrice];
+        const nextChange = Number(
+          (entry.change24h + ((nextPrice - entry.price) / (entry.price || 1)) * 100).toFixed(2)
+        );
+        const nextEntry: LiveExchangePair = {
+          ...entry,
+          price: nextPrice,
+          change24h: nextChange,
+          sparkline: nextSpark,
+        };
+        this.exchangePairsState.set(pairKey, nextEntry);
+        updatedPairs.push(nextEntry);
       }
-      const nextSpark = [...entry.sparkline.slice(-19), nextPrice];
-      const nextChange = Number(
-        (entry.change24h + ((nextPrice - entry.price) / (entry.price || 1)) * 100).toFixed(2)
-      );
-      const nextEntry: LiveExchangePair = {
-        ...entry,
-        price: nextPrice,
-        change24h: nextChange,
-        sparkline: nextSpark,
-      };
-      this.exchangePairsState.set(pairKey, nextEntry);
-      updatedPairs.push(nextEntry);
-    }
 
-    for (const fn of this.exchangeTickListeners) {
-      try {
-        fn(updatedPairs);
-      } catch {
-        // ignore
+      if (this.exchangeTickListeners.size > 0) {
+        for (const fn of this.exchangeTickListeners) {
+          try {
+            fn(updatedPairs);
+          } catch {
+            // ignore
+          }
+        }
       }
     }
   }

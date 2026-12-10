@@ -45,33 +45,61 @@ export function sanitizeUiError(err: unknown, fallback = 'Operation temporarily 
   return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
 }
 
+const inflightGetRequests = new Map<string, Promise<unknown>>();
+const CACHEABLE_PUBLIC_GET_RE =
+  /^\/api\/(?:settings\/public|market\/instruments|exchange\/pairs|strategies\/catalog|bots\/strategies|deriv\/contracts-for)\b/;
+
 export async function apiFetch<T = any>(
   path: string,
   options: RequestInit & { skipAuth?: boolean } = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const token = !options.skipAuth ? getStoredToken() : null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  if (!options.skipAuth) {
-    const token = getStoredToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const isPublicCacheableGet = method === 'GET' && Boolean(options.skipAuth) && CACHEABLE_PUBLIC_GET_RE.test(path);
+  const resolvedCache: RequestCache = options.cache ?? (isPublicCacheableGet ? 'default' : 'no-store');
+  const canDedupe = method === 'GET' && !options.signal && resolvedCache !== 'reload';
+  const dedupeKey = canDedupe ? `${token || 'anon'}:${resolvedCache}:${path}` : '';
+
+  if (canDedupe) {
+    const existing = inflightGetRequests.get(dedupeKey);
+    if (existing) {
+      return existing as Promise<T>;
     }
   }
 
-  const resp = await fetch(path, {
-    cache: options.cache ?? 'no-store',
-    ...options,
-    headers,
-  });
+  const execPromise = (async (): Promise<T> => {
+    const resp = await fetch(path, {
+      cache: resolvedCache,
+      ...options,
+      headers,
+    });
 
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`));
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`));
+    }
+    return data as T;
+  })();
+
+  if (canDedupe) {
+    inflightGetRequests.set(dedupeKey, execPromise);
+    execPromise.finally(() => {
+      if (inflightGetRequests.get(dedupeKey) === execPromise) {
+        inflightGetRequests.delete(dedupeKey);
+      }
+    });
   }
-  return data as T;
+
+  return execPromise;
 }
 
 let activeClientDerivAppId = '1089';

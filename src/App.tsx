@@ -1,31 +1,32 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
-import { LandingHero } from './components/LandingHero';
 import { AppShell } from './components/AppShell';
-import { HomeHub } from './pages/HomeHub';
-import { CfdsHub } from './pages/CfdsHub';
-import { ExchangeHub } from './pages/ExchangeHub';
-import { OptionsHub } from './pages/OptionsHub';
-import { PortfolioHub } from './pages/PortfolioHub';
-import { ProfileHub } from './pages/ProfileHub';
-import { MT5TradingView } from './components/mt5/MT5TradingView';
-import { SmartTraderPage } from './pages/SmartTraderPage';
-import { BotBuilderPage } from './pages/BotBuilderPage';
-import { TradingBotsPage } from './pages/TradingBotsPage';
-import { AnalysisToolPage } from './pages/AnalysisToolPage';
-import { BulkTraderPage } from './pages/BulkTraderPage';
-import {
-  RiskCalculatorPage,
-  ReportsPage,
-  NotificationsPage,
-  LearningHubPage,
-} from './pages/ToolsPages';
-import { AdminMISPage } from './pages/AdminMISPage';
 import { DerivCircleLoader } from './components/DerivLoadingModal';
-import { AskAmyModal } from './components/AskAmyModal';
-import { MpesaMessagesModal } from './components/MpesaMessagesModal';
 import { AndroidToastOverlay } from './components/AndroidToastOverlay';
 import { apiFetch, sanitizeUiError } from './lib/api';
+
+const LandingHero = lazy(() => import('./components/LandingHero').then((m) => ({ default: m.LandingHero })));
+const HomeHub = lazy(() => import('./pages/HomeHub').then((m) => ({ default: m.HomeHub })));
+const CfdsHub = lazy(() => import('./pages/CfdsHub').then((m) => ({ default: m.CfdsHub })));
+const ExchangeHub = lazy(() => import('./pages/ExchangeHub').then((m) => ({ default: m.ExchangeHub })));
+const OptionsHub = lazy(() => import('./pages/OptionsHub').then((m) => ({ default: m.OptionsHub })));
+const PortfolioHub = lazy(() => import('./pages/PortfolioHub').then((m) => ({ default: m.PortfolioHub })));
+const ProfileHub = lazy(() => import('./pages/ProfileHub').then((m) => ({ default: m.ProfileHub })));
+const MT5TradingView = lazy(() => import('./components/mt5/MT5TradingView').then((m) => ({ default: m.MT5TradingView })));
+const SmartTraderPage = lazy(() => import('./pages/SmartTraderPage').then((m) => ({ default: m.SmartTraderPage })));
+const BotBuilderPage = lazy(() => import('./pages/BotBuilderPage').then((m) => ({ default: m.BotBuilderPage })));
+const TradingBotsPage = lazy(() => import('./pages/TradingBotsPage').then((m) => ({ default: m.TradingBotsPage })));
+const AnalysisToolPage = lazy(() => import('./pages/AnalysisToolPage').then((m) => ({ default: m.AnalysisToolPage })));
+const BulkTraderPage = lazy(() => import('./pages/BulkTraderPage').then((m) => ({ default: m.BulkTraderPage })));
+const RiskCalculatorPage = lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.RiskCalculatorPage })));
+const ReportsPage = lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.ReportsPage })));
+const NotificationsPage = lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.NotificationsPage })));
+const LearningHubPage = lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.LearningHubPage })));
+const AdminMISPage = lazy(() => import('./pages/AdminMISPage').then((m) => ({ default: m.AdminMISPage })));
+const AskAmyModal = lazy(() => import('./components/AskAmyModal').then((m) => ({ default: m.AskAmyModal })));
+const MpesaMessagesModal = lazy(() =>
+  import('./components/MpesaMessagesModal').then((m) => ({ default: m.MpesaMessagesModal }))
+);
 
 const isIsolatedQuantumHost = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -227,13 +228,15 @@ const MainRouter: React.FC = () => {
 
   if (!quantumHostLocked && (isAdminRoute || adminGateOpen)) {
     return (
-      <AdminMISPage
-        onReturnToSite={() => {
-          window.history.pushState({}, '', '/');
-          setIsAdminRoute(false);
-          setAdminGateOpen(false);
-        }}
-      />
+      <Suspense fallback={<DerivCircleLoader />}>
+        <AdminMISPage
+          onReturnToSite={() => {
+            window.history.pushState({}, '', '/');
+            setIsAdminRoute(false);
+            setAdminGateOpen(false);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -280,13 +283,19 @@ const MainRouter: React.FC = () => {
 
     return (
       <div className="min-h-screen bg-[#0B0E14] text-white flex flex-col">
-        <AnalysisToolPage standalone />
+        <Suspense fallback={<DerivCircleLoader />}>
+          <AnalysisToolPage standalone />
+        </Suspense>
       </div>
     );
   }
 
   if (!user) {
-    return <LandingHero />;
+    return (
+      <Suspense fallback={<div className="min-h-screen w-full bg-[#0B0E14]" />}>
+        <LandingHero />
+      </Suspense>
+    );
   }
 
   const renderTab = () => {
@@ -329,9 +338,13 @@ const MainRouter: React.FC = () => {
   return (
     <>
       {minisiteLoading && <DerivCircleLoader />}
-      <AppShell>{renderTab()}</AppShell>
-      <AskAmyModal />
-      <MpesaMessagesModal />
+      <AppShell>
+        <Suspense fallback={<DerivCircleLoader />}>{renderTab()}</Suspense>
+      </AppShell>
+      <Suspense fallback={null}>
+        <AskAmyModal />
+        <MpesaMessagesModal />
+      </Suspense>
     </>
   );
 };

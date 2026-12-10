@@ -37,7 +37,23 @@ export default defineConfig(() => {
       },
     },
     build: {
-      chunkSizeWarningLimit: 1500,
+      sourcemap: false,
+      cssCodeSplit: true,
+      chunkSizeWarningLimit: 800,
+      rolldownOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/lightweight-charts/')) return 'vendor-charts';
+            if (id.includes('/lucide-react/')) return 'vendor-icons';
+            if (id.includes('/motion/') || id.includes('/framer-motion/')) return 'vendor-motion';
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     server: {
       // Allow Render and reverse-proxy domains when Vite middleware runs

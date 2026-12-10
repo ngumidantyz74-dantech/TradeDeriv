@@ -878,8 +878,10 @@ export const LandingHero: React.FC = () => {
       {/* Full-bleed editorial trader portrait background */}
       <div className="absolute inset-0 z-0">
         <img
-          src="/src/assets/images/hero_trader_portrait_1795009382829.jpg"
+          src="/src/assets/images/hero_trader_portrait.webp"
           alt="Trader using deriv mobile terminal"
+          decoding="async"
+          fetchPriority="high"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover object-center lg:object-[center_20%]"
         />

@@ -140,11 +140,23 @@ export const PortfolioHub: React.FC = () => {
 
   useEffect(() => {
     if (pendingWithdrawals.length === 0) return;
-    const timer = setInterval(() => {
-      void loadPortfolioData();
-    }, 5000);
+    const prevCount = pendingWithdrawals.length;
+    const timer = setInterval(async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const res = await apiFetch<{ requests: any[] }>('/api/cashier/withdraw/pending');
+        const nextList = Array.isArray(res?.requests) ? res.requests : [];
+        setPendingWithdrawals(nextList);
+        if (nextList.length !== prevCount) {
+          void loadPortfolioData();
+          void refreshAll();
+        }
+      } catch {
+        // ignore transient poll failure
+      }
+    }, 10000);
     return () => clearInterval(timer);
-  }, [pendingWithdrawals.length, loadPortfolioData]);
+  }, [pendingWithdrawals.length, loadPortfolioData, refreshAll]);
 
   const {
     mainUsdBal,

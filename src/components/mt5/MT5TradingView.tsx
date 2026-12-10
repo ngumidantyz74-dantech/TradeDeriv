@@ -363,7 +363,7 @@ export const MT5TradingView: React.FC = () => {
         marketClosed?: boolean;
         lastUpdated?: string;
       }>(
-        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=${timeframe}&count=180&mock=${isDbLocked ? '1' : '0'}&_t=${Date.now()}`,
+        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=${timeframe}&count=180&mock=${isDbLocked ? '1' : '0'}`,
         {
           skipAuth: true,
           cache: 'no-store',
@@ -399,8 +399,10 @@ export const MT5TradingView: React.FC = () => {
     initialFitKeyRef.current = '';
 
     loadCandles();
-    const intervalMs = timeframe <= 60 ? 2000 : timeframe <= 900 ? 4000 : 8000;
-    const timer = setInterval(loadCandles, intervalMs);
+    const intervalMs = timeframe <= 60 ? 12000 : timeframe <= 900 ? 20000 : 40000;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') loadCandles();
+    }, intervalMs);
     return () => clearInterval(timer);
   }, [loadCandles, selectedSymbol, timeframe]);
 
@@ -411,7 +413,7 @@ export const MT5TradingView: React.FC = () => {
       return;
     }
     const g = timeframe < 60 ? 60 : timeframe;
-    apiFetch(`/api/intelligence/analyze?symbol=${encodeURIComponent(selectedSymbol)}&granularity=${g}&count=160&_t=${Date.now()}`, {
+    apiFetch(`/api/intelligence/analyze?symbol=${encodeURIComponent(selectedSymbol)}&granularity=${g}&count=160`, {
       skipAuth: true,
       cache: 'no-store',
     })

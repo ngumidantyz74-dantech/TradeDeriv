@@ -1372,8 +1372,10 @@ export const WithdrawSheet: React.FC<{
     if (!open || step !== 'review-pending') return;
     void loadPendingWithdrawals();
     const poll = setInterval(() => {
-      void loadPendingWithdrawals();
-    }, 4500);
+      if (document.visibilityState !== 'hidden') {
+        void loadPendingWithdrawals();
+      }
+    }, 10000);
     const tick = setInterval(() => setNowTs(Date.now()), 1000);
     const onUpdated = () => {
       void loadPendingWithdrawals();

@@ -13,6 +13,7 @@ import { derivWs } from '../deriv-client.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { randomId } from '../crypto.ts';
 import { sendFrozenTradeReminderEmail } from '../billing-email.ts';
+import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 
 const router = Router();
 
@@ -27,14 +28,16 @@ export function invalidateInstrumentsCache(): void {
 }
 
 router.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   next();
 });
 
-router.get('/market/instruments', async (_req, res) => {
+router.get('/market/instruments', async (req, res) => {
   const ticks = derivWs.getAllLatestTicks();
+  const compact = req.query.compact === '1';
+  const sparkLen = req.query.sparkline === '0' ? 0 : compact ? 6 : 12;
 
   if (pool) {
     try {
@@ -125,9 +128,9 @@ router.get('/market/instruments', async (_req, res) => {
           const live = ticks[r.symbol];
           const price = live?.quote ?? r.price ?? 1000;
           const spread = r.spread || 0.15;
-          const liveSpark = derivWs.getSparkline(r.symbol, 24);
-          const sparkline = liveSpark.length >= 2 ? liveSpark : [price];
-          const changePct = liveSpark.length >= 2 ? derivWs.getChangePct(r.symbol) : r.change_pct ?? 0;
+          const liveSpark = sparkLen > 0 ? derivWs.getSparkline(r.symbol, sparkLen) : [];
+          const sparkline = sparkLen === 0 ? undefined : liveSpark.length >= 2 ? liveSpark : [price];
+          const changePct = derivWs.getChangePct(r.symbol) || r.change_pct || 0;
           return {
             symbol: r.symbol,
             display_name: r.display_name,
@@ -140,7 +143,7 @@ router.get('/market/instruments', async (_req, res) => {
             ask: live?.ask ?? Number((price + spread / 2).toFixed(r.pip_size < 0.001 ? 5 : 2)),
             spread,
             change_pct: changePct,
-            sparkline,
+            ...(sparkline !== undefined ? { sparkline } : {}),
           };
         })
         .sort((a, b) => {
@@ -150,7 +153,11 @@ router.get('/market/instruments', async (_req, res) => {
           return a.display_name.localeCompare(b.display_name);
         });
 
-      res.json({ instruments });
+      const bodyStr = JSON.stringify({ instruments });
+      const etag = computeWeakEtag(bodyStr);
+      setPublicCacheHeaders(res, 'public, max-age=10, stale-while-revalidate=20', etag);
+      if (checkNotModified(req, res, etag)) return;
+      res.type('application/json').send(bodyStr);
       return;
     } catch {
       // Fall through to in-memory curated catalog if DB is still waking up
@@ -160,7 +167,7 @@ router.get('/market/instruments', async (_req, res) => {
   const instruments = CURATED_DERIV_INSTRUMENTS.map((inst) => {
     const live = ticks[inst.symbol];
     const price = live?.quote ?? inst.base_price;
-    const sparkline = derivWs.getSparkline(inst.symbol, 24);
+    const sparkline = sparkLen > 0 ? derivWs.getSparkline(inst.symbol, sparkLen) : [];
     return {
       symbol: inst.symbol,
       display_name: inst.display_name,
@@ -173,10 +180,14 @@ router.get('/market/instruments', async (_req, res) => {
       ask: live?.ask ?? Number((price + inst.spread / 2).toFixed(inst.pip_size < 0.001 ? 5 : 2)),
       spread: inst.spread,
       change_pct: derivWs.getChangePct(inst.symbol),
-      sparkline: sparkline.length ? sparkline : [price],
+      ...(sparkLen > 0 ? { sparkline: sparkline.length ? sparkline : [price] } : {}),
     };
   });
-  res.json({ instruments });
+  const bodyStr = JSON.stringify({ instruments });
+  const etag = computeWeakEtag(bodyStr);
+  setPublicCacheHeaders(res, 'public, max-age=10, stale-while-revalidate=20', etag);
+  if (checkNotModified(req, res, etag)) return;
+  res.type('application/json').send(bodyStr);
 });
 
 function buildSimulatedCandles(symbol: string, granularity: number, count: number) {
@@ -344,6 +355,7 @@ router.get('/exchange/pairs', (req, res) => {
   const filter = String(req.query.filter || 'trending').toLowerCase();
   const quote = String(req.query.quote || 'all').toUpperCase();
   const q = String(req.query.q || '').trim().toLowerCase();
+  const sparkLen = req.query.sparkline === '0' ? 0 : req.query.compact === '1' ? 8 : 12;
 
   let items = derivWs.getAllExchangeTickRates();
 
@@ -363,7 +375,15 @@ router.get('/exchange/pairs', (req, res) => {
     items = [...items].sort((a, b) => b.volume24hM - a.volume24hM);
   }
 
-  res.json({ pairs: items });
+  const trimmed = items.map((i) => ({
+    ...i,
+    sparkline: sparkLen === 0 ? [] : i.sparkline.slice(-sparkLen),
+  }));
+  const bodyStr = JSON.stringify({ pairs: trimmed });
+  const etag = computeWeakEtag(bodyStr);
+  setPublicCacheHeaders(res, 'public, max-age=5, stale-while-revalidate=15', etag);
+  if (checkNotModified(req, res, etag)) return;
+  res.type('application/json').send(bodyStr);
 });
 
 router.get('/exchange/orders', requireDb, requireAuth, async (req: AuthRequest, res) => {

@@ -22,6 +22,7 @@ import {
   BOT_MAX_TRADES_PER_RUN,
   BOT_EXECUTION_INTERVAL_MS,
 } from '../bot-engine-service.ts';
+import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 
 const router = Router();
 
@@ -50,7 +51,7 @@ export function invalidateBotStrategiesCache(): void {
 }
 
 router.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   next();
@@ -497,10 +498,17 @@ router.post('/orders/reset-balance', requireDb, requireAuth, async (req: AuthReq
 });
 
 // Bots (No password gate)
-router.get('/bots/strategies', async (_req, res) => {
+router.get('/bots/strategies', async (req, res) => {
+  const sendCachedPayload = (strategies: any[]) => {
+    const bodyStr = JSON.stringify({ strategies });
+    const etag = computeWeakEtag(bodyStr);
+    setPublicCacheHeaders(res, 'public, max-age=300, stale-while-revalidate=600', etag);
+    if (checkNotModified(req, res, etag)) return;
+    res.type('application/json').send(bodyStr);
+  };
+
   if (botStrategiesCache && Date.now() - botStrategiesCachedAt < BOT_STRATEGIES_TTL_MS) {
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
-    res.json({ strategies: botStrategiesCache });
+    sendCachedPayload(botStrategiesCache);
     return;
   }
   if (pool) {
@@ -525,20 +533,19 @@ router.get('/bots/strategies', async (_req, res) => {
       }));
       botStrategiesCache = strategies;
       botStrategiesCachedAt = Date.now();
-      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
-      res.json({ strategies });
+      sendCachedPayload(strategies);
       return;
     } catch {
       // fallback to curated seeded list
     }
   }
-  res.json({
-    strategies: SEEDED_BOT_STRATEGIES.map((s, idx) => ({
+  sendCachedPayload(
+    SEEDED_BOT_STRATEGIES.map((s, idx) => ({
       id: idx + 1,
       ...s,
       is_active: true,
-    })),
-  });
+    }))
+  );
 });
 
 router.get('/bots/settings', requireDb, requireAuth, async (req: AuthRequest, res) => {

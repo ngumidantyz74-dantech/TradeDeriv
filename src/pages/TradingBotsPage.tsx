@@ -83,16 +83,14 @@ export const TradingBotsPage: React.FC = () => {
 
   const loadStrategyLab = useCallback(async () => {
     try {
-      const ts = Date.now();
       const [catRes, userRes, runsRes] = await Promise.all([
-        apiFetch<{ strategies: StrategyDefinition[] }>(`/api/strategies/catalog?_t=${ts}`, {
+        apiFetch<{ strategies: StrategyDefinition[] }>('/api/strategies/catalog', {
           skipAuth: true,
-          cache: 'no-store',
         }),
-        apiFetch<{ strategies: UserStrategyRow[] }>(`/api/strategies/user?_t=${ts}`, { cache: 'no-store' }).catch(
+        apiFetch<{ strategies: UserStrategyRow[] }>('/api/strategies/user', { cache: 'no-store' }).catch(
           () => ({ strategies: [] })
         ),
-        apiFetch<{ runs: any[] }>(`/api/strategies/backtests?_t=${ts}`, { cache: 'no-store' }).catch(() => ({
+        apiFetch<{ runs: any[] }>('/api/strategies/backtests', { cache: 'no-store' }).catch(() => ({
           runs: [],
         })),
       ]);
@@ -105,9 +103,8 @@ export const TradingBotsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    apiFetch<{ strategies: BotStrategy[] }>(`/api/bots/strategies?_t=${Date.now()}`, {
+    apiFetch<{ strategies: BotStrategy[] }>('/api/bots/strategies', {
       skipAuth: true,
-      cache: 'no-store',
     })
       .then((res) => setStrategies(res.strategies || []))
       .catch(() => {});

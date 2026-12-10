@@ -22,12 +22,13 @@ import { buildDerivDarkEmailHtml } from '../deriv-email-template.ts';
 import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
+import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 
 const router = Router();
 const usedStateJtis = new Map<string, number>();
 
 router.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   next();
@@ -1491,12 +1492,16 @@ router.get('/deriv/contracts-for', async (req, res) => {
   try {
     const resp = await derivWs.getContractsFor(symbol, currency);
     const available = resp?.contracts_for?.available || [];
-    res.json({
+    const bodyStr = JSON.stringify({
       symbol,
       currency,
       source: 'deriv_ws',
       available,
     });
+    const etag = computeWeakEtag(bodyStr);
+    setPublicCacheHeaders(res, 'public, max-age=300, stale-while-revalidate=600', etag);
+    if (checkNotModified(req, res, etag)) return;
+    res.type('application/json').send(bodyStr);
   } catch (err) {
     res.status(503).json({
       symbol,

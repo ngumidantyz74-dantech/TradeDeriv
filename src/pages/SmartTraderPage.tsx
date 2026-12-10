@@ -206,7 +206,7 @@ export const SmartTraderPage: React.FC = () => {
     const rid = ++reqIdRef.current;
     try {
       const res = await apiFetch<{ candles: CandleData[] }>(
-        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}&_t=${Date.now()}`,
+        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}`,
         { skipAuth: true, cache: 'no-store' }
       );
       if (reqIdRef.current !== rid) return;
@@ -221,7 +221,9 @@ export const SmartTraderPage: React.FC = () => {
   useEffect(() => {
     setCandles([]);
     loadCandles();
-    const timer = setInterval(loadCandles, 3000);
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') loadCandles();
+    }, 12000);
     return () => clearInterval(timer);
   }, [loadCandles]);
 

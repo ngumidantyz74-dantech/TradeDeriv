@@ -668,7 +668,7 @@ export const BotBuilderPage: React.FC = () => {
     pollStatus();
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') pollStatus();
-    }, isBotRunning ? 4000 : 25000);
+    }, isBotRunning ? 5000 : 30000);
     return () => clearInterval(timer);
   }, [pollStatus, isBotRunning]);
 
@@ -689,7 +689,7 @@ export const BotBuilderPage: React.FC = () => {
     let active = true;
     const load = () => {
       apiFetch<{ candles: CandleData[] }>(
-        `/api/market/candles?symbol=${encodeURIComponent(symbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}&_t=${Date.now()}`,
+        `/api/market/candles?symbol=${encodeURIComponent(symbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}`,
         { skipAuth: true, cache: 'no-store' }
       )
         .then((res) => {
@@ -700,7 +700,7 @@ export const BotBuilderPage: React.FC = () => {
     load();
     const id = setInterval(() => {
       if (document.visibilityState !== 'hidden') load();
-    }, 3000);
+    }, 12000);
     return () => {
       active = false;
       clearInterval(id);

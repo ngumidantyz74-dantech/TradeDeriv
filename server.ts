@@ -43,6 +43,14 @@ import ordersRoutes from './server/routes/orders.ts';
 import adminRoutes from './server/routes/admin.ts';
 import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/intelligence.ts';
 import quantumRoutes from './server/routes/quantum.ts';
+import {
+  compressionAndBandwidthMiddleware,
+  bandwidthMonitor,
+  computeWeakEtag,
+  setPublicCacheHeaders,
+  checkNotModified,
+  registerWsClientCountProvider,
+} from './server/bandwidth-monitor.ts';
 
 async function bootstrapServer() {
   // Ensure database schema is ready, recover interrupted bot runs, and run initial 24h log retention pruning
@@ -357,6 +365,7 @@ async function bootstrapServer() {
       credentials: true,
     })(req, res, next);
   });
+  app.use(compressionAndBandwidthMiddleware);
   app.use(express.json({ limit: '25mb' }));
 
   // Host-aware robots.txt & sitemap.xml so search crawlers index the right host routes
@@ -443,19 +452,20 @@ async function bootstrapServer() {
   app.use('/api/cashier/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
 
   // Health & Public Settings
-  app.get('/api/health', async (_req, res) => {
+  app.get('/api/health', async (req, res) => {
     const database = await checkDatabaseHealth();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       status: 'ok',
       service: 'DERIV',
       database,
-      deriv: derivWs.getDiagnostics(),
+      deriv: derivWs.getDiagnostics(req.query.verbose === '1'),
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.get('/api/settings/public', async (_req, res) => {
+  app.get('/api/settings/public', async (req, res) => {
     const isQuantum = Boolean(res.locals.isQuantumHost);
     const mainSiteUrl = isQuantum ? getMainSitePublicUrl() : '';
     const defaultGlobal = {
@@ -472,6 +482,15 @@ async function bootstrapServer() {
       referralLink: 'https://t.deriv.link?t=FSDRTFVTSKPA',
       referralCode: 'VNMH2VHBRTFN',
       affiliateTierRate: 30.0,
+    };
+
+    const sendPublicSettings = (payload: Record<string, unknown>) => {
+      const jsonStr = JSON.stringify(payload);
+      const etag = computeWeakEtag(jsonStr);
+      res.vary('Host');
+      setPublicCacheHeaders(res, 'public, max-age=15, must-revalidate', etag);
+      if (checkNotModified(req, res, etag)) return;
+      res.type('application/json').send(jsonStr);
     };
 
     if (pool) {
@@ -492,9 +511,7 @@ async function bootstrapServer() {
               mainSiteUrl,
             }
           : global;
-        res.vary('Host');
-        res.setHeader('Cache-Control', 'no-store, max-age=0');
-        res.json({
+        sendPublicSettings({
           branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
           global: safeGlobal,
           announcements: isQuantum ? [] : announcements.items || [],
@@ -516,9 +533,7 @@ async function bootstrapServer() {
     const global = getCachedSetting('global', defaultGlobal);
     const announcements = getCachedSetting<{ items?: any[] }>('announcements', { items: [] });
     const comm = getCachedSetting<any>('commissions', {});
-    res.vary('Host');
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
-    res.json({
+    sendPublicSettings({
       branding: isQuantum ? { appName: 'Quantum Analyser' } : branding,
       global: isQuantum
         ? {
@@ -590,13 +605,57 @@ async function bootstrapServer() {
       done(true);
     },
   });
-  const clientSubscriptions = new Map<WebSocket, { userId: number | null; symbols: Set<string> }>();
+  const clientSubscriptions = new Map<
+    WebSocket,
+    {
+      userId: number | null;
+      isQuantumHost: boolean;
+      hidden: boolean;
+      subscribedExchange: boolean;
+      symbols: Set<string>;
+    }
+  >();
+  registerWsClientCountProvider(() => clientSubscriptions.size);
+
+  const sendWsTracked = (sock: WebSocket, type: string, payloadStr: string) => {
+    if (sock.readyState !== WebSocket.OPEN) return;
+    if (sock.bufferedAmount > 512 * 1024) return;
+    sock.send(payloadStr);
+    bandwidthMonitor.recordWsOutbound(type, Buffer.byteLength(payloadStr));
+  };
+
+  const buildScopedTicksSnapshot = (symbols: Set<string>) => {
+    const out: Record<string, any> = {};
+    for (const sym of symbols) {
+      const t = derivWs.getLatestTick(sym);
+      if (t) out[sym] = t;
+    }
+    return out;
+  };
+
+  const buildCompactExchangePayload = (
+    pairs = derivWs.getAllExchangeTickRates()
+  ) =>
+    JSON.stringify({
+      type: 'exchange_ticks',
+      pairs: pairs.map((p) => ({
+        pair: p.pair,
+        price: p.price,
+        change24h: p.change24h,
+      })),
+    });
 
   wss.on('connection', (socket, req) => {
     let userId: number | null = null;
+    let hidden = false;
+    let subscribedExchange = false;
+    const hostRes = resolveValidatedRequestHost(req);
+    const connIsQuantum = Boolean(hostRes.valid && hostRes.host && isQuantumHost(hostRes.host));
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
       const token = url.searchParams.get('token');
+      hidden = url.searchParams.get('hidden') === '1';
+      subscribedExchange = !connIsQuantum && url.searchParams.get('exchange') === '1';
       if (token) {
         const decoded = jwt.verify(token, config.jwtSecret) as { id: number };
         userId = decoded.id;
@@ -607,7 +666,10 @@ async function bootstrapServer() {
 
     const state = {
       userId,
-      symbols: new Set<string>(['1HZ100V', '1HZ15V', '1HZ10V', '1HZ25V', '1HZ75V', 'R_100', 'cryBTCUSD']),
+      isQuantumHost: connIsQuantum,
+      hidden,
+      subscribedExchange,
+      symbols: new Set<string>(['1HZ100V']),
     };
     clientSubscriptions.set(socket, state);
 
@@ -618,25 +680,62 @@ async function bootstrapServer() {
         [userId]
       )
         .then((rows) => {
+          const addedTicks: Record<string, any> = {};
           for (const r of rows) {
-            if (r.symbol) {
+            if (r.symbol && !state.symbols.has(r.symbol)) {
               state.symbols.add(r.symbol);
               derivWs.ensureSymbolSubscribed(r.symbol).catch(() => {});
+              const t = derivWs.getLatestTick(r.symbol);
+              if (t) addedTicks[r.symbol] = t;
             }
+          }
+          if (!state.hidden && Object.keys(addedTicks).length > 0) {
+            sendWsTracked(socket, 'ticks_snapshot', JSON.stringify({ type: 'ticks_snapshot', ticks: addedTicks }));
           }
         })
         .catch(() => {});
     }
 
-    // Send initial price snapshot
-    socket.send(JSON.stringify({ type: 'ticks_snapshot', ticks: derivWs.getAllLatestTicks() }));
+    // Send scoped initial price snapshot (active symbols only instead of all 105 instruments)
+    if (!state.hidden) {
+      sendWsTracked(
+        socket,
+        'ticks_snapshot',
+        JSON.stringify({ type: 'ticks_snapshot', ticks: buildScopedTicksSnapshot(state.symbols) })
+      );
+      if (state.subscribedExchange) {
+        sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
+      }
+    }
 
     socket.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
         if (msg.type === 'ping') {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          sendWsTracked(socket, 'pong', JSON.stringify({ type: 'pong', ts: Date.now() }));
+          return;
+        }
+        if (msg.type === 'visibility') {
+          const wasHidden = state.hidden;
+          state.hidden = Boolean(msg.hidden);
+          if (wasHidden && !state.hidden) {
+            sendWsTracked(
+              socket,
+              'ticks_snapshot',
+              JSON.stringify({ type: 'ticks_snapshot', ticks: buildScopedTicksSnapshot(state.symbols) })
+            );
+            if (state.subscribedExchange) {
+              sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
+            }
+          }
+          return;
+        }
+        if (msg.type === 'subscribe_channel' && msg.channel === 'exchange') {
+          const nextEnabled = !state.isQuantumHost && Boolean(msg.enabled);
+          const turningOn = nextEnabled && !state.subscribedExchange;
+          state.subscribedExchange = nextEnabled;
+          if (turningOn && !state.hidden) {
+            sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
           }
           return;
         }
@@ -645,16 +744,25 @@ async function bootstrapServer() {
           state.symbols.add(sym);
           derivWs.ensureSymbolSubscribed(sym).catch(() => {});
           const latest = derivWs.getLatestTick(sym);
-          if (latest && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'tick', tick: latest }));
+          if (latest && !state.hidden) {
+            sendWsTracked(socket, 'tick', JSON.stringify({ type: 'tick', tick: latest }));
           }
         }
         if (msg.type === 'subscribe_many' && Array.isArray(msg.symbols)) {
+          const addedTicks: Record<string, any> = {};
           for (const rawSym of msg.symbols) {
             const sym = String(rawSym || '').trim();
             if (!sym) continue;
+            const isNew = !state.symbols.has(sym);
             state.symbols.add(sym);
             derivWs.ensureSymbolSubscribed(sym).catch(() => {});
+            if (isNew && !state.hidden) {
+              const latest = derivWs.getLatestTick(sym);
+              if (latest) addedTicks[sym] = latest;
+            }
+          }
+          if (Object.keys(addedTicks).length > 0) {
+            sendWsTracked(socket, 'ticks_snapshot', JSON.stringify({ type: 'ticks_snapshot', ticks: addedTicks }));
           }
         }
         if (msg.type === 'unsubscribe' && msg.symbol) {
@@ -674,17 +782,17 @@ async function bootstrapServer() {
     evaluateSmartAlertsForTick(tick).catch(() => {});
     const payload = JSON.stringify({ type: 'tick', tick });
     for (const [sock, state] of clientSubscriptions.entries()) {
-      if (sock.readyState === WebSocket.OPEN && state.symbols.has(tick.symbol)) {
-        sock.send(payload);
+      if (!state.hidden && state.symbols.has(tick.symbol)) {
+        sendWsTracked(sock, 'tick', payload);
       }
     }
   });
 
   derivWs.onExchangeTick((pairs) => {
-    const payload = JSON.stringify({ type: 'exchange_ticks', pairs });
-    for (const [sock] of clientSubscriptions.entries()) {
-      if (sock.readyState === WebSocket.OPEN) {
-        sock.send(payload);
+    const payload = buildCompactExchangePayload(pairs);
+    for (const [sock, state] of clientSubscriptions.entries()) {
+      if (!state.hidden && state.subscribedExchange && !state.isQuantumHost) {
+        sendWsTracked(sock, 'exchange_ticks', payload);
       }
     }
   });
@@ -692,8 +800,8 @@ async function bootstrapServer() {
   derivWs.onUserEvent((targetUserId, event, data) => {
     const payload = JSON.stringify({ type: event, data });
     for (const [sock, state] of clientSubscriptions.entries()) {
-      if (sock.readyState === WebSocket.OPEN && state.userId === targetUserId) {
-        sock.send(payload);
+      if (state.userId === targetUserId) {
+        sendWsTracked(sock, event, payload);
       }
     }
   });
@@ -703,19 +811,41 @@ async function bootstrapServer() {
   const distIndexPath = path.join(distPath, 'index.html');
   if (config.nodeEnv === 'production' && fs.existsSync(distIndexPath)) {
     const cachedDistIndexHtml = fs.readFileSync(distIndexPath, 'utf8');
+    const cachedQuantumIndexHtml = injectQuantumHtmlMeta(cachedDistIndexHtml, true);
+    const mainHtmlEtag = computeWeakEtag(cachedDistIndexHtml);
+    const quantumHtmlEtag = computeWeakEtag(cachedQuantumIndexHtml);
+
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'API endpoint not found' });
     });
 
-    app.use(express.static(distPath, { index: false }));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          const rel = path.relative(distPath, filePath).replace(/\\/g, '/');
+          if (rel.startsWith('assets/') && /\.(?:js|mjs|css|webp|woff2?|png|jpg|jpeg|svg)$/i.test(rel)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
-      if (/\.(?:js|mjs|css|map|svg|png|jpg|jpeg|webp|ico|woff2?|json|xml|txt)$/i.test(req.path)) {
+      if (/\.(?:js|mjs|css|map|svg|png|jpg|jpeg|webp|ico|woff2?|mp3|json|xml|txt)$/i.test(req.path)) {
         res.status(404).send('Not Found');
         return;
       }
+      const isQ = Boolean(res.locals.isQuantumHost);
+      const html = isQ ? cachedQuantumIndexHtml : cachedDistIndexHtml;
+      const etag = isQ ? quantumHtmlEtag : mainHtmlEtag;
       res.vary('Host');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.type('text/html').send(injectQuantumHtmlMeta(cachedDistIndexHtml, Boolean(res.locals.isQuantumHost)));
+      setPublicCacheHeaders(res, 'no-cache, must-revalidate', etag);
+      if (checkNotModified(req, res, etag)) return;
+      res.type('text/html').send(html);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');

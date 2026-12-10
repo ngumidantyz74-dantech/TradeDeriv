@@ -405,7 +405,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
     const rid = ++candleReqIdRef.current;
     try {
       const res = await apiFetch<{ candles: CandleData[] }>(
-        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}&_t=${Date.now()}`,
+        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&granularity=60&count=120&mock=${isDbLocked ? '1' : '0'}`,
         { skipAuth: true, cache: 'no-store' }
       );
       if (candleReqIdRef.current !== rid) return;
@@ -427,7 +427,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
     loadCandles();
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') loadCandles();
-    }, 5000);
+    }, 15000);
     return () => clearInterval(timer);
   }, [loadCandles]);
 
@@ -583,7 +583,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
   const loadDetailsAnalytics = useCallback(async () => {
     try {
       const res = await apiFetch<any>(
-        `/api/intelligence/analyze?symbol=${encodeURIComponent(selectedSymbol)}&granularity=300&count=120&_t=${Date.now()}`,
+        `/api/intelligence/analyze?symbol=${encodeURIComponent(selectedSymbol)}&granularity=300&count=120`,
         { skipAuth: true, cache: 'no-store' }
       );
       setAnalyzeSnapshot(res);
