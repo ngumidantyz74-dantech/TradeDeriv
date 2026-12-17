@@ -51,6 +51,7 @@ import {
   checkNotModified,
   registerWsClientCountProvider,
 } from './server/bandwidth-monitor.ts';
+import { parseCookies, USER_SESSION_COOKIE } from './server/middleware/auth.ts';
 
 async function bootstrapServer() {
   // Ensure database schema is ready, recover interrupted bot runs, and run initial 24h log retention pruning
@@ -150,7 +151,7 @@ async function bootstrapServer() {
         return true;
       }
 
-      if (isLoopbackOrPrivateHost(originHostname) || originHostname.endsWith('.run.app')) {
+      if (isLoopbackOrPrivateHost(originHostname)) {
         return true;
       }
       return false;
@@ -317,7 +318,21 @@ async function bootstrapServer() {
 
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          mediaSrc: ["'self'", 'blob:'],
+          connectSrc: ["'self'", 'https:', 'wss:'],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'", 'https://auth.deriv.com', 'https://oauth.deriv.com'],
+        },
+      },
       crossOriginEmbedderPolicy: false,
       crossOriginOpenerPolicy: false,
       crossOriginResourcePolicy: false,
@@ -325,6 +340,11 @@ async function bootstrapServer() {
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     })
   );
+
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    next();
+  });
 
   // Validate request Host / X-Forwarded-Host and enforce strict host allowlist before CORS & routing
   app.use((req, res, next) => {
@@ -450,6 +470,17 @@ async function bootstrapServer() {
   app.use('/api/quantum/scan', createSlidingRateLimiter(60 * 1000, 120, 'quantum_scan'));
   app.use('/api/deriv/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
   app.use('/api/cashier/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
+  app.use('/api/cashier/deposit', createSlidingRateLimiter(15 * 60 * 1000, 30, 'cashier_deposit'));
+  app.use('/api/cashier/withdraw', createSlidingRateLimiter(15 * 60 * 1000, 30, 'cashier_withdraw'));
+  app.use('/api/cashier/withdraw/request-code', createSlidingRateLimiter(15 * 60 * 1000, 12, 'cashier_withdraw_code'));
+  app.use('/api/cashier/withdraw/verify-code', createSlidingRateLimiter(15 * 60 * 1000, 20, 'cashier_withdraw_verify'));
+  app.use('/api/cashier/transfer', createSlidingRateLimiter(60 * 1000, 40, 'cashier_transfer'));
+  app.use('/api/cashier/paymentagent/withdraw', createSlidingRateLimiter(15 * 60 * 1000, 20, 'cashier_pa_withdraw'));
+  app.use('/api/exchange/order', createSlidingRateLimiter(60 * 1000, 60, 'exchange_order'));
+  app.use('/api/orders', createSlidingRateLimiter(60 * 1000, 120, 'orders_api'));
+  app.use('/api/trade/execute', createSlidingRateLimiter(60 * 1000, 90, 'trade_execute'));
+  app.use('/api/intelligence/copilot', createSlidingRateLimiter(60 * 1000, 30, 'ai_copilot'));
+  app.use('/api/support/amy', createSlidingRateLimiter(60 * 1000, 30, 'ai_amy'));
 
   // Health & Public Settings
   app.get('/api/health', async (req, res) => {
@@ -584,10 +615,11 @@ async function bootstrapServer() {
     next();
   });
 
-  // Realtime WebSocket /ws with validated Host allowlist & host-scoped Origin verification
+  // Realtime WebSocket /ws with validated Host allowlist, payload cap & host-scoped Origin verification
   const wss = new WebSocketServer({
     server,
     path: '/ws',
+    maxPayload: 64 * 1024,
     verifyClient: (info, done) => {
       const hostRes = resolveValidatedRequestHost(info.req);
       if (!hostRes.valid || !hostRes.host) {
@@ -653,7 +685,8 @@ async function bootstrapServer() {
     const connIsQuantum = Boolean(hostRes.valid && hostRes.host && isQuantumHost(hostRes.host));
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
-      const token = url.searchParams.get('token');
+      const cookies = parseCookies(req.headers.cookie);
+      const token = cookies[USER_SESSION_COOKIE] || url.searchParams.get('token');
       hidden = url.searchParams.get('hidden') === '1';
       subscribedExchange = !connIsQuantum && url.searchParams.get('exchange') === '1';
       if (token) {
@@ -750,9 +783,9 @@ async function bootstrapServer() {
         }
         if (msg.type === 'subscribe_many' && Array.isArray(msg.symbols)) {
           const addedTicks: Record<string, any> = {};
-          for (const rawSym of msg.symbols) {
+          for (const rawSym of msg.symbols.slice(0, 50)) {
             const sym = String(rawSym || '').trim();
-            if (!sym) continue;
+            if (!sym || state.symbols.size >= 80) continue;
             const isNew = !state.symbols.has(sym);
             state.symbols.add(sym);
             derivWs.ensureSymbolSubscribed(sym).catch(() => {});

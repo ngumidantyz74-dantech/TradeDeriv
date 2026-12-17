@@ -12,6 +12,7 @@ import {
 } from '../deriv-email-template.ts';
 import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
+import { parseBoundedInt } from '../validation.ts';
 import {
   buildPhoneCandidates,
   calculateMpesaFeeKsh,
@@ -608,8 +609,8 @@ router.get('/cashier/transactions', requireDb, requireAuth, async (req: AuthRequ
   await processDuePendingWithdrawals(req.user!.id).catch(() => {});
   const txType = typeof req.query.tx_type === 'string' ? req.query.tx_type.toLowerCase() : '';
   const mode = req.query.accountMode === 'real' ? 'real' : req.query.accountMode === 'demo' ? 'demo' : '';
-  const limit = Math.min(150, Math.max(1, Number(req.query.limit || 40)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 40, 1, 150);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const clauses = ['user_id = $1'];
   const params: any[] = [req.user!.id];
   if (mode) {

@@ -1,13 +1,79 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Request } from 'express';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
-const derivedFallbackSecret = crypto
-  .createHash('sha256')
-  .update(process.env.APP_URL || process.env.FRONTEND_URL || process.cwd() || 'tradederiv-dev-secret')
-  .digest('hex');
+interface RuntimeSecrets {
+  jwtSecret: string;
+  botGateJwtSecret: string;
+  tokenEncryptionKey: string;
+}
+
+function loadOrCreateRuntimeSecrets(): RuntimeSecrets {
+  const needsJwt = !process.env.JWT_SECRET;
+  const needsBot = !process.env.BOT_GATE_JWT_SECRET;
+  const needsEnc = !process.env.TOKEN_ENCRYPTION_KEY;
+  if (!needsJwt && !needsBot && !needsEnc) {
+    return {
+      jwtSecret: process.env.JWT_SECRET!,
+      botGateJwtSecret: process.env.BOT_GATE_JWT_SECRET!,
+      tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY!,
+    };
+  }
+
+  const baseDir = process.env.PGLITE_DATA_DIR
+    ? path.resolve(process.env.PGLITE_DATA_DIR)
+    : path.resolve(process.cwd(), 'data');
+  const secretsFile = path.join(baseDir, '.runtime-secrets.json');
+
+  let stored: Partial<RuntimeSecrets> = {};
+  try {
+    if (fs.existsSync(secretsFile)) {
+      const parsed = JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        stored = parsed;
+      }
+    }
+  } catch {
+    stored = {};
+  }
+
+  let updated = false;
+  const validHex = (v: unknown) => typeof v === 'string' && v.length >= 48;
+
+  if (!validHex(stored.jwtSecret)) {
+    stored.jwtSecret = `td_jwt_${crypto.randomBytes(32).toString('hex')}`;
+    updated = true;
+  }
+  if (!validHex(stored.botGateJwtSecret)) {
+    stored.botGateJwtSecret = `td_bot_${crypto.randomBytes(32).toString('hex')}`;
+    updated = true;
+  }
+  if (!validHex(stored.tokenEncryptionKey)) {
+    stored.tokenEncryptionKey = crypto.randomBytes(32).toString('hex');
+    updated = true;
+  }
+
+  if (updated) {
+    try {
+      fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(secretsFile, JSON.stringify(stored, null, 2), { mode: 0o600 });
+    } catch {
+      // Ephemeral memory fallback if filesystem is read-only
+    }
+  }
+
+  return {
+    jwtSecret: process.env.JWT_SECRET || stored.jwtSecret!,
+    botGateJwtSecret: process.env.BOT_GATE_JWT_SECRET || stored.botGateJwtSecret!,
+    tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || stored.tokenEncryptionKey!,
+  };
+}
+
+const runtimeSecrets = loadOrCreateRuntimeSecrets();
 
 const rawQuantumDomain = (process.env.QUANTUM_DOMAIN || 'dqianalyser.site')
   .trim()
@@ -46,9 +112,9 @@ export const config = {
     process.env.RENDER_EXTERNAL_URL ||
     'http://localhost:3000'
   ).replace(/\/+$/, ''),
-  jwtSecret: process.env.JWT_SECRET || `td_jwt_${derivedFallbackSecret}`,
-  botGateJwtSecret: process.env.BOT_GATE_JWT_SECRET || `td_bot_${derivedFallbackSecret}`,
-  tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || derivedFallbackSecret,
+  jwtSecret: runtimeSecrets.jwtSecret,
+  botGateJwtSecret: runtimeSecrets.botGateJwtSecret,
+  tokenEncryptionKey: runtimeSecrets.tokenEncryptionKey,
   adminPrivateSlug: (process.env.ADMIN_PRIVATE_SLUG || 'pf-ops-9482').replace(/^\/+/, ''),
   adminBootstrapEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
   adminBootstrapPassword: (process.env.ADMIN_PASSWORD || '').trim(),
@@ -172,8 +238,8 @@ export function isApprovedRequestHost(hostname?: string | null, reqPath = '/'): 
   if (reqPath === '/api/health' && isLoopbackOrPrivateHost(h)) {
     return true;
   }
-  // Allow loopback/private and Cloud Run / AI Studio preview hosts
-  if (isLoopbackOrPrivateHost(h) || h.endsWith('.run.app')) {
+  // Allow loopback/private hosts
+  if (isLoopbackOrPrivateHost(h)) {
     return true;
   }
   return false;
@@ -301,7 +367,7 @@ export function getDerivRedirectUri(req?: Request, explicitOrigin?: string): str
   if (explicitOrigin && !isLocalOrPlaceholderUrl(explicitOrigin)) {
     try {
       const u = new URL(explicitOrigin);
-      if (isMainSiteHost(u.hostname) || u.hostname.endsWith('.run.app')) {
+      if (isMainSiteHost(u.hostname)) {
         return `${u.origin.replace(/\/+$/, '')}/api/deriv/oauth/callback`;
       }
     } catch {

@@ -164,7 +164,8 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [token, setToken] = useState<string | null>(() => getStoredToken());
+  const [token, setToken] = useState<string | null>(null);
+  const sessionActiveRef = useRef<boolean>(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [accountMode, setAccountMode] = useState<'real' | 'demo'>('demo');
@@ -407,7 +408,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         scheduledPopupKeysRef.current.delete(k);
       }
 
-      if (getStoredToken()) {
+      if (sessionActiveRef.current) {
         if (target.ledgerId && Number.isFinite(Number(target.ledgerId)) && Number(target.ledgerId) > 0) {
           apiFetch(`/api/cashier/mpesa/popups/${Number(target.ledgerId)}/dismiss`, {
             method: 'POST',
@@ -572,7 +573,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncPendingPopups = useCallback(
     async (force = false) => {
-      if (!getStoredToken()) return;
+      if (!sessionActiveRef.current) return;
       const now = Date.now();
       if (!force && now - lastPendingSyncAtRef.current < 2500) {
         return;
@@ -647,7 +648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshOrders = useCallback(async () => {
-    if (!getStoredToken()) return;
+    if (!sessionActiveRef.current) return;
     try {
       const res = await apiFetch<{ orders: OrderRecord[] }>('/api/orders');
       setOrders(res.orders || []);
@@ -657,7 +658,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshAccounts = useCallback(async (sync = false) => {
-    if (!getStoredToken()) return;
+    if (!sessionActiveRef.current) return;
     try {
       const res = await apiFetch<{ accounts: ConnectedAccount[] }>(`/api/deriv/accounts${sync ? '?sync=1' : ''}`);
       setAccounts(res.accounts || []);
@@ -667,22 +668,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const jwt = getStoredToken();
-    if (!jwt) {
-      setUser(null);
-      setLoadingAuth(false);
-      return;
-    }
     try {
-      const [meRes, ordRes, wlRes, notifRes, prefRes] = await Promise.all([
-        apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>('/api/auth/me'),
+      const meRes = await apiFetch<{ user: UserProfile; accounts: ConnectedAccount[] }>('/api/auth/me');
+      if (!meRes?.user) {
+        sessionActiveRef.current = false;
+        setToken(null);
+        setUser(null);
+        setLoadingAuth(false);
+        return;
+      }
+      sessionActiveRef.current = true;
+      setToken('session');
+      setUser(meRes.user);
+      setAccounts(meRes.accounts || []);
+
+      const [ordRes, wlRes, notifRes, prefRes] = await Promise.all([
         apiFetch<{ orders: OrderRecord[] }>('/api/orders'),
         apiFetch<{ symbols: string[] }>('/api/watchlists'),
         apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15'),
         apiFetch<WorkspacePreferences>('/api/workspace/preferences').catch(() => ({} as WorkspacePreferences)),
       ]);
-      setUser(meRes.user);
-      setAccounts(meRes.accounts || []);
       setOrders(ordRes.orders || []);
       setWatchlist(wlRes.symbols || []);
       setNotifications(notifRes.notifications || []);
@@ -719,6 +724,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } catch {
       setStoredToken(null);
+      sessionActiveRef.current = false;
       setToken(null);
       setUser(null);
     } finally {
@@ -732,7 +738,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       chartDrawings: patch.chartDrawings !== undefined ? patch.chartDrawings : prev.chartDrawings,
       chartIndicators: patch.chartIndicators !== undefined ? patch.chartIndicators : prev.chartIndicators,
     }));
-    if (!getStoredToken()) return;
+    if (!sessionActiveRef.current) return;
     try {
       await apiFetch('/api/workspace/preferences', {
         method: 'PUT',
@@ -759,10 +765,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const loginWithToken = useCallback(
-    async (jwt: string) => {
+    async (_sessionSentinel?: string) => {
       clearLegacySessionCaches();
-      setStoredToken(jwt);
-      setToken(jwt);
+      setStoredToken(null);
+      sessionActiveRef.current = true;
+      setToken('session');
       await refreshAll();
     },
     [clearLegacySessionCaches, refreshAll]
@@ -779,6 +786,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastPendingSyncAtRef.current = 0;
     clearLegacySessionCaches();
     setStoredToken(null);
+    sessionActiveRef.current = false;
     setToken(null);
     setUser(null);
     setAccounts([]);
@@ -789,30 +797,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveCfdBucket('mt5_standard');
     setActiveConnectedAccountId(null);
     setActiveTab('home');
+    apiFetch('/api/auth/logout', { method: 'POST', skipAuth: true }).catch(() => {});
   }, [clearLegacySessionCaches, clearPendingDelayedToasts, dismissToast, setActiveTab]);
 
-  // Capture oauth_token in URL hash or query after Deriv OAuth2 redirect
+  // Clean up OAuth redirect hash fragments and scrub any legacy URL parameters
   useEffect(() => {
     const hash = window.location.hash || '';
-    const search = window.location.search || '';
-    const queryPart = hash.includes('oauth_token=')
-      ? hash.split('?')[1] || ''
-      : search.includes('oauth_token=')
-        ? search.replace(/^\?/, '')
-        : '';
-    if (queryPart) {
-      const params = new URLSearchParams(queryPart);
-      const oauthToken = params.get('oauth_token');
-      const tab = params.get('tab') as NavTab | null;
-      if (oauthToken) {
-        loginWithToken(oauthToken).then(() => {
-          if (tab) setActiveTab(tab);
-          window.history.replaceState({}, '', '/');
-          showToast('Signed in via DERIV OAuth2', 'success');
-        });
-      }
+    if (hash === '#tab=home' || hash.includes('tab=home')) {
+      setActiveTab('home');
+      window.history.replaceState({}, '', window.location.pathname || '/');
     }
-  }, [loginWithToken, setActiveTab, showToast]);
+  }, [setActiveTab]);
 
   // Consume deep link query params (?tab=bot-builder&quantum=...) cleanly without exposing Quantum UI inside main site
   useEffect(() => {
@@ -860,8 +855,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
-      if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.token) {
-        loginWithToken(event.data.token).then(() => {
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        loginWithToken('session').then(() => {
           setActiveTab('home');
           showToast('DERIV account synced successfully', 'success');
         });
@@ -929,7 +924,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const hiddenParam = document.visibilityState === 'hidden' ? '&hidden=1' : '';
       const exchangeParam = activeTabRef.current === 'exchange' ? '&exchange=1' : '';
-      const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}${hiddenParam}${exchangeParam}`;
+      const wsUrl = `${proto}//${window.location.host}/ws?v=1${hiddenParam}${exchangeParam}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

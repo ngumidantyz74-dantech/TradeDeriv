@@ -1,19 +1,36 @@
-const TOKEN_KEY = 'tradederiv_jwt';
+const LEGACY_TOKEN_KEY = 'tradederiv_jwt';
+
+try {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+  }
+} catch {
+  // ignore storage errors
+}
 
 export function getStoredToken(): string | null {
+  return null;
+}
+
+export function setStoredToken(_token: string | null): void {
   try {
-    return localStorage.getItem(TOKEN_KEY);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    }
   } catch {
-    return null;
+    // ignore storage errors
   }
 }
 
-export function setStoredToken(token: string | null): void {
+export function safeExternalHref(raw: unknown, fallback = 'https://t.deriv.link?t=FSDRTFVTSKPA'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return fallback;
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : fallback;
   } catch {
-    // ignore storage errors
+    return fallback;
   }
 }
 
@@ -54,20 +71,15 @@ export async function apiFetch<T = any>(
   options: RequestInit & { skipAuth?: boolean } = {}
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
-  const token = !options.skipAuth ? getStoredToken() : null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-
   const isPublicCacheableGet = method === 'GET' && Boolean(options.skipAuth) && CACHEABLE_PUBLIC_GET_RE.test(path);
   const resolvedCache: RequestCache = options.cache ?? (isPublicCacheableGet ? 'default' : 'no-store');
   const canDedupe = method === 'GET' && !options.signal && resolvedCache !== 'reload';
-  const dedupeKey = canDedupe ? `${token || 'anon'}:${resolvedCache}:${path}` : '';
+  const dedupeKey = canDedupe ? `${options.skipAuth ? 'pub' : 'auth'}:${resolvedCache}:${path}` : '';
 
   if (canDedupe) {
     const existing = inflightGetRequests.get(dedupeKey);
@@ -78,6 +90,7 @@ export async function apiFetch<T = any>(
 
   const execPromise = (async (): Promise<T> => {
     const resp = await fetch(path, {
+      credentials: 'same-origin',
       cache: resolvedCache,
       ...options,
       headers,

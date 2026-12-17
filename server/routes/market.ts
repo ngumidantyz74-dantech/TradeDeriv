@@ -14,6 +14,7 @@ import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { randomId } from '../crypto.ts';
 import { sendFrozenTradeReminderEmail } from '../billing-email.ts';
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
+import { parseBoundedInt, parsePositiveIntId } from '../validation.ts';
 
 const router = Router();
 
@@ -235,8 +236,8 @@ function buildSimulatedTickPrices(symbol: string, count: number): number[] {
 
 router.get('/market/candles', async (req, res) => {
   const symbol = String(req.query.symbol || '1HZ100V');
-  const granularity = Number(req.query.granularity || 60);
-  const count = Math.min(500, Math.max(20, Number(req.query.count || 120)));
+  const granularity = parseBoundedInt(req.query.granularity, 60, 60, 86400);
+  const count = parseBoundedInt(req.query.count, 120, 20, 500);
   const useMock = req.query.mock === '1' || req.query.mock === 'true';
 
   if (useMock) {
@@ -285,7 +286,7 @@ router.get('/market/candles', async (req, res) => {
 
 router.get('/market/digit-analysis', async (req, res) => {
   const symbol = String(req.query.symbol || '1HZ100V');
-  const count = Math.min(500, Math.max(20, Number(req.query.count || 100)));
+  const count = parseBoundedInt(req.query.count, 100, 20, 500);
   const useMock = req.query.mock === '1' || req.query.mock === 'true';
 
   const prices = useMock
@@ -606,8 +607,8 @@ router.post('/exchange/order', requireDb, requireAuth, async (req: AuthRequest, 
 });
 
 router.post('/exchange/orders/:id/cancel', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const orderId = Number(req.params.id);
-  if (!Number.isFinite(orderId) || orderId <= 0 || !pool) {
+  const orderId = parsePositiveIntId(req.params.id);
+  if (!orderId || !pool) {
     res.status(400).json({ error: 'Invalid order id' });
     return;
   }
@@ -724,8 +725,8 @@ router.delete('/watchlists/:symbol', requireDb, requireAuth, async (req: AuthReq
 
 // Notifications
 router.get('/notifications', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit || 30)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 30, 1, 50);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const rows = await query(
     'SELECT id, user_id, title, message, category, is_read, created_at FROM notifications WHERE user_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3',
     [req.user!.id, limit, offset]
@@ -737,8 +738,13 @@ router.patch('/notifications/:id/read', requireDb, requireAuth, async (req: Auth
   if (req.params.id === 'all') {
     await execute('UPDATE notifications SET is_read = TRUE WHERE user_id = $1', [req.user!.id]);
   } else {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid notification id' });
+      return;
+    }
     await execute('UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2', [
-      Number(req.params.id),
+      id,
       req.user!.id,
     ]);
   }

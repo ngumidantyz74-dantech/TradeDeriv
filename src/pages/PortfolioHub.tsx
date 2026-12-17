@@ -15,7 +15,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../lib/api';
+import { apiFetch, safeExternalHref } from '../lib/api';
 import { getCanonicalBalances } from '../lib/balances';
 import { Mt5Badge, OptionsSquareBadge } from '../components/DerivBadges';
 import {
@@ -65,7 +65,7 @@ export const PortfolioHub: React.FC = () => {
     publicSettings,
   } = useApp();
 
-  const partnerLink = publicSettings.partner?.referralLink || 'https://t.deriv.link?t=FSDRTFVTSKPA';
+  const partnerLink = safeExternalHref(publicSettings.partner?.referralLink, 'https://t.deriv.link?t=FSDRTFVTSKPA');
   const partnerCode = publicSettings.partner?.referralCode || 'VNMH2VHBRTFN';
   const partnerTier = Number(publicSettings.partner?.affiliateTierRate ?? 30);
 

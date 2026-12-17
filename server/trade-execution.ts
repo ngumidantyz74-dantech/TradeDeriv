@@ -5,6 +5,7 @@ import { derivWs, derivRestRequest, OtpDerivClient, getActiveDerivAppId } from '
 import { invalidateAuthUserCache } from './middleware/auth.ts';
 import { recordQuantumPredictionEvent } from './routes/quantum.ts';
 import { sendFrozenTradeReminderEmail } from './billing-email.ts';
+import { isSafeDerivWssUrl } from './validation.ts';
 
 function extractDerivOtpWsUrl(otpResp: any): string {
   const raw = String(
@@ -18,9 +19,10 @@ function extractDerivOtpWsUrl(otpResp: any): string {
   ).trim();
   if (!raw) return '';
   if (raw.startsWith('ws://') || raw.startsWith('wss://')) {
-    if (/[?&]app_id=/.test(raw)) return raw;
-    const sep = raw.includes('?') ? '&' : '?';
-    return `${raw}${sep}app_id=${encodeURIComponent(getActiveDerivAppId())}`;
+    const candidate = /[?&]app_id=/.test(raw)
+      ? raw
+      : `${raw}${raw.includes('?') ? '&' : '?'}app_id=${encodeURIComponent(getActiveDerivAppId())}`;
+    return isSafeDerivWssUrl(candidate) ? candidate : '';
   }
   return `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getActiveDerivAppId())}&otp=${encodeURIComponent(raw)}`;
 }
@@ -786,7 +788,7 @@ export async function placeUnifiedOrder(input: PlaceOrderInput): Promise<any> {
         };
         const getOtpUrl = async () => {
           const otpResp = await derivRestRequest<any>(
-            `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
+            `/trading/v1/options/accounts/${encodeURIComponent(String(creds.account.external_deriv_login_id || creds.account.deriv_login_id))}/otp`,
             creds.token,
             { method: 'POST' }
           );
@@ -1555,7 +1557,7 @@ export async function recoverAndSettleDerivOrder(orderId: number): Promise<any |
   const socketCacheKey = `${order.user_id}:${creds.account.id}`;
   const getOtpUrl = async () => {
     const otpResp = await derivRestRequest<any>(
-      `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
+      `/trading/v1/options/accounts/${encodeURIComponent(String(creds.account.external_deriv_login_id || creds.account.deriv_login_id))}/otp`,
       creds.token,
       { method: 'POST' }
     );
@@ -1656,7 +1658,7 @@ async function monitorDerivOpenContract(
           getOtpUrl: isOAuth2
             ? async () => {
                 const otpResp = await derivRestRequest<any>(
-                  `/trading/v1/options/accounts/${initialCreds.account.external_deriv_login_id || initialCreds.account.deriv_login_id}/otp`,
+                  `/trading/v1/options/accounts/${encodeURIComponent(String(initialCreds.account.external_deriv_login_id || initialCreds.account.deriv_login_id))}/otp`,
                   initialCreds.token,
                   { method: 'POST' }
                 );
@@ -1714,7 +1716,7 @@ async function monitorDerivOpenContract(
             getOtpUrl: isOAuth2
               ? async () => {
                   const otpResp = await derivRestRequest<any>(
-                    `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
+                    `/trading/v1/options/accounts/${encodeURIComponent(String(creds.account.external_deriv_login_id || creds.account.deriv_login_id))}/otp`,
                     creds.token,
                     { method: 'POST' }
                   );
@@ -2567,7 +2569,7 @@ export async function closeOrderById(orderId: number, userId?: number, isAdmin =
       const getOtpUrl = isOAuth2
         ? async () => {
             const otpResp = await derivRestRequest<any>(
-              `/trading/v1/options/accounts/${creds.account.external_deriv_login_id || creds.account.deriv_login_id}/otp`,
+              `/trading/v1/options/accounts/${encodeURIComponent(String(creds.account.external_deriv_login_id || creds.account.deriv_login_id))}/otp`,
               creds.token,
               { method: 'POST' }
             );

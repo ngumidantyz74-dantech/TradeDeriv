@@ -33,6 +33,7 @@ import { stopAllBotSessionsForUser } from '../bot-engine-service.ts';
 import { invalidateInstrumentsCache } from './market.ts';
 import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
+import { parseBoundedInt, parsePositiveIntId, isSafeHttpUrl, isSafeDerivWssUrl, EMAIL_RE } from '../validation.ts';
 import {
   getEffectiveBridgeConfig,
   pingZuritradeBridge,
@@ -81,20 +82,6 @@ router.use(adminRbacDevicesRouter);
 const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_USER_ROLES = new Set(['user', 'trader', 'admin', 'owner']);
 const ALLOWED_USER_STATUSES = new Set(['active', 'suspended', 'closed', 'deactivated']);
-
-function parsePositiveIntId(raw: unknown): number | null {
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
-
-function isSafeHttpUrl(raw: unknown): boolean {
-  try {
-    const parsed = new URL(String(raw || '').trim());
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
 
 function csvSafeCell(v: unknown): string {
   const s = String(v ?? '');
@@ -875,6 +862,14 @@ router.put('/admin/settings/admin-credentials', requireDb, requireAdmin, async (
       res.status(400).json({ error: 'Valid email address is required.' });
       return;
     }
+    const existing = await queryOne<{ id: number }>(
+      'SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2',
+      [cleanEmail, req.user!.id]
+    );
+    if (existing) {
+      res.status(409).json({ error: 'Another account already uses this email address.' });
+      return;
+    }
     await execute('UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2', [cleanEmail, req.user!.id]);
   }
   if (full_name !== undefined && String(full_name).trim() !== '') {
@@ -897,25 +892,84 @@ router.put('/admin/settings/admin-credentials', requireDb, requireAdmin, async (
 });
 
 router.put('/admin/settings/branding', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
-  const current = await getSetting('branding', {});
-  const updated = { ...current, ...(req.body || {}) };
+  const b = (req.body || {}) as Record<string, unknown>;
+  const safePatch: Record<string, unknown> = {};
+  if (b.appName !== undefined) safePatch.appName = String(b.appName).trim().slice(0, 80);
+  if (b.heroTitle !== undefined) safePatch.heroTitle = String(b.heroTitle).trim().slice(0, 140);
+  if (b.heroSubtitle !== undefined) safePatch.heroSubtitle = String(b.heroSubtitle).trim().slice(0, 160);
+  if (b.heroDescription !== undefined) safePatch.heroDescription = String(b.heroDescription).trim().slice(0, 500);
+  if (b.supportEmail !== undefined) {
+    const cleanSupport = String(b.supportEmail).trim().toLowerCase();
+    if (cleanSupport && !EMAIL_RE.test(cleanSupport)) {
+      res.status(400).json({ error: 'supportEmail must be a valid email address.' });
+      return;
+    }
+    safePatch.supportEmail = cleanSupport;
+  }
+  if (b.accentColor !== undefined) {
+    const cleanColor = String(b.accentColor).trim();
+    if (cleanColor && !/^#[0-9a-fA-F]{3,8}$/.test(cleanColor)) {
+      res.status(400).json({ error: 'accentColor must be a valid hex color code.' });
+      return;
+    }
+    safePatch.accentColor = cleanColor;
+  }
+  if (b.logoUrl !== undefined) {
+    const cleanLogo = String(b.logoUrl).trim();
+    if (cleanLogo && !isSafeHttpUrl(cleanLogo, true)) {
+      res.status(400).json({ error: 'logoUrl must be a valid HTTP(S) URL or asset path.' });
+      return;
+    }
+    safePatch.logoUrl = cleanLogo;
+  }
+  const current = await getSetting<Record<string, unknown>>('branding', {});
+  const updated = { ...current, ...safePatch };
   await setSetting('branding', updated);
   await logAdminAction(req.user!.id, 'update_branding', 'application_settings', 'branding', updated);
   res.json({ branding: updated });
 });
 
 router.put('/admin/settings/global', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
-  const payload = { ...(req.body || {}) };
-  if (payload.derivAppId !== undefined) {
-    const cleanId = String(payload.derivAppId).trim();
+  const b = (req.body || {}) as Record<string, unknown>;
+  const safePatch: Record<string, unknown> = {};
+  if (b.derivAppId !== undefined) {
+    const cleanId = String(b.derivAppId).trim();
     if (!/^[A-Za-z0-9_-]{2,64}$/.test(cleanId)) {
       res.status(400).json({ error: 'Deriv App ID must be 2-64 alphanumeric characters (e.g. 34ZNHHLmmHMEpuNcPbnzg or numeric ID).' });
       return;
     }
-    payload.derivAppId = cleanId;
+    safePatch.derivAppId = cleanId;
   }
-  const current = await getSetting('global', {});
-  const updated = { ...current, ...payload };
+  if (b.kesRate !== undefined) {
+    const n = Number(b.kesRate);
+    if (!Number.isFinite(n) || n < 10 || n > 1000) {
+      res.status(400).json({ error: 'kesRate must be between 10 and 1000.' });
+      return;
+    }
+    safePatch.kesRate = Number(n.toFixed(4));
+  }
+  if (b.tickerText !== undefined) safePatch.tickerText = String(b.tickerText).trim().slice(0, 300);
+  if (b.maintenanceMode !== undefined) safePatch.maintenanceMode = Boolean(b.maintenanceMode);
+  if (b.allowRegistration !== undefined) safePatch.allowRegistration = Boolean(b.allowRegistration);
+  if (b.defaultVirtualBalance !== undefined) {
+    const v = Number(b.defaultVirtualBalance);
+    if (!Number.isFinite(v) || v < 0 || v > 1000000) {
+      res.status(400).json({ error: 'defaultVirtualBalance must be between 0 and 1,000,000.' });
+      return;
+    }
+    safePatch.defaultVirtualBalance = Number(v.toFixed(2));
+  }
+  if (b.quantumIsolated !== undefined) safePatch.quantumIsolated = Boolean(b.quantumIsolated);
+  if (b.adminPrivateSlug !== undefined) {
+    const slug = String(b.adminPrivateSlug).trim().replace(/^\/+/, '');
+    if (!/^[a-z0-9-]{4,64}$/i.test(slug)) {
+      res.status(400).json({ error: 'adminPrivateSlug must be 4-64 alphanumeric/hyphen characters.' });
+      return;
+    }
+    safePatch.adminPrivateSlug = slug;
+  }
+  const current = await getSetting<Record<string, unknown>>('global', {});
+  const updated = { ...current, ...safePatch };
   await setSetting('global', updated);
   await logAdminAction(req.user!.id, 'update_global_settings', 'application_settings', 'global', updated);
   res.json({ global: updated });
@@ -1209,8 +1263,8 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
   const ctx = getAdminRequestContext(req)!;
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 80)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 80, 1, 200);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
 
   if (q && !hasPermission(ctx, 'users.search')) {
     res.status(403).json({ error: "Permission 'users.search' is required to search user records.", code: 'PERMISSION_DENIED' });
@@ -2615,7 +2669,7 @@ async function syncUserAccountsFromActualDeriv(
               const seedId = String(optList[0].account_id || optList[0].loginid || '');
               if (seedId) {
                 const otpResp = await derivRestRequest<any>(
-                  `/trading/v1/options/accounts/${seedId}/otp`,
+                  `/trading/v1/options/accounts/${encodeURIComponent(seedId)}/otp`,
                   rawToken,
                   { method: 'POST' }
                 );
@@ -2628,11 +2682,12 @@ async function syncUserAccountsFromActualDeriv(
                     otpResp?.data?.otp ||
                     ''
                 ).trim();
-                const otpUrl = rawOtp
+                const candidateOtpUrl = rawOtp
                   ? rawOtp.startsWith('ws://') || rawOtp.startsWith('wss://')
                     ? rawOtp
                     : `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getActiveDerivAppId())}&otp=${encodeURIComponent(rawOtp)}`
                   : '';
+                const otpUrl = isSafeDerivWssUrl(candidateOtpUrl) ? candidateOtpUrl : '';
                 if (otpUrl) {
                   const mt5Resp = await OtpDerivClient.requestOnOtpUrl<any>(otpUrl, { mt5_login_list: 1 }, 4500);
                   if (Array.isArray(mt5Resp?.mt5_login_list)) {
@@ -3704,13 +3759,14 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
         } else if (targetBucket !== 'options' && list.length > 0) {
           const seedId = String(list[0].account_id || list[0].loginid || '');
           if (seedId) {
-            const otpResp = await derivRestRequest<any>(`/trading/v1/options/accounts/${seedId}/otp`, raw, { method: 'POST' });
+            const otpResp = await derivRestRequest<any>(`/trading/v1/options/accounts/${encodeURIComponent(seedId)}/otp`, raw, { method: 'POST' });
             const rawOtp = String(otpResp?.url || otpResp?.ws_url || otpResp?.data?.url || otpResp?.data?.ws_url || otpResp?.otp || otpResp?.data?.otp || '').trim();
-            const otpUrl = rawOtp
+            const candidateOtpUrl = rawOtp
               ? rawOtp.startsWith('ws://') || rawOtp.startsWith('wss://')
                 ? rawOtp
                 : `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getActiveDerivAppId())}&otp=${encodeURIComponent(rawOtp)}`
               : '';
+            const otpUrl = isSafeDerivWssUrl(candidateOtpUrl) ? candidateOtpUrl : '';
             if (otpUrl) {
               const mt5Resp = await OtpDerivClient.requestOnOtpUrl<any>(otpUrl, { mt5_login_list: 1 }, 4500);
               const mt5List = Array.isArray(mt5Resp?.mt5_login_list) ? mt5Resp.mt5_login_list : [];
@@ -4097,7 +4153,11 @@ router.patch('/admin/instruments/:symbol', requireDb, requireAdmin, requirePermi
 // Orders Oversight & Immutable Trade History (Scoped by device & client ownership)
 router.get('/admin/trades', requireDb, requireAdmin, requirePermission('reports.view'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const userId = req.query.userId ? Number(req.query.userId) : null;
+  const userId = parsePositiveIntId(req.query.userId);
+  if (req.query.userId !== undefined && req.query.userId !== '' && !userId) {
+    res.status(400).json({ error: 'Valid userId required' });
+    return;
+  }
   if (userId) {
     if (!(await assertAdminCanAccessClient(req, res, userId, 'query_trades'))) return;
   }
@@ -4105,8 +4165,8 @@ router.get('/admin/trades', requireDb, requireAdmin, requirePermission('reports.
   const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : '';
   const status = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
   const accountMode = typeof req.query.accountMode === 'string' ? req.query.accountMode.trim().toLowerCase() : '';
-  const limit = Math.min(250, Math.max(1, Number(req.query.limit || 80)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 80, 1, 250);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
 
   const params: unknown[] = [];
   const where: string[] = [buildScopedClientCondition(ctx, 'u', params)];
@@ -4275,8 +4335,8 @@ router.post('/admin/orders/:id/close', requireDb, requireAdmin, requirePermissio
 
 router.get('/admin/audit-logs', requireDb, requireAdmin, requirePermission('audit_logs.view'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 60)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 60, 1, 200);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const logs = ctx.isSuperAdmin
     ? await query(
         `SELECT l.id, l.admin_user_id, l.action, l.target_type, l.target_id, l.previous_value, l.new_value,
@@ -4304,8 +4364,8 @@ router.get('/admin/audit-logs', requireDb, requireAdmin, requirePermission('audi
 router.get('/admin/cashier-logs', requireDb, requireAdmin, requirePermission('transactions.view'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const txType = typeof req.query.tx_type === 'string' ? req.query.tx_type : '';
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 60)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 60, 1, 200);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const cols =
     'ct.id, ct.user_id, ct.tx_type, ct.method, ct.provider, ct.account_from, ct.account_to, ct.amount, ct.currency, ct.reference_id, ct.status, ct.account_mode, ct.created_at, u.email as user_email';
 

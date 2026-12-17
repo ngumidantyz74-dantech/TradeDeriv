@@ -39,7 +39,6 @@ import {
   fetchDerivTickHistoryDirect,
   subscribeDerivTicksDirect,
   sanitizeUiError,
-  getStoredToken,
   stopQuantumAnalysis,
 } from '../lib/api';
 import { BotInstrumentIcon, BotContractTypeIcon } from '../components/DerivBadges';
@@ -1074,9 +1073,8 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
 
   const handleDownloadXml = async (pred: QuantumPrediction) => {
     try {
-      const token = getStoredToken();
       const resp = await fetch(`/api/quantum/predictions/${encodeURIComponent(pred.prediction_id)}/xml`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'same-origin',
       });
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));

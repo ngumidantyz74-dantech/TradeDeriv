@@ -52,6 +52,7 @@ import {
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 import { useApp } from '../context/AppContext';
+import { safeExternalHref } from '../lib/api';
 import type { AdminQuantumAnalytics } from '../types';
 
 type AdminTab =
@@ -2565,7 +2566,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     <Copy className="w-3.5 h-3.5" /> Copy Link
                   </button>
                   <a
-                    href={commData.config?.affiliateLink || affiliateLink}
+                    href={safeExternalHref(commData.config?.affiliateLink || affiliateLink)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="px-3.5 py-2.5 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"

@@ -14,6 +14,7 @@ import {
   runStrategyBacktest,
 } from '../../src/lib/quant-engine.ts';
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
+import { parseBoundedInt, parsePositiveIntId, isSafeHttpUrl } from '../validation.ts';
 
 const router = Router();
 
@@ -160,8 +161,8 @@ function summarizeLatestIndicators(candles: any[], ind: ReturnType<typeof comput
 // 1. Live Symbol Quant Analysis (10 Indicators + SMC + Buy Low/Sell High + Strategy Setups)
 router.get('/intelligence/analyze', async (req, res) => {
   const symbol = String(req.query.symbol || '1HZ100V');
-  const granularity = Number(req.query.granularity || 900);
-  const count = Math.min(500, Math.max(80, Number(req.query.count || 200)));
+  const granularity = parseBoundedInt(req.query.granularity, 900, 60, 86400);
+  const count = parseBoundedInt(req.query.count, 200, 80, 500);
   const tfLabel = TIMEFRAME_LABELS[granularity] || `${Math.round(granularity / 60)}m`;
 
   const detailed = await derivWs.fetchCandlesDetailed(symbol, granularity, count);
@@ -473,7 +474,7 @@ router.get('/intelligence/analyser-signal', async (req, res) => {
 
 // 2. Multi-Instrument Market Radar Scanner (Always live, zero cache)
 router.get('/intelligence/radar', async (req, res) => {
-  const granularity = Number(req.query.granularity || 900);
+  const granularity = parseBoundedInt(req.query.granularity, 900, 60, 86400);
   const tfLabel = TIMEFRAME_LABELS[granularity] || '15m';
 
   const results = await Promise.all(
@@ -772,7 +773,7 @@ router.get('/strategies/catalog', async (req, res) => {
 });
 
 router.get('/strategies/user', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit || 50)));
+  const limit = parseBoundedInt(req.query.limit, 50, 1, 50);
   const rows = await query<any>(
     `SELECT ${USER_STRATEGY_COLS} FROM user_strategies WHERE user_id = $1 ORDER BY id ASC LIMIT $2`,
     [req.user!.id, limit]
@@ -871,8 +872,8 @@ router.post('/strategies/backtest', requireDb, requireAuth, async (req: AuthRequ
 });
 
 router.get('/strategies/backtests', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 20, 1, 50);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const runs = await query(
     `SELECT id, user_id, strategy_key, symbol, granularity, candle_count, spread_cost_pct,
             in_sample_json, out_of_sample_json, full_metrics_json, created_at
@@ -940,7 +941,7 @@ function computeOrderCohortStats(orders: any[]) {
 }
 
 router.get('/analytics/performance', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(500, Math.max(20, Number(req.query.limit || 500)));
+  const limit = parseBoundedInt(req.query.limit, 500, 20, 500);
   const orders = await query<any>(
     `SELECT vo.id, vo.symbol, vo.status, vo.pnl, vo.stake, vo.opened_at, vo.closed_at,
             vo.account_mode, vo.execution_mode, vo.strategy_key, vo.source,
@@ -1090,8 +1091,8 @@ const JOURNAL_COLS =
 
 // 8. Trading Journal CRUD
 router.get('/journal', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 50, 1, 100);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const entries = await query<any>(
     `SELECT j.id, j.user_id, j.order_id, j.symbol, j.side, j.strategy_key, j.timeframe,
             j.rationale, j.emotions, j.discipline_score, j.lessons, j.image_url, j.tags_json,
@@ -1112,6 +1113,11 @@ router.post('/journal', requireDb, requireAuth, async (req: AuthRequest, res) =>
     res.status(400).json({ error: 'Symbol is required' });
     return;
   }
+  const rawImg = b.image_url !== undefined && b.image_url !== null ? String(b.image_url).trim() : '';
+  if (rawImg && !isSafeHttpUrl(rawImg, true)) {
+    res.status(400).json({ error: 'Journal image_url must be a valid HTTP(S) or asset URL' });
+    return;
+  }
   const entry = await queryOne<any>(
     `INSERT INTO trading_journal_entries (
       user_id, order_id, symbol, side, strategy_key, timeframe, rationale, emotions, discipline_score, lessons, image_url, tags_json
@@ -1119,25 +1125,38 @@ router.post('/journal', requireDb, requireAuth, async (req: AuthRequest, res) =>
     RETURNING ${JOURNAL_COLS}`,
     [
       req.user!.id,
-      b.order_id ? Number(b.order_id) : null,
-      String(b.symbol),
-      String(b.side || 'BUY').toUpperCase(),
-      String(b.strategy_key || ''),
-      String(b.timeframe || '15m'),
-      String(b.rationale || ''),
-      String(b.emotions || 'Calm & Objective'),
-      Math.max(1, Math.min(10, Number(b.discipline_score ?? 8))),
-      String(b.lessons || ''),
-      String(b.image_url || ''),
-      JSON.stringify(Array.isArray(b.tags) ? b.tags : []),
+      parsePositiveIntId(b.order_id),
+      String(b.symbol).trim().slice(0, 64),
+      String(b.side || 'BUY').toUpperCase().slice(0, 32),
+      String(b.strategy_key || '').slice(0, 64),
+      String(b.timeframe || '15m').slice(0, 32),
+      String(b.rationale || '').slice(0, 4000),
+      String(b.emotions || 'Calm & Objective').slice(0, 120),
+      parseBoundedInt(b.discipline_score, 8, 1, 10),
+      String(b.lessons || '').slice(0, 4000),
+      rawImg,
+      JSON.stringify(Array.isArray(b.tags) ? b.tags.slice(0, 20) : []),
     ]
   );
   res.status(201).json({ entry });
 });
 
 router.put('/journal/:id', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid journal entry ID required' });
+    return;
+  }
   const b = req.body || {};
+  let nextImageUrl: string | null = null;
+  if (b.image_url !== undefined) {
+    const cleaned = String(b.image_url ?? '').trim();
+    if (cleaned && !isSafeHttpUrl(cleaned, true)) {
+      res.status(400).json({ error: 'Journal image_url must be a valid HTTP(S) or asset URL' });
+      return;
+    }
+    nextImageUrl = cleaned;
+  }
   const entry = await queryOne<any>(
     `UPDATE trading_journal_entries SET
       rationale = COALESCE($1, rationale),
@@ -1150,12 +1169,12 @@ router.put('/journal/:id', requireDb, requireAuth, async (req: AuthRequest, res)
      WHERE id = $7 AND user_id = $8
      RETURNING ${JOURNAL_COLS}`,
     [
-      b.rationale ?? null,
-      b.emotions ?? null,
-      b.discipline_score !== undefined ? Number(b.discipline_score) : null,
-      b.lessons ?? null,
-      b.image_url ?? null,
-      Array.isArray(b.tags) ? JSON.stringify(b.tags) : null,
+      b.rationale !== undefined ? String(b.rationale).slice(0, 4000) : null,
+      b.emotions !== undefined ? String(b.emotions).slice(0, 120) : null,
+      b.discipline_score !== undefined ? parseBoundedInt(b.discipline_score, 8, 1, 10) : null,
+      b.lessons !== undefined ? String(b.lessons).slice(0, 4000) : null,
+      nextImageUrl,
+      Array.isArray(b.tags) ? JSON.stringify(b.tags.slice(0, 20)) : null,
       id,
       req.user!.id,
     ]
@@ -1168,8 +1187,13 @@ router.put('/journal/:id', requireDb, requireAuth, async (req: AuthRequest, res)
 });
 
 router.delete('/journal/:id', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid journal entry ID required' });
+    return;
+  }
   await execute('DELETE FROM trading_journal_entries WHERE id = $1 AND user_id = $2', [
-    Number(req.params.id),
+    id,
     req.user!.id,
   ]);
   res.json({ ok: true });
@@ -1213,8 +1237,8 @@ async function ensureActiveAlertsHydrated(): Promise<void> {
 }
 
 router.get('/alerts', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 50, 1, 100);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const alerts = await query(
     `SELECT ${ALERT_COLS} FROM smart_alerts WHERE user_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3`,
     [req.user!.id, limit, offset]
@@ -1246,18 +1270,29 @@ router.post('/alerts', requireDb, requireAuth, async (req: AuthRequest, res) => 
 });
 
 router.patch('/alerts/:id', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const status = String(req.body?.status || 'active');
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid alert ID required' });
+    return;
+  }
+  const rawStatus = String(req.body?.status || 'active').toLowerCase();
+  const status = ['active', 'paused', 'triggered'].includes(rawStatus) ? rawStatus : 'active';
   const alert = await queryOne<any>(
     `UPDATE smart_alerts SET status = $1 WHERE id = $2 AND user_id = $3 RETURNING ${ALERT_COLS}`,
-    [status, Number(req.params.id), req.user!.id]
+    [status, id, req.user!.id]
   );
   invalidateActiveAlertsCache();
   res.json({ alert });
 });
 
 router.delete('/alerts/:id', requireDb, requireAuth, async (req: AuthRequest, res) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid alert ID required' });
+    return;
+  }
   await execute('DELETE FROM smart_alerts WHERE id = $1 AND user_id = $2', [
-    Number(req.params.id),
+    id,
     req.user!.id,
   ]);
   invalidateActiveAlertsCache();

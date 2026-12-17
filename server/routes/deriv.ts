@@ -14,7 +14,14 @@ import {
 } from '../db.ts';
 import { encryptToken, decryptToken, generateCodeVerifier, sha256Base64Url, randomId } from '../crypto.ts';
 import { hashPasswordArgon2id } from '../password-hash.ts';
-import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
+import {
+  requireAuth,
+  signUserToken,
+  invalidateAuthUserCache,
+  USER_SESSION_COOKIE,
+  getUserCookieOptions,
+  type AuthRequest,
+} from '../middleware/auth.ts';
 import { derivWs, derivRestRequest, getActiveDerivAppId, OtpDerivClient } from '../deriv-client.ts';
 import { getDecryptedAccountToken } from '../trade-execution.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
@@ -23,6 +30,7 @@ import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
+import { isSafeHttpUrl, isSafeDerivWssUrl } from '../validation.ts';
 
 const router = Router();
 const usedStateJtis = new Map<string, number>();
@@ -636,14 +644,14 @@ router.get('/deriv/oauth-url/public', async (req, res) => {
     }
   }
   const prompt = req.query.prompt === 'registration' ? 'registration' : 'login';
-  const origin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
-  const result = buildOAuth2PkceUrls({ req, prompt, origin });
+  const rawOrigin = typeof req.query.origin === 'string' && isSafeHttpUrl(req.query.origin) ? req.query.origin : undefined;
+  const result = buildOAuth2PkceUrls({ req, prompt, origin: rawOrigin });
   res.json(result);
 });
 
 router.get('/deriv/oauth-url', requireDb, requireAuth, (req: AuthRequest, res) => {
-  const origin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
-  const result = buildOAuth2PkceUrls({ req, userId: req.user!.id, origin });
+  const rawOrigin = typeof req.query.origin === 'string' && isSafeHttpUrl(req.query.origin) ? req.query.origin : undefined;
+  const result = buildOAuth2PkceUrls({ req, userId: req.user!.id, origin: rawOrigin });
   res.json(result);
 });
 
@@ -678,20 +686,57 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       let fullName = '';
       let phone = '';
       let country = '';
-      for (const entry of entries.slice(0, 2)) {
+      let verifiedEntry = false;
+      const authorizedLoginIds = new Set<string>();
+      for (const entry of entries.slice(0, 4)) {
         try {
           const settingsResp = await derivWs.requestWithToken(entry.token, { get_settings: 1 }, 4500);
           const gs = settingsResp?.get_settings || {};
           const authMeta = settingsResp?._authorize || {};
+          if (!settingsResp?.get_settings && !authMeta.loginid) continue;
+          verifiedEntry = true;
+          if (authMeta.loginid) authorizedLoginIds.add(String(authMeta.loginid));
+          if (Array.isArray(authMeta.account_list)) {
+            for (const acc of authMeta.account_list) {
+              if (acc?.loginid) authorizedLoginIds.add(String(acc.loginid));
+            }
+          }
           email = email || gs.email || authMeta.email || '';
           const gsName = `${gs.first_name || ''} ${gs.last_name || ''}`.trim();
           fullName = fullName || gsName || cleanDerivFullName(authMeta.fullname) || '';
           phone = phone || String(gs.phone || '').trim();
           country = country || String(gs.country || authMeta.country || '').trim();
-          if (email && fullName && phone) break;
         } catch {
-          // continue checking next token
+          // invalid or expired token entry
         }
+      }
+
+      if (!verifiedEntry) {
+        const errMsg = 'Invalid or expired Deriv authorization token';
+        res.status(401).send(
+          `<html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;"><h3>Deriv Authorization Failed</h3><p>${escapeHtml(
+            errMsg
+          )}</p><script>if(window.opener){try{window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${safeInlineJson(
+            errMsg
+          )}},window.location.origin);}catch(e){}}</script></body></html>`
+        );
+        return;
+      }
+
+      const verifiedEntries =
+        authorizedLoginIds.size > 0
+          ? entries.filter((e) => authorizedLoginIds.has(e.acct))
+          : entries;
+      if (verifiedEntries.length === 0) {
+        const errMsg = 'Deriv account identifier mismatch in callback';
+        res.status(401).send(
+          `<html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;"><h3>Deriv Authorization Failed</h3><p>${escapeHtml(
+            errMsg
+          )}</p><script>if(window.opener){try{window.opener.postMessage({type:'DERIV_OAUTH_ERROR',error:${safeInlineJson(
+            errMsg
+          )}},window.location.origin);}catch(e){}}</script></body></html>`
+        );
+        return;
       }
 
       const session = await ensureUserFromDerivProfile({
@@ -699,8 +744,8 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
         fullName,
         phone,
         country,
-        clientId: entries[0].acct,
-        loginIds: entries.map((e) => e.acct),
+        clientId: verifiedEntries[0].acct,
+        loginIds: verifiedEntries.map((e) => e.acct),
       });
 
       const existingAccRows = await query<{
@@ -721,7 +766,7 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(session.user.id);
 
       const syncedAccountsLog: Array<{ loginId: string; isVirtual: boolean; balance: number; locked: boolean }> = [];
-      for (const e of entries) {
+      for (const e of verifiedEntries) {
         const isVirtual = isVirtualDerivAccount(e.acct);
         const isAdminLocked = lockedLoginIds.has(e.acct) || (isVirtual ? demoDbLocked : realDbLocked);
         let bal = isVirtual ? 10000 : 0;
@@ -761,14 +806,15 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
         appId: getActiveDerivAppId(),
       });
 
-      const nextUrl = `/#?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
+      res.cookie(USER_SESSION_COOKIE, jwtToken, getUserCookieOptions(req));
+      const nextUrl = `/#tab=home`;
       res.send(`
         <html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;">
-          <p>Connected ${entries.length} Deriv account(s). Redirecting back to trading workspace...</p>
+          <p>Connected ${verifiedEntries.length} Deriv account(s). Redirecting back to trading workspace...</p>
           <script>
             var nextUrl = ${safeInlineJson(nextUrl)};
             if (window.opener) {
-              try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${safeInlineJson(jwtToken)} }, window.location.origin); } catch (e) {}
+              try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS' }, window.location.origin); } catch (e) {}
               try { window.close(); } catch (e) {}
               setTimeout(function () { window.location.replace(nextUrl); }, 350);
             } else {
@@ -959,18 +1005,19 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
     if ((!fullName || !phone) && derivAccounts.length > 0) {
       try {
         const otpResp = await derivRestRequest<any>(
-          `/trading/v1/options/accounts/${derivAccounts[0].account_id}/otp`,
+          `/trading/v1/options/accounts/${encodeURIComponent(derivAccounts[0].account_id)}/otp`,
           accessToken,
           { method: 'POST' }
         );
         const rawOtp = String(
           otpResp?.url || otpResp?.ws_url || otpResp?.data?.url || otpResp?.data?.ws_url || otpResp?.otp || otpResp?.data?.otp || ''
         ).trim();
-        const otpUrl = rawOtp
+        const candidateOtpUrl = rawOtp
           ? rawOtp.startsWith('ws://') || rawOtp.startsWith('wss://')
             ? rawOtp
             : `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(appId)}&otp=${encodeURIComponent(rawOtp)}`
           : '';
+        const otpUrl = isSafeDerivWssUrl(candidateOtpUrl) ? candidateOtpUrl : '';
         if (otpUrl) {
           const settingsResp = await OtpDerivClient.requestOnOtpUrl<any>(otpUrl, { get_settings: 1 }, 3500);
           const gs = settingsResp?.get_settings || {};
@@ -1068,14 +1115,15 @@ export async function handleDerivOAuthCallback(req: any, res: any): Promise<void
       appId,
     });
 
-    const nextUrl = `/#?oauth_token=${encodeURIComponent(jwtToken)}&tab=home`;
+    res.cookie(USER_SESSION_COOKIE, jwtToken, getUserCookieOptions(req));
+    const nextUrl = `/#tab=home`;
     res.send(`
       <html><body style="font-family:sans-serif;padding:24px;background:#151820;color:#fff;">
         <p>Deriv connected! Redirecting back to trading workspace...</p>
         <script>
           var nextUrl = ${safeInlineJson(nextUrl)};
           if (window.opener) {
-            try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', token: ${safeInlineJson(jwtToken)} }, window.location.origin); } catch (e) {}
+            try { window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS' }, window.location.origin); } catch (e) {}
             try { window.close(); } catch (e) {}
             setTimeout(function () { window.location.replace(nextUrl); }, 350);
           } else {

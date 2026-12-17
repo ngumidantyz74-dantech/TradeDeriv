@@ -5,17 +5,23 @@ import { query, queryOne, execute, requireDb, addNotification, logSecurityEvent,
 import { config } from '../config.ts';
 import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
-import { requireAuth, signUserToken, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
+import {
+  requireAuth,
+  signUserToken,
+  invalidateAuthUserCache,
+  USER_SESSION_COOKIE,
+  getUserCookieOptions,
+  type AuthRequest,
+} from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
 import { buildDerivDarkEmailHtml } from '../deriv-email-template.ts';
 import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId } from '../client-ids.ts';
+import { EMAIL_RE, parsePositiveIntId, sha256Hex } from '../validation.ts';
 
 const router = Router();
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function hashEmailOtp(email: string, code: string, purpose: string): string {
   return crypto
@@ -150,13 +156,6 @@ router.post('/auth/send-verification-code', requireDb, async (req, res) => {
     } else {
       const existing = await queryOne<{ id: number }>('SELECT id FROM users WHERE email = $1', [rawEmail]);
       if (!existing) {
-        if (!config.brevoApiKey) {
-          res.status(503).json({
-            error: 'Email verification via Brevo is not configured on the server yet (BREVO_API_KEY required).',
-            code: 'BREVO_NOT_CONFIGURED',
-          });
-          return;
-        }
         res.json({
           ok: true,
           message: 'If an account matches this email, a 6-digit verification code has been sent',
@@ -368,6 +367,7 @@ router.post('/auth/register', requireDb, async (req, res) => {
 
     const passwordHash = await hashPasswordArgon2id(String(password));
     const verifyToken = emailVerified ? null : randomId(20);
+    const verifyTokenHash = verifyToken ? sha256Hex(verifyToken) : null;
     const defaultBalance = Number(globalSettings.defaultVirtualBalance ?? 10000);
     const { realClientId, demoClientId } = await generateUniqueUserClientIds();
     const ownReferralCode = `DV${randomId(4).toUpperCase()}`;
@@ -399,7 +399,7 @@ router.post('/auth/register', requireDb, async (req, res) => {
         String(phone || '').trim().slice(0, 40),
         String(country || 'Kenya').trim().slice(0, 80),
         emailVerified,
-        verifyToken,
+        verifyTokenHash,
         defaultBalance,
         initialRealWallets,
         initialDemoWallets,
@@ -456,7 +456,8 @@ router.post('/auth/register', requireDb, async (req, res) => {
       }).catch(() => {});
     }
 
-    res.status(201).json({ token, user: formatPublicUser(newUser) });
+    res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
+    res.status(201).json({ ok: true, user: formatPublicUser(newUser) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Registration failed' });
   }
@@ -511,10 +512,23 @@ router.post('/auth/login', requireDb, async (req, res) => {
     const token = signUserToken({ id: loggedUser.id, email: loggedUser.email, role: loggedUser.role });
     await logSecurityEvent(loggedUser.id, 'login_success', req.ip);
     await bindClientToVerifiedRequestDevice(req, loggedUser.id, 'email_login').catch(() => {});
-    res.json({ token, user: formatPublicUser(loggedUser) });
+    res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
+    res.json({ ok: true, user: formatPublicUser(loggedUser) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
   }
+});
+
+router.post('/auth/logout', (req, res) => {
+  const opts = getUserCookieOptions(req);
+  res.clearCookie(USER_SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: opts.sameSite,
+    secure: opts.secure,
+    ...(opts.partitioned ? { partitioned: true } : {}),
+    path: '/',
+  });
+  res.json({ ok: true });
 });
 
 router.get('/auth/me', requireDb, requireAuth, async (req: AuthRequest, res) => {
@@ -536,12 +550,16 @@ router.get('/auth/me', requireDb, requireAuth, async (req: AuthRequest, res) => 
 });
 
 router.get('/auth/verify-email', requireDb, async (req, res) => {
-  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
   if (!token) {
     res.status(400).json({ error: 'Verification token is required' });
     return;
   }
-  const user = await queryOne<{ id: number }>('SELECT id FROM users WHERE email_verification_token = $1', [token]);
+  const hashed = sha256Hex(token);
+  const user = await queryOne<{ id: number }>(
+    'SELECT id FROM users WHERE email_verification_token = $1 OR email_verification_token = $2',
+    [hashed, token]
+  );
   if (!user) {
     res.status(404).json({ error: 'Invalid or expired verification token' });
     return;
@@ -565,7 +583,7 @@ router.post('/auth/forgot-password', requireDb, async (req, res) => {
   ]);
   if (user) {
     const resetToken = randomId(16);
-    await execute('UPDATE users SET reset_token = $1 WHERE id = $2', [resetToken, user.id]);
+    await execute('UPDATE users SET reset_token = $1 WHERE id = $2', [sha256Hex(resetToken), user.id]);
     await sendTransactionalEmail({
       to: cleanEmail,
       toName: user.full_name,
@@ -623,7 +641,11 @@ router.post('/auth/reset-password', requireDb, async (req, res) => {
       return;
     }
   } else {
-    user = await queryOne<{ id: number }>('SELECT id FROM users WHERE reset_token = $1', [String(token)]);
+    const rawReset = String(token).trim();
+    user = await queryOne<{ id: number }>(
+      'SELECT id FROM users WHERE reset_token = $1 OR reset_token = $2',
+      [sha256Hex(rawReset), rawReset]
+    );
   }
 
   if (!user) {
@@ -990,10 +1012,13 @@ router.delete('/account/api-tokens/:token', requireDb, requireAuth, async (req: 
       // fallthrough
     }
   }
-  await execute('UPDATE account_authorizations SET revoked_at = NOW() WHERE id = $1 AND user_id = $2', [
-    Number(target) || 0,
-    req.user!.id,
-  ]);
+  const targetId = parsePositiveIntId(target);
+  if (targetId) {
+    await execute('UPDATE account_authorizations SET revoked_at = NOW() WHERE id = $1 AND user_id = $2', [
+      targetId,
+      req.user!.id,
+    ]);
+  }
   res.json({ ok: true });
 });
 

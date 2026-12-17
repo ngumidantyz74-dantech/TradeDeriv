@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { TradeDerivLogo } from './TradeDerivLogo';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../lib/api';
+import { apiFetch, safeExternalHref } from '../lib/api';
 
 type AuthScreen =
   | null
@@ -97,7 +97,7 @@ export const LandingHero: React.FC = () => {
   const heroDescription =
     publicSettings.branding?.heroDescription ||
     'Widest range of products, markets, platforms with 24/7 customer support.';
-  const partnerLink = publicSettings.partner?.referralLink || 'https://t.deriv.link?t=FSDRTFVTSKPA';
+  const partnerLink = safeExternalHref(publicSettings.partner?.referralLink, 'https://t.deriv.link?t=FSDRTFVTSKPA');
   const partnerCode = publicSettings.partner?.referralCode || 'VNMH2VHBRTFN';
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -160,12 +160,13 @@ export const LandingHero: React.FC = () => {
     setAuthError(null);
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ token: string }>('/api/auth/login', {
+      const res = await apiFetch<{ user?: Record<string, unknown> }>('/api/auth/login', {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
       });
-      await loginWithToken(res.token);
+      if (!res?.user) throw new Error('Authentication failed');
+      await loginWithToken('session');
       setAuthScreen(null);
       showToast('Signed in successfully', 'success');
     } catch (err) {
@@ -283,7 +284,7 @@ export const LandingHero: React.FC = () => {
     setAuthError(null);
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ token: string }>('/api/auth/register', {
+      const res = await apiFetch<{ user?: Record<string, unknown> }>('/api/auth/register', {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({
@@ -295,7 +296,8 @@ export const LandingHero: React.FC = () => {
           verificationToken,
         }),
       });
-      await loginWithToken(res.token);
+      if (!res?.user) throw new Error('Registration failed');
+      await loginWithToken('session');
       setAuthScreen(null);
       showToast(`Welcome to ${appName}! Account saved & verified.`, 'success');
     } catch (err) {

@@ -1,5 +1,6 @@
 import { config } from './config.ts';
 import { execute, pool } from './db.ts';
+import { EMAIL_RE, stripHeaderControlChars } from './validation.ts';
 
 export interface EmailAttachmentInput {
   name: string;
@@ -23,6 +24,12 @@ export async function sendTransactionalEmail(params: {
   attachments?: EmailAttachmentInput[];
 }): Promise<{ delivered: boolean; status: 'sent' | 'queued_local' | 'failed' | 'error'; messageId?: string; errorMessage?: string }> {
   const { to, toName, template, subject, htmlContent, attachments } = params;
+  const cleanTo = String(to || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(cleanTo)) {
+    return { delivered: false, status: 'error', errorMessage: 'Invalid recipient email address' };
+  }
+  const cleanSubject = stripHeaderControlChars(subject, 240);
+  const cleanToName = stripHeaderControlChars(toName || cleanTo, 120);
   const cleanAttachments = Array.isArray(attachments)
     ? attachments.filter((a) => a && typeof a.name === 'string' && typeof a.content === 'string' && a.content.length > 0)
     : [];
@@ -32,9 +39,9 @@ export async function sendTransactionalEmail(params: {
       await execute(
         'INSERT INTO email_logs (recipient_email, template, subject, status, provider_response) VALUES ($1, $2, $3, $4, $5)',
         [
-          to,
+          cleanTo,
           template,
-          subject,
+          cleanSubject,
           'queued_local',
           `BREVO_API_KEY not configured; logged locally${cleanAttachments.length ? ` (${cleanAttachments.length} attachment(s))` : ''}`,
         ]
@@ -46,8 +53,8 @@ export async function sendTransactionalEmail(params: {
   try {
     const payload: Record<string, unknown> = {
       sender: { name: config.brevoSenderName, email: config.brevoSenderEmail },
-      to: [{ email: to, name: toName || to }],
-      subject,
+      to: [{ email: cleanTo, name: cleanToName || cleanTo }],
+      subject: cleanSubject,
       htmlContent,
     };
     if (cleanAttachments.length > 0) {

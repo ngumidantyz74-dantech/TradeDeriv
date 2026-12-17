@@ -24,6 +24,7 @@ export interface AuthRequest extends Request {
 }
 
 export const ADMIN_SESSION_COOKIE = 'td_admin_session';
+export const USER_SESSION_COOKIE = 'td_user_session';
 
 export function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -59,6 +60,18 @@ export function getAdminCookieOptions(req?: Request) {
     ...(secure ? { partitioned: true } : {}),
     path: '/',
     maxAge: 12 * 60 * 60 * 1000, // 12 hours
+  };
+}
+
+export function getUserCookieOptions(req?: Request) {
+  const secure = isSecureTransport(req);
+  return {
+    httpOnly: true,
+    sameSite: secure ? ('none' as const) : ('lax' as const),
+    secure,
+    ...(secure ? { partitioned: true } : {}),
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   };
 }
 
@@ -107,15 +120,22 @@ export function verifyAdminReauthToken(token: string | undefined, expectedAdminI
   }
 }
 
-export function extractRawToken(req: Request, allowAdminCookie = false): { token: string; viaCookie: boolean } {
+export function extractRawToken(
+  req: Request,
+  allowAdminCookie = false,
+  allowUserCookie = true
+): { token: string; viaCookie: boolean } {
   const header = req.headers.authorization || '';
   if (header.startsWith('Bearer ')) {
     const t = header.slice(7).trim();
     if (t) return { token: t, viaCookie: false };
   }
-  if (allowAdminCookie) {
-    const cookies = parseCookies(req.headers.cookie);
-    if (cookies[ADMIN_SESSION_COOKIE]) return { token: cookies[ADMIN_SESSION_COOKIE], viaCookie: true };
+  const cookies = parseCookies(req.headers.cookie);
+  if (allowAdminCookie && cookies[ADMIN_SESSION_COOKIE]) {
+    return { token: cookies[ADMIN_SESSION_COOKIE], viaCookie: true };
+  }
+  if (allowUserCookie && cookies[USER_SESSION_COOKIE]) {
+    return { token: cookies[USER_SESSION_COOKIE], viaCookie: true };
   }
   return { token: '', viaCookie: false };
 }
@@ -203,10 +223,15 @@ async function getAuthUserRecord(userId: number): Promise<CachedAuthUser | null>
 }
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-  const { token: rawToken } = extractRawToken(req, false);
+  const { token: rawToken, viaCookie } = extractRawToken(req, false, true);
 
   if (!rawToken) {
     res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  if (viaCookie && !passesCsrfOriginCheck(req)) {
+    res.status(403).json({ error: 'Cross-site request validation failed for session' });
     return;
   }
 

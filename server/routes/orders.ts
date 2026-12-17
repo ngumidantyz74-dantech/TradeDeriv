@@ -23,6 +23,7 @@ import {
   BOT_EXECUTION_INTERVAL_MS,
 } from '../bot-engine-service.ts';
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
+import { parseBoundedInt } from '../validation.ts';
 
 const router = Router();
 
@@ -58,8 +59,8 @@ router.use((_req, res, next) => {
 });
 
 router.get('/orders', requireDb, requireAuth, async (req: AuthRequest, res) => {
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 60)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 60, 1, 200);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
   const rows = await query<any>(
     `SELECT ${ORDER_COLS} FROM virtual_orders WHERE user_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3`,
     [req.user!.id, limit, offset]

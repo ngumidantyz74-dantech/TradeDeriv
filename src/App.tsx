@@ -72,15 +72,15 @@ const StandaloneQuantumLogin: React.FC = () => {
     setSubmitting(true);
     setErrMsg(null);
     try {
-      const res = await apiFetch<{ token: string }>('/api/auth/login', {
+      const res = await apiFetch<{ user?: Record<string, unknown> }>('/api/auth/login', {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({ email: email.trim(), password }),
       });
-      if (!res?.token) {
+      if (!res?.user) {
         throw new Error('Authentication failed');
       }
-      await loginWithToken(res.token);
+      await loginWithToken('session');
       showToast('Signed in to DQI Analyser', 'success');
     } catch (err) {
       setErrMsg(sanitizeUiError(err, 'Invalid email or password'));
@@ -254,13 +254,34 @@ const MainRouter: React.FC = () => {
       );
     }
     return (
-      <div className="min-h-screen w-full bg-[#FF444F] text-white flex items-center justify-center select-none">
-        <span
-          className="text-[46px] sm:text-[56px] font-bold italic tracking-[-0.03em] leading-none text-white"
-          style={{ fontFamily: "'IBM Plex Sans', 'Ubuntu', sans-serif" }}
+      <div className="min-h-screen w-full bg-[#FF444F] text-white flex items-center justify-center select-none p-6">
+        <svg
+          viewBox="0 0 140 50"
+          className="w-[136px] sm:w-[152px] h-auto"
+          fill="#FFFFFF"
+          xmlns="http://www.w3.org/2000/svg"
+          role="img"
+          aria-label="deriv"
         >
-          deriv
-        </span>
+          <g transform="translate(8, 0) skewX(-12)">
+            {/* d */}
+            <path
+              fillRule="evenodd"
+              d="M27.4 5H33V44H27.4V40.6C25.3 43.1 22.2 44.4 18.6 44.4C11.4 44.4 6.5 38.9 6.5 31.1C6.5 23.3 11.4 17.8 18.6 17.8C22.2 17.8 25.3 19.1 27.4 21.6V5ZM19.6 22.9C15.1 22.9 12.2 26.2 12.2 31.1C12.2 36 15.1 39.3 19.6 39.3C24.1 39.3 27.4 36.1 27.4 31.1C27.4 26.1 24.1 22.9 19.6 22.9Z"
+            />
+            {/* e */}
+            <path
+              fillRule="evenodd"
+              d="M63.6 33H44.8C45.3 37.1 48.2 39.6 52.7 39.6C55.6 39.6 57.9 38.6 59.7 36.8L63.2 40.3C60.5 43.1 56.9 44.4 52.4 44.4C44.4 44.4 39.1 39 39.1 31.1C39.1 23.2 44.4 17.8 51.9 17.8C59.4 17.8 63.9 23.1 63.9 30.8C63.9 31.6 63.8 32.3 63.6 33ZM44.9 28.6H58.4C57.9 24.9 55.4 22.6 51.8 22.6C48.2 22.6 45.5 24.9 44.9 28.6Z"
+            />
+            {/* r */}
+            <path d="M70 18.2H75.4V22C77.1 19.2 79.9 17.8 83.4 17.8C84.7 17.8 85.8 18 86.7 18.3L85.6 23.6C84.7 23.3 83.7 23.1 82.5 23.1C78.3 23.1 75.6 25.9 75.6 30.6V44H70V18.2Z" />
+            {/* dotless i */}
+            <rect x="91.5" y="18.2" width="5.6" height="25.8" rx="0.3" />
+            {/* v */}
+            <path d="M103.2 18.2H109.2L117 37.2L124.8 18.2H130.8L119.9 44H114.1L103.2 18.2Z" />
+          </g>
+        </svg>
       </div>
     );
   }

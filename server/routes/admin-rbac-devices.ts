@@ -26,6 +26,7 @@ import {
   sha256Hex,
   signDeviceCredentialToken,
 } from '../rbac-device.ts';
+import { parseBoundedInt } from '../validation.ts';
 
 const router = Router();
 const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1527,8 +1528,8 @@ router.get('/admin/devices/:id/history', requireDb, requireAdmin, requirePermiss
 router.get('/admin/ownership/clients', requireDb, requireAdmin, requireSuperAdmin, async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const statusFilter = typeof req.query.ownership === 'string' ? req.query.ownership.trim() : '';
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 80)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const limit = parseBoundedInt(req.query.limit, 80, 1, 200);
+  const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
 
   const where: string[] = ["u.role NOT IN ('owner', 'admin')"];
   const params: unknown[] = [];
