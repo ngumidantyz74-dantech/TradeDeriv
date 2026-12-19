@@ -333,7 +333,7 @@ export const PortfolioHub: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto">
       {/* Dark Hero Header matching Screenshot 105352 & 114758 cleanly (no Real/Demo pill) */}
-      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
+      <section className="relative bg-[#171A21] text-white px-4 sm:px-8 pt-[10px] -mt-[2px] pb-6 rounded-b-[24px] shadow-[0_6px_18px_rgba(15,23,42,0.12)] lg:rounded-3xl lg:mx-6 lg:mt-4 lg:pt-2">
         <div className="flex items-center justify-start gap-5 sm:gap-7 mb-5 overflow-x-auto no-scrollbar">
           {([
             { id: 'overview', label: 'Overview' },

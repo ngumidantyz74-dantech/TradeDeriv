@@ -307,16 +307,16 @@ export const HomeHub: React.FC = () => {
 
     if (size === 'hero') {
       return (
-        <span className="font-display text-[26px] sm:text-[30px] font-bold tracking-tight tabular-nums text-white whitespace-nowrap">
+        <span className="font-display text-[1.4rem] sm:text-[1.75rem] leading-tight font-bold tracking-tight tabular-nums text-white whitespace-nowrap">
           {formatted} {unit}
         </span>
       );
     }
 
     return (
-      <span className="inline-flex items-baseline gap-1 tabular-nums">
-        <span className="text-[16px] font-bold text-[#111319] dark:text-white">{formatted}</span>
-        <span className="text-[11px] font-normal text-[#6B7280] dark:text-[#8E95A2]">{unit}</span>
+      <span className="inline-flex items-baseline gap-1 tabular-nums flex-wrap">
+        <span className="text-[1rem] font-bold text-[#111319] dark:text-white leading-tight">{formatted}</span>
+        <span className="text-[0.6875rem] font-normal text-[#6B7280] dark:text-[#8E95A2]">{unit}</span>
       </span>
     );
   };
@@ -416,60 +416,64 @@ export const HomeHub: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto">
-      {/* Upper Dark Hero Block */}
-      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
-        <button
-          type="button"
-          onClick={() => setTotalValueOpen(true)}
-          className="inline-flex items-center gap-1 text-[13px] text-[#9BA3B0] hover:text-white transition-colors cursor-pointer"
-        >
-          <span>Total value</span>
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
+      {/* Upper Dark Hero Block matching exact Real Deriv compact horizontal row */}
+      <section className="relative bg-[#171A21] text-white px-4 sm:px-8 pt-3 -mt-[2px] pb-5 rounded-b-[24px] shadow-[0_6px_18px_rgba(15,23,42,0.12)] lg:rounded-3xl lg:mx-6 lg:mt-4 lg:pt-5 lg:pb-6">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setTotalValueOpen(true)}
+              className="inline-flex items-center gap-0.5 text-[0.75rem] text-[#9BA3B0] hover:text-white transition-colors cursor-pointer"
+            >
+              <span>Total value</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
 
-        <div className="mt-0.5 flex items-center gap-2">
-          {renderSplitMoney(totalPortfolioUsd, 'hero')}
-          <button
-            type="button"
-            aria-label="Refresh balance"
-            disabled={refreshingBalance}
-            onClick={handleRefreshBalance}
-            className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
-          >
-            <RotateCw className={`w-[15px] h-[15px] ${refreshingBalance ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
+              {renderSplitMoney(totalPortfolioUsd, 'hero')}
+              <button
+                type="button"
+                aria-label="Refresh balance"
+                disabled={refreshingBalance}
+                onClick={handleRefreshBalance}
+                className="p-1 rounded-full hover:bg-white/10 text-[#C7CDD6] hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCw className={`w-3.5 h-3.5 ${refreshingBalance ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
 
-        <p className="text-[12px] text-[#8E95A2] mt-0.5">Updated just now</p>
+            <p className="text-[0.6875rem] text-[#8E95A2] mt-0.5">Updated just now</p>
+          </div>
 
-        <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
-          <button
-            type="button"
-            onClick={() => setDepositOpen(true)}
-            className="flex flex-col items-center gap-1.5 cursor-pointer group"
-          >
-            <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-sm">
-              <Plus className="w-5 h-5 stroke-[2.3]" />
-            </span>
-            <span className="text-[12px] font-medium text-white/95">Deposit</span>
-          </button>
+          <div className="flex items-start gap-3 sm:gap-5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDepositOpen(true)}
+              className="flex flex-col items-center gap-1 cursor-pointer group"
+            >
+              <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] text-white flex items-center justify-center transition-colors shadow-xs">
+                <Plus className="w-5 h-5 stroke-[2.2]" />
+              </span>
+              <span className="text-[0.7rem] font-medium text-white/95 leading-tight">Deposit</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTransferOpen(true)}
-            className="flex flex-col items-center gap-1.5 cursor-pointer group"
-          >
-            <span className="w-11 h-11 rounded-full border border-white/75 group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
-              <ArrowLeftRight className="w-[18px] h-[18px]" />
-            </span>
-            <span className="text-[12px] font-medium text-white/95">Transfer</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setTransferOpen(true)}
+              className="flex flex-col items-center gap-1 cursor-pointer group"
+            >
+              <span className="w-11 h-11 rounded-full border border-white/40 bg-[#1E222C] group-hover:bg-white/10 text-white flex items-center justify-center transition-colors">
+                <ArrowLeftRight className="w-4 h-4 stroke-[1.9]" />
+              </span>
+              <span className="text-[0.7rem] font-medium text-white/95 leading-tight">Transfer</span>
+            </button>
+          </div>
         </div>
       </section>
 
       {/* My trading accounts horizontal scroller */}
-      <section className="px-4 sm:px-8 mt-6">
-        <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
+      <section className="px-4 sm:px-8 mt-5">
+        <h2 className="font-display text-[1rem] font-bold text-[#111319] dark:text-white mb-3">
           My trading accounts
         </h2>
         <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1 lg:grid lg:grid-cols-4">
@@ -478,7 +482,7 @@ export const HomeHub: React.FC = () => {
               key={card.key}
               type="button"
               onClick={() => setActiveTab(card.tab)}
-              className="min-w-[164px] text-left p-3.5 rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] hover:border-[#FF444F]/50 transition-colors cursor-pointer shrink-0"
+              className="min-w-[44%] sm:min-w-[180px] text-left p-4 rounded-2xl bg-[#F4F5F7] dark:bg-[#181B22] border border-transparent hover:border-[#FF444F]/40 transition-colors cursor-pointer shrink-0"
             >
               <div className="mb-3">
                 {card.badgeType === 'DXN' ? (
@@ -491,7 +495,7 @@ export const HomeHub: React.FC = () => {
                   <Mt5Badge variant={card.variant} />
                 )}
               </div>
-              <p className="text-[13px] font-medium text-[#374151] dark:text-[#E2E6ED] truncate">{card.title}</p>
+              <p className="text-[0.8125rem] font-medium text-[#374151] dark:text-[#E2E6ED] truncate">{card.title}</p>
               <div className="mt-1">{renderSplitMoney(card.bal, 'card', card.unit)}</div>
             </button>
           ))}
@@ -718,8 +722,8 @@ export const HomeHub: React.FC = () => {
       </section>
 
       {/* Explore Deriv 3x2 Circular Icon Grid matching Screenshots */}
-      <section className="px-4 sm:px-8 mt-6">
-        <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
+      <section className="px-4 sm:px-8 mt-5">
+        <h2 className="font-display text-[1rem] font-bold text-[#111319] dark:text-white mb-3">
           Explore{' '}
           {appName.toLowerCase() === 'deriv' ? (
             <DerivWordmark className="h-[0.92em] w-auto align-[-0.04em] ml-0.5" />
@@ -727,7 +731,7 @@ export const HomeHub: React.FC = () => {
             appName
           )}
         </h2>
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-y-5 gap-x-4">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-y-4 gap-x-4">
           {[
             {
               label: 'Exchange',
@@ -765,17 +769,17 @@ export const HomeHub: React.FC = () => {
               key={tile.label}
               type="button"
               onClick={tile.action}
-              className="flex flex-col items-center gap-2 group cursor-pointer relative"
+              className="flex flex-col items-center gap-1.5 group cursor-pointer relative"
             >
-              <div className="relative w-[58px] h-[58px] rounded-full bg-[#F4F5F7] dark:bg-[#181B22] border border-slate-200/80 dark:border-white/[0.06] flex items-center justify-center group-hover:border-[#FF444F]/60 transition-colors">
+              <div className="relative w-14 h-14 sm:w-[60px] sm:h-[60px] rounded-full bg-[#F4F5F7] dark:bg-[#181B22] border border-transparent flex items-center justify-center group-hover:border-[#FF444F]/50 transition-colors">
                 {tile.badge}
                 {tile.isNew && (
-                  <span className="absolute -top-1.5 -right-2 px-1.5 py-0.5 rounded-full bg-[#17B978] text-white text-[9px] font-bold leading-none shadow-xs">
+                  <span className="absolute -top-1 -right-1.5 px-1.5 py-0.5 rounded-full bg-[#17B978] text-white text-[0.5625rem] font-bold leading-none shadow-xs">
                     New
                   </span>
                 )}
               </div>
-              <span className="text-[12px] font-medium text-[#374151] dark:text-[#C7CDD6] text-center whitespace-nowrap">
+              <span className="text-[0.75rem] font-medium text-[#374151] dark:text-[#C7CDD6] text-center whitespace-nowrap">
                 {tile.label}
               </span>
             </button>

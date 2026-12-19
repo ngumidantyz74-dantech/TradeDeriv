@@ -547,7 +547,7 @@ export const CfdsHub: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto">
       {/* Upper Dark Hero Block matching 105311 (Real) & 105321 (Demo) */}
-      <section className="bg-[#171A21] text-white px-4 sm:px-8 pt-2 pb-6 rounded-b-[24px] lg:rounded-3xl lg:mx-6 lg:mt-4">
+      <section className="relative bg-[#171A21] text-white px-4 sm:px-8 pt-[10px] -mt-[2px] pb-6 rounded-b-[24px] shadow-[0_6px_18px_rgba(15,23,42,0.12)] lg:rounded-3xl lg:mx-6 lg:mt-4 lg:pt-2">
         <div className="hidden lg:flex items-center mb-4">
           <div className="inline-flex items-center bg-[#232732] p-1 rounded-full">
             <button
