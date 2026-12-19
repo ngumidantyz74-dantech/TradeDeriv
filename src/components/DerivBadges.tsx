@@ -231,19 +231,21 @@ export const AskAmyPill: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-r from-[#1D202A] via-[#262330] to-[#2B2524] border border-white/[0.12] hover:border-white/25 text-white text-[13px] font-semibold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-r from-[#312E81] via-[#6D28D9] to-[#BE185D] border border-[#C4B5FD]/70 hover:border-[#FDE68A] text-white text-[13px] font-extrabold tracking-tight shadow-[0_2px_12px_rgba(109,40,217,0.45)] hover:shadow-[0_4px_16px_rgba(167,139,250,0.6)] transition-all cursor-pointer whitespace-nowrap shrink-0"
   >
-    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 drop-shadow-sm" aria-hidden="true">
       <path
         d="M11 3L12.7 8.3L18 10L12.7 11.7L11 17L9.3 11.7L4 10L9.3 8.3L11 3Z"
-        fill="#A49BFF"
+        fill="#DDD6FE"
       />
       <path
         d="M18.5 14L19.3 16.5L21.8 17.3L19.3 18.1L18.5 20.6L17.7 18.1L15.2 17.3L17.7 16.5L18.5 14Z"
-        fill="#E0C389"
+        fill="#FDE047"
       />
     </svg>
-    <span>Ask Amy</span>
+    <span className="bg-gradient-to-r from-white via-[#F5E9FF] to-[#FEF08A] bg-clip-text text-transparent font-extrabold">
+      Ask Amy
+    </span>
   </button>
 );
 

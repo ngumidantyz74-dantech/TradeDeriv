@@ -415,7 +415,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Mobile Top App Bar matching exact per-tab screenshot layout */}
         {activeTab !== 'profile' && isCoreMobileHub && (
-          <header className="lg:hidden bg-[#171A21] text-white px-2.5 sm:px-4 pt-3 pb-2 min-h-[56px] flex items-center justify-between sticky top-0 z-30">
+          <header className="lg:hidden bg-[#171A21] text-white px-4 pt-3 pb-2 min-h-[56px] flex items-center justify-between sticky top-0 z-30">
             {/* Left Slot */}
             <div className="w-20 flex items-center justify-start gap-2 shrink-0">
               {activeTab === 'home' ? (
@@ -580,7 +580,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setActiveTab('home');
               }
             }}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer select-none ${
               activeTab === 'home' ? 'text-[#FF444F]' : 'text-[#525866] dark:text-[#8E95A2]'
             }`}
           >
@@ -591,7 +591,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={() => setActiveTab('cfds')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer select-none ${
               activeTab === 'cfds' ? 'text-[#FF444F]' : 'text-[#525866] dark:text-[#8E95A2]'
             }`}
           >
@@ -602,7 +602,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={() => setActiveTab('exchange')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer select-none ${
               activeTab === 'exchange' ? 'text-[#FF444F]' : 'text-[#525866] dark:text-[#8E95A2]'
             }`}
           >
@@ -613,7 +613,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={() => setActiveTab('options')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer select-none ${
               activeTab === 'options' ? 'text-[#FF444F]' : 'text-[#525866] dark:text-[#8E95A2]'
             }`}
           >
@@ -624,7 +624,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={() => setActiveTab('portfolio')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer select-none ${
               activeTab === 'portfolio' ? 'text-[#FF444F]' : 'text-[#525866] dark:text-[#8E95A2]'
             }`}
           >

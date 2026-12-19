@@ -111,19 +111,21 @@ const CashierAskAmyPill: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-r from-[#EEF3FF] via-[#FFF9EA] to-[#FFF0F2] dark:from-[#1D202A] dark:via-[#262330] dark:to-[#2B2524] border border-slate-200/70 dark:border-white/[0.12] hover:brightness-95 dark:hover:border-white/25 text-[#23272F] dark:text-white text-[13px] font-semibold shadow-2xs transition-all cursor-pointer whitespace-nowrap shrink-0"
+    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-r from-[#E0E7FF] via-[#F3E8FF] to-[#FCE7F3] dark:from-[#312E81] dark:via-[#6D28D9] dark:to-[#BE185D] border border-[#818CF8]/70 dark:border-[#C4B5FD]/70 hover:brightness-95 dark:hover:border-[#FDE68A] text-[#2E1065] dark:text-white text-[13px] font-extrabold tracking-tight shadow-[0_2px_10px_rgba(99,102,241,0.28)] dark:shadow-[0_2px_12px_rgba(109,40,217,0.45)] transition-all cursor-pointer whitespace-nowrap shrink-0"
   >
     <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
       <path
         d="M11 3L12.7 8.3L18 10L12.7 11.7L11 17L9.3 11.7L4 10L9.3 8.3L11 3Z"
-        fill="#6D5DFB"
+        fill="#6D28D9"
       />
       <path
         d="M18.5 14L19.3 16.5L21.8 17.3L19.3 18.1L18.5 20.6L17.7 18.1L15.2 17.3L17.7 16.5L18.5 14Z"
-        fill="#D9A441"
+        fill="#D97706"
       />
     </svg>
-    <span>Ask Amy</span>
+    <span className="bg-gradient-to-r from-[#312E81] via-[#6D28D9] to-[#BE185D] dark:from-white dark:via-[#F5E9FF] dark:to-[#FEF08A] bg-clip-text text-transparent font-extrabold">
+      Ask Amy
+    </span>
   </button>
 );
 
