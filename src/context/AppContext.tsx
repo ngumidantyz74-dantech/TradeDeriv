@@ -178,8 +178,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [hideBalances, setHideBalances] = useState<boolean>(() => localStorage.getItem('td_hide_bal') === '1');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('td_theme_v2');
-    return saved === 'light' ? 'light' : 'dark';
+    const saved = localStorage.getItem('td_theme_v3');
+    return saved === 'dark' ? 'dark' : 'light';
   });
   const [activeTab, setActiveTabState] = useState<NavTab>('home');
   const activeTabRef = useRef<NavTab>('home');
@@ -600,7 +600,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
-    localStorage.setItem('td_theme_v2', theme);
+    const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+    if (schemeMeta) {
+      schemeMeta.setAttribute('content', theme === 'dark' ? 'dark' : 'light');
+    }
+    localStorage.setItem('td_theme_v3', theme);
   }, [theme]);
 
   useEffect(() => {
