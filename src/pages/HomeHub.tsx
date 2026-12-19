@@ -30,6 +30,7 @@ import {
   DxnCandlesGraphic,
 } from '../components/DerivBadges';
 import { DepositSheet, TransferScreen } from '../components/CashierFlows';
+import { DerivWordmark } from '../components/TradeDerivLogo';
 
 type PromoSlide = {
   id: string;
@@ -719,7 +720,12 @@ export const HomeHub: React.FC = () => {
       {/* Explore Deriv 3x2 Circular Icon Grid matching Screenshots */}
       <section className="px-4 sm:px-8 mt-6">
         <h2 className="font-display text-[17px] font-bold text-[#111319] dark:text-white mb-3">
-          Explore {appName === 'DERIV' ? 'Deriv' : appName}
+          Explore{' '}
+          {appName.toLowerCase() === 'deriv' ? (
+            <DerivWordmark className="h-[0.92em] w-auto align-[-0.04em] ml-0.5" />
+          ) : (
+            appName
+          )}
         </h2>
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-y-5 gap-x-4">
           {[

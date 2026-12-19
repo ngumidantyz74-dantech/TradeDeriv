@@ -34,6 +34,7 @@ import {
   CTraderBadge,
   OptionsSquareBadge,
 } from './DerivBadges';
+import { DerivWordmark } from './TradeDerivLogo';
 
 interface MpesaLimitsInfo {
   reachable: boolean;
@@ -111,19 +112,30 @@ const CashierAskAmyPill: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-r from-[#E0E7FF] via-[#F3E8FF] to-[#FCE7F3] dark:from-[#312E81] dark:via-[#6D28D9] dark:to-[#BE185D] border border-[#818CF8]/70 dark:border-[#C4B5FD]/70 hover:brightness-95 dark:hover:border-[#FDE68A] text-[#2E1065] dark:text-white text-[13px] font-extrabold tracking-tight shadow-[0_2px_10px_rgba(99,102,241,0.28)] dark:shadow-[0_2px_12px_rgba(109,40,217,0.45)] transition-all cursor-pointer whitespace-nowrap shrink-0"
+    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[linear-gradient(90deg,#E8F4FC_0%,#ECEBFF_32%,#F6EAFC_60%,#FFF4E2_100%)] dark:bg-[linear-gradient(90deg,#182730_0%,#182436_14%,#1C1A33_34%,#261B34_54%,#282223_74%,#282823_100%)] border border-[#CBD5E1]/60 dark:border-transparent hover:brightness-95 dark:hover:brightness-110 text-[13px] font-bold tracking-tight transition-all cursor-pointer whitespace-nowrap shrink-0"
   >
-    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" aria-hidden="true">
+      <defs>
+        <linearGradient id="cashier-ask-amy-main-star" x1="0%" y1="50%" x2="100%" y2="50%">
+          <stop offset="0%" stopColor="#A4CBF8" />
+          <stop offset="55%" stopColor="#C09CF0" />
+          <stop offset="100%" stopColor="#E99FF3" />
+        </linearGradient>
+      </defs>
       <path
-        d="M11 3L12.7 8.3L18 10L12.7 11.7L11 17L9.3 11.7L4 10L9.3 8.3L11 3Z"
-        fill="#6D28D9"
+        d="M9.6 3.5L11.2 9.1L16.8 11.2L11.2 13.3L9.6 18.9L8 13.3L2.4 11.2L8 9.1L9.6 3.5Z"
+        fill="url(#cashier-ask-amy-main-star)"
       />
       <path
-        d="M18.5 14L19.3 16.5L21.8 17.3L19.3 18.1L18.5 20.6L17.7 18.1L15.2 17.3L17.7 16.5L18.5 14Z"
-        fill="#D97706"
+        d="M18.4 2.2L19.2 4.8L21.8 5.6L19.2 6.4L18.4 9L17.6 6.4L15 5.6L17.6 4.8L18.4 2.2Z"
+        fill="#FEDE9F"
+      />
+      <path
+        d="M18.4 14.4L19.2 16.9L21.7 17.7L19.2 18.5L18.4 21L17.6 18.5L15.1 17.7L17.6 16.9L18.4 14.4Z"
+        fill="#FDDD9E"
       />
     </svg>
-    <span className="bg-gradient-to-r from-[#312E81] via-[#6D28D9] to-[#BE185D] dark:from-white dark:via-[#F5E9FF] dark:to-[#FEF08A] bg-clip-text text-transparent font-extrabold">
+    <span className="bg-[linear-gradient(90deg,#2563EB_0%,#7C3AED_45%,#D97706_100%)] dark:bg-[linear-gradient(90deg,#A9DDFA_0%,#9FABFB_22%,#CB9EEC_42%,#E99DF1_60%,#FEDD9F_82%,#FCE89D_100%)] bg-clip-text text-transparent font-bold leading-none">
       Ask Amy
     </span>
   </button>
@@ -1133,7 +1145,7 @@ export const DepositSheet: React.FC<{
             className="min-w-[112px] bg-[#F4F5F7] dark:bg-[#222631] hover:bg-slate-200/70 dark:hover:bg-[#292E3C] rounded-2xl px-3 py-4 flex flex-col items-center gap-2.5 border border-slate-200/80 dark:border-white/[0.06] cursor-pointer shrink-0"
           >
             <div className="h-9 flex items-center justify-center font-display font-extrabold text-[13px]">
-              <span className="text-[#FF444F] italic mr-1">deriv</span>
+              <DerivWordmark className="h-[13px] w-auto text-[#FF444F] mr-1" />
               <span>P2P</span>
             </div>
             <span className="text-[12px] font-semibold whitespace-nowrap">Deriv P2P</span>

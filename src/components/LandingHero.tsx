@@ -13,7 +13,7 @@ import {
   ChevronDown,
   CheckCircle2,
 } from 'lucide-react';
-import { TradeDerivLogo } from './TradeDerivLogo';
+import { TradeDerivLogo, DerivWordmark } from './TradeDerivLogo';
 import { useApp } from '../context/AppContext';
 import { apiFetch, safeExternalHref } from '../lib/api';
 
@@ -421,12 +421,7 @@ export const LandingHero: React.FC = () => {
                 className="text-left cursor-pointer"
                 title="Back to landing"
               >
-                <span
-                  className="text-[27px] font-bold italic tracking-[-0.03em] leading-none text-[#FF444F] select-none"
-                  style={{ fontFamily: "'IBM Plex Sans', 'Ubuntu', sans-serif" }}
-                >
-                  deriv
-                </span>
+                <DerivWordmark className="h-[22px] w-auto text-[#FF444F] select-none" />
               </button>
             )}
 
@@ -971,7 +966,13 @@ export const LandingHero: React.FC = () => {
 
           <div className="mt-5 flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-2 text-xs text-white/75">
             <span>
-              New to {appName}?{' '}
+              New to{' '}
+              {appName.toLowerCase() === 'deriv' ? (
+                <DerivWordmark className="h-[0.95em] w-auto align-[-0.05em]" />
+              ) : (
+                appName
+              )}
+              ?{' '}
               <a
                 href={partnerLink}
                 target="_blank"
@@ -1011,7 +1012,12 @@ export const LandingHero: React.FC = () => {
                   }}
                   className="w-full py-3.5 px-5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm text-center cursor-pointer"
                 >
-                  Log in to {appName}
+                  Log in to{' '}
+                  {appName.toLowerCase() === 'deriv' ? (
+                    <DerivWordmark className="h-[0.95em] w-auto align-[-0.05em] ml-0.5" />
+                  ) : (
+                    appName
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1021,7 +1027,13 @@ export const LandingHero: React.FC = () => {
                   }}
                   className="w-full py-3.5 px-5 rounded-full border border-white/25 hover:bg-white/10 text-white font-semibold text-sm text-center cursor-pointer"
                 >
-                  Open {appName} Account
+                  Open{' '}
+                  {appName.toLowerCase() === 'deriv' ? (
+                    <DerivWordmark className="h-[0.95em] w-auto align-[-0.05em] mx-0.5" />
+                  ) : (
+                    appName
+                  )}{' '}
+                  Account
                 </button>
                 <a
                   href={partnerLink}
