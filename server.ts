@@ -51,7 +51,13 @@ import {
   checkNotModified,
   registerWsClientCountProvider,
 } from './server/bandwidth-monitor.ts';
-import { parseCookies, USER_SESSION_COOKIE } from './server/middleware/auth.ts';
+import {
+  parseCookies,
+  USER_SESSION_COOKIE,
+  QUANTUM_SESSION_COOKIE,
+  setStrictNoCacheHeaders,
+} from './server/middleware/auth.ts';
+import { getSessionRevokedBeforeEpoch, verifyActiveQuantumSession } from './server/rbac-device.ts';
 
 async function bootstrapServer() {
   // Ensure database schema is ready, recover interrupted bot runs, and run initial 24h log retention pruning
@@ -166,7 +172,6 @@ async function bootstrapServer() {
     if (m === 'OPTIONS') return true;
     if (p === '/api/health' && m === 'GET') return true;
     if (p === '/api/settings/public' && m === 'GET') return true;
-    if (p === '/api/auth/login' && m === 'POST') return true;
     if (p === '/api/auth/me' && m === 'GET') return true;
     if (p.startsWith('/api/quantum/') || p === '/api/quantum') return true;
     if ((p === '/api/market/instruments' || p === '/api/market/candles' || p === '/api/market/digit-analysis') && m === 'GET') {
@@ -467,6 +472,8 @@ async function bootstrapServer() {
   app.use('/api/admin/login', createSlidingRateLimiter(15 * 60 * 1000, 20, 'admin_login'));
   app.use('/api/admin/bootstrap', createSlidingRateLimiter(15 * 60 * 1000, 10, 'admin_bootstrap'));
   app.use('/api/admin/devices/enroll', createSlidingRateLimiter(15 * 60 * 1000, 15, 'admin_device_enroll'));
+  app.use('/api/quantum/auth/login', createSlidingRateLimiter(15 * 60 * 1000, 20, 'quantum_login'));
+  app.use('/api/quantum/devices/enroll', createSlidingRateLimiter(15 * 60 * 1000, 15, 'quantum_device_enroll'));
   app.use('/api/quantum/scan', createSlidingRateLimiter(60 * 1000, 120, 'quantum_scan'));
   app.use('/api/deriv/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
   app.use('/api/cashier/webhook', createSlidingRateLimiter(60 * 1000, 120, 'deriv_webhook'));
@@ -677,7 +684,7 @@ async function bootstrapServer() {
       })),
     });
 
-  wss.on('connection', (socket, req) => {
+  wss.on('connection', async (socket, req) => {
     let userId: number | null = null;
     let hidden = false;
     let subscribedExchange = false;
@@ -686,12 +693,26 @@ async function bootstrapServer() {
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
       const cookies = parseCookies(req.headers.cookie);
-      const token = cookies[USER_SESSION_COOKIE] || url.searchParams.get('token');
+      const token = connIsQuantum
+        ? cookies[QUANTUM_SESSION_COOKIE] || ''
+        : cookies[USER_SESSION_COOKIE] || cookies[QUANTUM_SESSION_COOKIE] || url.searchParams.get('token');
       hidden = url.searchParams.get('hidden') === '1';
       subscribedExchange = !connIsQuantum && url.searchParams.get('exchange') === '1';
       if (token) {
-        const decoded = jwt.verify(token, config.jwtSecret) as { id: number };
-        userId = decoded.id;
+        const decoded = jwt.verify(token, config.jwtSecret) as { id: number; jti?: string; scope?: string; iat?: number };
+        const revokedBefore = await getSessionRevokedBeforeEpoch();
+        if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
+          userId = null;
+        } else if (decoded.scope === 'quantum' || connIsQuantum) {
+          if (decoded.scope === 'quantum' && decoded.jti) {
+            const qCheck = await verifyActiveQuantumSession(decoded.jti, decoded.id);
+            userId = qCheck.ok ? decoded.id : null;
+          } else {
+            userId = null;
+          }
+        } else {
+          userId = decoded.id;
+        }
       }
     } catch {
       userId = null;
@@ -873,9 +894,18 @@ async function bootstrapServer() {
         return;
       }
       const isQ = Boolean(res.locals.isQuantumHost);
+      const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
       const html = isQ ? cachedQuantumIndexHtml : cachedDistIndexHtml;
       const etag = isQ ? quantumHtmlEtag : mainHtmlEtag;
       res.vary('Host');
+      if (isQ || isQPath) {
+        setStrictNoCacheHeaders(res);
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+        res.type('text/html').send(html);
+        return;
+      }
       setPublicCacheHeaders(res, 'no-cache, must-revalidate', etag);
       if (checkNotModified(req, res, etag)) return;
       res.type('text/html').send(html);
@@ -888,13 +918,19 @@ async function bootstrapServer() {
     });
     app.use(async (req, res, next) => {
       res.vary('Host');
-      if (res.locals.isQuantumHost && isQuantumAllowedPagePath(req.path)) {
+      const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
+      if ((res.locals.isQuantumHost && isQuantumAllowedPagePath(req.path)) || (req.method === 'GET' && isQPath)) {
         try {
           const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
           const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
           res.vary('Host');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.status(200).type('text/html').send(injectQuantumHtmlMeta(transformed, true));
+          setStrictNoCacheHeaders(res);
+          res.setHeader('X-Frame-Options', 'DENY');
+          res.setHeader('Referrer-Policy', 'no-referrer');
+          res
+            .status(200)
+            .type('text/html')
+            .send(res.locals.isQuantumHost ? injectQuantumHtmlMeta(transformed, true) : transformed);
           return;
         } catch (err) {
           vite.ssrFixStacktrace(err as Error);

@@ -4,10 +4,15 @@ import { config, parseSingleHostname, resolveValidatedRequestHost } from '../con
 import { queryOne, logAdminAction } from '../db.ts';
 import {
   type AdminContext,
+  type VerifiedDeviceRecord,
   loadAdminSecurityProfile,
+  loadQuantumSecurityProfile,
   resolveVerifiedDevice,
   verifyActiveAdminSession,
+  verifyActiveQuantumSession,
+  getSessionRevokedBeforeEpoch,
   invalidateAdminSecurityCaches,
+  invalidateQuantumSecurityCaches,
   logDeviceActivity,
 } from '../rbac-device.ts';
 
@@ -16,15 +21,30 @@ export interface AuthUserPayload {
   email: string;
   role: string;
   jti?: string;
+  scope?: string;
+  iat?: number;
+}
+
+export interface QuantumSessionContext {
+  userId: number;
+  email: string;
+  fullName: string;
+  role: string;
+  isSuperAdmin: boolean;
+  device: VerifiedDeviceRecord | null;
+  sessionJti: string;
+  expiresAt: string | null;
 }
 
 export interface AuthRequest extends Request {
   user?: AuthUserPayload;
   adminCtx?: AdminContext;
+  quantumCtx?: QuantumSessionContext;
 }
 
 export const ADMIN_SESSION_COOKIE = 'td_admin_session';
 export const USER_SESSION_COOKIE = 'td_user_session';
+export const QUANTUM_SESSION_COOKIE = 'td_quantum_session';
 
 export function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -75,6 +95,18 @@ export function getUserCookieOptions(req?: Request) {
   };
 }
 
+export function getQuantumCookieOptions(req?: Request) {
+  const secure = isSecureTransport(req);
+  return {
+    httpOnly: true,
+    sameSite: secure ? ('none' as const) : ('lax' as const),
+    secure,
+    ...(secure ? { partitioned: true } : {}),
+    path: '/',
+    maxAge: 12 * 60 * 60 * 1000, // 12 hours (matches admin session lifetime)
+  };
+}
+
 export function signUserToken(user: { id: number; email: string; role: string }, expiresIn: '7d' | '12h' = '7d'): string {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role },
@@ -89,6 +121,17 @@ export function signAdminSessionToken(
 ): string {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role, jti: user.jti },
+    config.jwtSecret,
+    { expiresIn }
+  );
+}
+
+export function signQuantumSessionToken(
+  user: { id: number; email: string; role: string; jti: string; deviceId: number | null },
+  expiresIn: '12h' = '12h'
+): string {
+  return jwt.sign(
+    { id: user.id, email: user.email, role: user.role, jti: user.jti, scope: 'quantum', deviceId: user.deviceId },
     config.jwtSecret,
     { expiresIn }
   );
@@ -140,7 +183,7 @@ export function extractRawToken(
   return { token: '', viaCookie: false };
 }
 
-function passesCsrfOriginCheck(req: Request): boolean {
+export function passesCsrfOriginCheck(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
 
@@ -185,16 +228,18 @@ interface CachedAuthUser {
   cachedAt: number;
 }
 
-const AUTH_CACHE_TTL_MS = 10_000;
+const AUTH_CACHE_TTL_MS = 30_000;
 const authUserCache = new Map<number, CachedAuthUser>();
 
 export function invalidateAuthUserCache(userId?: number): void {
   if (userId !== undefined) {
     authUserCache.delete(userId);
     invalidateAdminSecurityCaches({ adminUserId: userId });
+    invalidateQuantumSecurityCaches({ userId });
   } else {
     authUserCache.clear();
     invalidateAdminSecurityCaches();
+    invalidateQuantumSecurityCaches();
   }
 }
 
@@ -222,10 +267,177 @@ async function getAuthUserRecord(userId: number): Promise<CachedAuthUser | null>
   return entry;
 }
 
+export function setStrictNoCacheHeaders(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
+}
+
+export async function validateQuantumSessionForRequest(req: Request): Promise<{
+  ok: boolean;
+  status: number;
+  code: string;
+  error: string;
+  ctx?: QuantumSessionContext;
+}> {
+  const cookies = parseCookies(req.headers.cookie);
+  const rawToken = cookies[QUANTUM_SESSION_COOKIE] || '';
+  if (!rawToken) {
+    return { ok: false, status: 401, code: 'QUANTUM_AUTH_REQUIRED', error: 'Quantum Analyser authentication required' };
+  }
+
+  if (!passesCsrfOriginCheck(req)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CSRF_ORIGIN_MISMATCH',
+      error: 'Cross-site request validation failed for Quantum session',
+    };
+  }
+
+  let decoded: AuthUserPayload;
+  try {
+    decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+  } catch {
+    return { ok: false, status: 401, code: 'SESSION_INVALID', error: 'Invalid or expired Quantum session token' };
+  }
+
+  if (decoded.scope !== 'quantum' || !decoded.jti) {
+    return { ok: false, status: 401, code: 'SESSION_INVALID', error: 'Invalid Quantum session scope' };
+  }
+
+  const revokedBefore = await getSessionRevokedBeforeEpoch();
+  if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'SESSION_REVOKED',
+      error: 'Your session has been revoked for security. Please sign in again.',
+    };
+  }
+
+  const profile = await loadQuantumSecurityProfile(decoded.id);
+  if (!profile) {
+    return { ok: false, status: 401, code: 'ACCOUNT_NOT_FOUND', error: 'Account unavailable' };
+  }
+  if (profile.status !== 'active') {
+    return { ok: false, status: 403, code: 'ACCOUNT_INACTIVE', error: `Account is ${profile.status}` };
+  }
+  if (profile.lockedUntil && new Date(profile.lockedUntil).getTime() > Date.now()) {
+    return { ok: false, status: 403, code: 'ACCOUNT_LOCKED', error: 'Account is temporarily locked by security controls' };
+  }
+
+  const sessionCheck = await verifyActiveQuantumSession(decoded.jti, profile.userId);
+  if (!sessionCheck.ok) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'SESSION_REVOKED',
+      error: 'Quantum session revoked or expired. Please sign in again.',
+    };
+  }
+
+  const devCheck = await resolveVerifiedDevice(req);
+  const reqIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+
+  if (!profile.isSuperAdmin) {
+    if (!devCheck.ok || !devCheck.device) {
+      logDeviceActivity({
+        deviceId: devCheck.device?.id ?? null,
+        adminUserId: profile.userId,
+        eventType: 'quantum_blocked_unverified_device',
+        ipAddress: reqIp,
+        userAgent: String(req.headers['user-agent'] || ''),
+        details: { reason: devCheck.reason, path: req.originalUrl },
+      }).catch(() => {});
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEVICE_UNAUTHORIZED',
+        error: 'Unauthorized or revoked device. Enroll this device before accessing Quantum Analyser.',
+      };
+    }
+
+    if (!profile.assignedDeviceIds.includes(devCheck.device.id)) {
+      logDeviceActivity({
+        deviceId: devCheck.device.id,
+        adminUserId: profile.userId,
+        eventType: 'quantum_blocked_unassigned_device',
+        ipAddress: reqIp,
+        userAgent: String(req.headers['user-agent'] || ''),
+        details: { path: req.originalUrl },
+      }).catch(() => {});
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEVICE_NOT_ASSIGNED',
+        error: 'This device is not authorized for your Quantum Analyser account.',
+      };
+    }
+
+    if (sessionCheck.deviceId !== null && sessionCheck.deviceId !== devCheck.device.id) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEVICE_SESSION_MISMATCH',
+        error: 'Quantum session does not match the verified device credential.',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    code: 'OK',
+    error: '',
+    ctx: {
+      userId: profile.userId,
+      email: profile.email,
+      fullName: profile.fullName,
+      role: profile.role,
+      isSuperAdmin: profile.isSuperAdmin,
+      device: devCheck.ok && devCheck.device ? devCheck.device : null,
+      sessionJti: decoded.jti,
+      expiresAt: sessionCheck.expiresAt,
+    },
+  };
+}
+
+export async function requireQuantumAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  setStrictNoCacheHeaders(res);
+  const check = await validateQuantumSessionForRequest(req);
+  if (!check.ok || !check.ctx) {
+    res.status(check.status).json({ error: check.error, code: check.code });
+    return;
+  }
+  req.user = {
+    id: check.ctx.userId,
+    email: check.ctx.email,
+    role: check.ctx.role,
+    jti: check.ctx.sessionJti,
+    scope: 'quantum',
+  };
+  req.quantumCtx = check.ctx;
+  next();
+}
+
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  // On isolated Quantum host (dqianalyser.site), strictly require device-bound Quantum session cookie
+  if (Boolean(res.locals?.isQuantumHost)) {
+    await requireQuantumAuth(req, res, next);
+    return;
+  }
+
   const { token: rawToken, viaCookie } = extractRawToken(req, false, true);
 
   if (!rawToken) {
+    // Allow main-site routes (e.g. /quantum standalone) authenticated with a valid Quantum session
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[QUANTUM_SESSION_COOKIE]) {
+      await requireQuantumAuth(req, res, next);
+      return;
+    }
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
@@ -237,6 +449,15 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 
   try {
     const decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+    const revokedBefore = await getSessionRevokedBeforeEpoch();
+    if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
+      res.status(401).json({
+        error: 'Session revoked for security upgrade. Please sign in again.',
+        code: 'SESSION_REVOKED',
+      });
+      return;
+    }
+
     const dbUser = await getAuthUserRecord(decoded.id);
 
     if (!dbUser) {
@@ -274,6 +495,14 @@ export async function requireAdmin(req: AuthRequest, res: Response, next: NextFu
 
   try {
     const decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+    const revokedBefore = await getSessionRevokedBeforeEpoch();
+    if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
+      res.status(401).json({
+        error: 'Administrator session revoked for security upgrade. Please sign in again.',
+        code: 'SESSION_REVOKED',
+      });
+      return;
+    }
     const profile = await loadAdminSecurityProfile(decoded.id);
 
     if (!profile) {

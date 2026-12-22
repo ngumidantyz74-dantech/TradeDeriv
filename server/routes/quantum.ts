@@ -1,19 +1,490 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { query, queryOne, execute, requireDb } from '../db.ts';
-import { config } from '../config.ts';
+import { query, queryOne, execute, requireDb, logAdminAction } from '../db.ts';
+import { config, resolveValidatedRequestHost } from '../config.ts';
 import { randomId } from '../crypto.ts';
+import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import { derivWs } from '../deriv-client.ts';
 import { CURATED_DERIV_INSTRUMENTS } from '../catalog.ts';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import {
+  QUANTUM_SESSION_COOKIE,
+  getQuantumCookieOptions,
+  parseCookies,
+  passesCsrfOriginCheck,
+  requireAuth,
+  requireQuantumAuth,
+  setStrictNoCacheHeaders,
+  signQuantumSessionToken,
+  verifyJwtToken,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import {
+  DEVICE_COOKIE_NAME,
+  createQuantumSessionRecord,
+  getDeviceCookieOptions,
+  invalidateAdminSecurityCaches,
+  invalidateQuantumSecurityCaches,
+  loadQuantumSecurityProfile,
+  logDeviceActivity,
+  resolveVerifiedDevice,
+  revokeQuantumSessionByJti,
+  sha256Hex,
+  signDeviceCredentialToken,
+} from '../rbac-device.ts';
 
 const router = Router();
+const QUANTUM_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const getReqIp = (req: AuthRequest): string =>
+  String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
 
 router.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
+  setStrictNoCacheHeaders(res);
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Vary', 'Host, Origin, Cookie');
   next();
+});
+
+// =========================================================================
+// 0. QUANTUM ANALYSER DEVICE ENROLLMENT & DEVICE-BOUND AUTHENTICATION
+//    (Mirrors exact Admin Console cryptographic device enrollment & login)
+// =========================================================================
+
+router.get('/quantum/devices/status', requireDb, async (req, res) => {
+  const hostCheck = resolveValidatedRequestHost(req);
+  const check = await resolveVerifiedDevice(req);
+  if (!check.ok || !check.device) {
+    res.json({
+      verified: false,
+      device: null,
+      reason: check.reason,
+      authorizedOrigin: hostCheck.valid ? hostCheck.host : null,
+    });
+    return;
+  }
+  res.json({
+    verified: true,
+    device: {
+      id: check.device.id,
+      device_uid: check.device.device_uid,
+      device_name: check.device.device_name,
+      device_type: check.device.device_type,
+      platform: check.device.platform,
+      verification_status: check.device.verification_status,
+    },
+    reason: 'verified',
+    authorizedOrigin: hostCheck.valid ? hostCheck.host : null,
+  });
+});
+
+router.post('/quantum/devices/enroll', requireDb, async (req: AuthRequest, res) => {
+  if (!passesCsrfOriginCheck(req)) {
+    res.status(403).json({ error: 'Cross-site request validation failed.', code: 'CSRF_ORIGIN_MISMATCH' });
+    return;
+  }
+  const { enrollmentToken, email, password, deviceLabel, platform } = req.body || {};
+  const cleanToken = String(enrollmentToken || '').trim();
+  if (!cleanToken) {
+    res.status(400).json({ error: 'One-time device enrollment token is required.' });
+    return;
+  }
+
+  const tokenHash = sha256Hex(cleanToken);
+  const ip = getReqIp(req);
+  const ua = String(req.headers['user-agent'] || '').slice(0, 240);
+
+  const dev = await queryOne<any>(
+    `SELECT id, device_uid, device_name, device_type, platform, credential_hash,
+            enrollment_expires_at, verification_status, is_active, revoked_at, owner_admin_id
+     FROM registered_devices
+     WHERE enrollment_token_hash = $1`,
+    [tokenHash]
+  );
+
+  if (!dev) {
+    res.status(401).json({ error: 'Invalid or already used device enrollment token.' });
+    return;
+  }
+  if (!dev.is_active || dev.revoked_at || dev.verification_status === 'revoked') {
+    res.status(403).json({ error: 'This device has been revoked by the Super Admin.' });
+    return;
+  }
+  if (dev.enrollment_expires_at && new Date(dev.enrollment_expires_at).getTime() < Date.now()) {
+    res.status(401).json({ error: 'Device enrollment token has expired. Request a new token from the Super Admin.' });
+    return;
+  }
+
+  const isReplacement = Boolean(dev.credential_hash) || dev.verification_status === 're_enrollment_required';
+  let verifiedActorId: number | null = null;
+
+  if (isReplacement) {
+    if (!email || !password) {
+      res.status(403).json({
+        error: 'Device replacement requires account email and password verification alongside the re-enrollment token.',
+        code: 'REENROLL_CREDENTIALS_REQUIRED',
+      });
+      return;
+    }
+    const cleanEmail = String(email).trim().toLowerCase();
+    const acct = await queryOne<{ id: number; role: string; status: string; password_hash: string }>(
+      'SELECT id, role, status, password_hash FROM users WHERE email = $1',
+      [cleanEmail]
+    );
+    if (!acct || acct.status !== 'active') {
+      res.status(403).json({ error: 'Valid active account credentials required for device replacement.' });
+      return;
+    }
+    const pwRes = await verifyPasswordHash(String(password), acct.password_hash);
+    if (!pwRes.valid) {
+      res.status(401).json({ error: 'Password verification failed during device replacement.' });
+      return;
+    }
+    if (acct.role !== 'owner') {
+      const assigned = await queryOne<{ id: number }>(
+        `SELECT id FROM quantum_device_assignments WHERE user_id = $1 AND device_id = $2 AND is_active = TRUE AND revoked_at IS NULL
+         UNION
+         SELECT id FROM admin_devices WHERE admin_user_id = $1 AND device_id = $2 AND is_active = TRUE AND revoked_at IS NULL
+         LIMIT 1`,
+        [acct.id, dev.id]
+      );
+      if (!assigned) {
+        res.status(403).json({ error: 'This account is not assigned to the device being replaced.' });
+        return;
+      }
+    }
+    verifiedActorId = acct.id;
+  }
+
+  const rawSecret = randomId(32);
+  const credentialHash = sha256Hex(rawSecret);
+
+  const updated = await queryOne<any>(
+    `UPDATE registered_devices
+     SET credential_hash = $1,
+         enrollment_token_hash = NULL,
+         enrollment_expires_at = NULL,
+         verification_status = 'verified',
+         is_active = TRUE,
+         enrolled_at = NOW(),
+         last_seen_at = NOW(),
+         last_ip = $2,
+         user_agent_hint = $3,
+         device_name = COALESCE(NULLIF($4, ''), device_name),
+         platform = COALESCE(NULLIF($5, ''), platform),
+         updated_at = NOW()
+     WHERE id = $6
+     RETURNING id, device_uid, device_name, device_type, platform, verification_status, is_active, enrolled_at`,
+    [
+      credentialHash,
+      ip,
+      ua,
+      deviceLabel ? String(deviceLabel).trim().slice(0, 120) : '',
+      platform ? String(platform).trim().slice(0, 40) : '',
+      dev.id,
+    ]
+  );
+
+  const signedCred = signDeviceCredentialToken(dev.device_uid, rawSecret);
+  res.cookie(DEVICE_COOKIE_NAME, signedCred, getDeviceCookieOptions(req));
+  invalidateAdminSecurityCaches({ deviceUid: dev.device_uid });
+
+  await logDeviceActivity({
+    deviceId: dev.id,
+    adminUserId: verifiedActorId || dev.owner_admin_id,
+    actorAdminId: verifiedActorId,
+    eventType: isReplacement ? 'quantum_device_re_enrolled' : 'quantum_device_enrolled',
+    ipAddress: ip,
+    userAgent: ua,
+    details: { deviceUid: dev.device_uid, isReplacement, source: 'quantum_analyser' },
+  }).catch(() => {});
+
+  await logAdminAction(
+    verifiedActorId || dev.owner_admin_id || null,
+    isReplacement ? 'quantum_device_re_enrolled' : 'quantum_device_enrolled',
+    'registered_devices',
+    String(dev.id),
+    { deviceUid: dev.device_uid, isReplacement },
+    { ipAddress: ip, actionResult: 'success', deviceId: dev.id }
+  ).catch(() => {});
+
+  res.json({ ok: true, device: updated });
+});
+
+router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
+  if (!passesCsrfOriginCheck(req)) {
+    res.status(403).json({ error: 'Cross-site request validation failed.', code: 'CSRF_ORIGIN_MISMATCH' });
+    return;
+  }
+  const { email, password } = req.body || {};
+  if (!email || !password) {
+    res.status(400).json({ error: 'Email and password are required' });
+    return;
+  }
+  const cleanEmail = String(email).trim().toLowerCase();
+  if (!QUANTUM_EMAIL_RE.test(cleanEmail)) {
+    res.status(400).json({ error: 'Enter a valid email address' });
+    return;
+  }
+  const ip = getReqIp(req);
+  const ua = String(req.headers['user-agent'] || '').slice(0, 240);
+
+  // Progressive rate limiting / temporary lockout (5 failures in 5 mins per IP or email)
+  const failStats = await queryOne<{ cnt: number; oldest_at: string | null }>(
+    `WITH last_success AS (
+       SELECT COALESCE(MAX(created_at), '1970-01-01'::timestamptz) as ts
+       FROM quantum_login_attempts
+       WHERE success = TRUE
+         AND (email = $1 OR ip_address = $2)
+     )
+     SELECT COUNT(*)::int as cnt, MIN(created_at)::text as oldest_at
+     FROM quantum_login_attempts
+     WHERE success = FALSE
+       AND COALESCE(reason, '') <> 'rate_limited_lockout'
+       AND created_at > NOW() - INTERVAL '5 minutes'
+       AND created_at > (SELECT ts FROM last_success)
+       AND (email = $1 OR ip_address = $2)`,
+    [cleanEmail, ip]
+  );
+
+  if ((failStats?.cnt || 0) >= 5) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'rate_limited_lockout']
+    );
+    const oldestMs = failStats?.oldest_at ? new Date(failStats.oldest_at).getTime() : NaN;
+    const retryAfterSeconds = Number.isFinite(oldestMs)
+      ? Math.max(1, Math.min(300, Math.ceil((oldestMs + 5 * 60 * 1000 - Date.now()) / 1000)))
+      : 300;
+    const waitMins = Math.floor(retryAfterSeconds / 60);
+    const waitSecs = retryAfterSeconds % 60;
+    const waitLabel = waitMins > 0 ? `${waitMins}m ${waitSecs}s` : `${waitSecs}s`;
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many failed login attempts. Temporary 5-minute security lockout active. Try again in ${waitLabel}.`,
+      retryAfterSeconds,
+    });
+    return;
+  }
+
+  const user = await queryOne<any>(
+    'SELECT id, email, full_name, role, status, locked_until, password_hash FROM users WHERE email = $1',
+    [cleanEmail]
+  );
+  if (!user) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'unknown_email']
+    );
+    res.status(401).json({ error: 'Invalid Quantum operator credentials' });
+    return;
+  }
+  if (user.status !== 'active') {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, `account_${user.status}`]
+    );
+    res.status(403).json({ error: `Account is ${user.status}` });
+    return;
+  }
+  if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'account_locked']
+    );
+    res.status(403).json({ error: 'Account is temporarily locked by security controls.' });
+    return;
+  }
+
+  const { valid, needsRehash } = await verifyPasswordHash(String(password), user.password_hash);
+  if (!valid) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'bad_password']
+    );
+    res.status(401).json({ error: 'Invalid Quantum operator credentials' });
+    return;
+  }
+
+  if (needsRehash) {
+    const upgraded = await hashPasswordArgon2id(String(password));
+    await execute('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [upgraded, user.id]);
+  }
+
+  invalidateQuantumSecurityCaches({ userId: user.id });
+  const profile = await loadQuantumSecurityProfile(user.id);
+  if (!profile) {
+    res.status(403).json({ error: 'Quantum security profile unavailable.' });
+    return;
+  }
+
+  const devCheck = await resolveVerifiedDevice(req);
+
+  // Strict Device-Bound Authentication Gate (matches Admin Console login — Super Admin owner bypasses)
+  if (!profile.isSuperAdmin) {
+    if (!devCheck.ok || !devCheck.device) {
+      await execute(
+        'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+        [cleanEmail, ip, `blocked_unverified_device:${devCheck.reason}`]
+      );
+      await logDeviceActivity({
+        deviceId: devCheck.device?.id ?? null,
+        adminUserId: user.id,
+        actorAdminId: user.id,
+        eventType: 'quantum_blocked_login_unverified_device',
+        ipAddress: ip,
+        userAgent: ua,
+        details: { reason: devCheck.reason, email: cleanEmail },
+      }).catch(() => {});
+
+      const isRevoked = devCheck.reason === 'device_revoked_or_inactive';
+      res.status(403).json({
+        error: isRevoked
+          ? 'This device has been revoked or deactivated by the Super Admin.'
+          : 'Unregistered or unverified device. Enroll this device using a Super Admin enrollment token before signing in.',
+        code: isRevoked ? 'DEVICE_REVOKED' : 'DEVICE_UNAUTHORIZED',
+        deviceReason: devCheck.reason,
+      });
+      return;
+    }
+
+    if (!profile.assignedDeviceIds.includes(devCheck.device.id)) {
+      await execute(
+        'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+        [cleanEmail, ip, 'blocked_unassigned_device']
+      );
+      await logDeviceActivity({
+        deviceId: devCheck.device.id,
+        adminUserId: user.id,
+        actorAdminId: user.id,
+        eventType: 'quantum_blocked_login_unassigned_device',
+        ipAddress: ip,
+        userAgent: ua,
+        details: { deviceUid: devCheck.device.device_uid, email: cleanEmail },
+      }).catch(() => {});
+      res.status(403).json({
+        error: `Device ${devCheck.device.device_uid} is not authorized for ${cleanEmail} on Quantum Analyser.`,
+        code: 'DEVICE_NOT_ASSIGNED',
+      });
+      return;
+    }
+  }
+
+  const boundDeviceId = devCheck.ok && devCheck.device ? devCheck.device.id : null;
+
+  await execute('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user.id]);
+  if (boundDeviceId) {
+    await execute(
+      'UPDATE registered_devices SET last_seen_at = NOW(), last_ip = $1, updated_at = NOW() WHERE id = $2',
+      [ip, boundDeviceId]
+    );
+    await logDeviceActivity({
+      deviceId: boundDeviceId,
+      adminUserId: user.id,
+      actorAdminId: user.id,
+      eventType: 'quantum_login',
+      ipAddress: ip,
+      userAgent: ua,
+      details: { role: profile.role },
+    }).catch(() => {});
+  }
+
+  await execute(
+    'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, TRUE, $3)',
+    [cleanEmail, ip, boundDeviceId ? `authenticated_dev_${boundDeviceId}` : 'authenticated_super_admin']
+  );
+
+  const jti = await createQuantumSessionRecord({
+    userId: user.id,
+    deviceId: boundDeviceId,
+    ipAddress: ip,
+    userAgent: ua,
+  });
+
+  const token = signQuantumSessionToken(
+    { id: user.id, email: user.email, role: user.role, jti, deviceId: boundDeviceId },
+    '12h'
+  );
+  res.cookie(QUANTUM_SESSION_COOKIE, token, getQuantumCookieOptions(req));
+
+  await logAdminAction(
+    user.id,
+    profile.isSuperAdmin ? 'quantum_owner_login' : 'quantum_operator_login',
+    'quantum_sessions',
+    jti,
+    { email: cleanEmail, deviceId: boundDeviceId },
+    { ipAddress: ip, actionResult: 'success', deviceId: boundDeviceId, sessionJti: jti }
+  ).catch(() => {});
+
+  res.json({
+    ok: true,
+    user: {
+      id: user.id,
+      email: user.email,
+      full_name: user.full_name,
+      role: user.role,
+      status: user.status,
+    },
+    isSuperAdmin: profile.isSuperAdmin,
+    currentDevice: devCheck.ok && devCheck.device
+      ? {
+          id: devCheck.device.id,
+          device_uid: devCheck.device.device_uid,
+          device_name: devCheck.device.device_name,
+          platform: devCheck.device.platform,
+        }
+      : null,
+  });
+});
+
+router.get('/quantum/auth/me', requireDb, requireQuantumAuth, async (req: AuthRequest, res) => {
+  const qCtx = req.quantumCtx!;
+  const hostCheck = resolveValidatedRequestHost(req);
+  res.json({
+    ok: true,
+    user: {
+      id: qCtx.userId,
+      email: qCtx.email,
+      full_name: qCtx.fullName,
+      role: qCtx.role,
+      status: 'active',
+    },
+    isSuperAdmin: qCtx.isSuperAdmin,
+    currentDevice: qCtx.device
+      ? {
+          id: qCtx.device.id,
+          device_uid: qCtx.device.device_uid,
+          device_name: qCtx.device.device_name,
+          platform: qCtx.device.platform,
+        }
+      : null,
+    sessionExpiresAt: qCtx.expiresAt,
+    authorizedOrigin: hostCheck.valid ? hostCheck.host : null,
+  });
+});
+
+router.post('/quantum/auth/logout', async (req, res) => {
+  try {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawToken = cookies[QUANTUM_SESSION_COOKIE];
+    if (rawToken) {
+      const decoded = verifyJwtToken(rawToken);
+      if (decoded?.jti) {
+        await revokeQuantumSessionByJti(decoded.jti, decoded.id, 'quantum_logout');
+      }
+    }
+  } catch {
+    // ignore malformed token during logout
+  }
+  const opts = getQuantumCookieOptions(req);
+  res.clearCookie(QUANTUM_SESSION_COOKIE, {
+    httpOnly: true,
+    path: '/',
+    sameSite: opts.sameSite,
+    secure: opts.secure,
+    ...(opts.partitioned ? { partitioned: true } : {}),
+  });
+  res.json({ ok: true });
 });
 
 export const QUANTUM_VALIDITY_SECONDS = 90;
@@ -673,8 +1144,17 @@ export async function getActivePredictionForUserEmail(params: {
   return normalized;
 }
 
-export async function expireStaleQuantumPredictions(userId?: number): Promise<void> {
+const lastExpireCheckByUser = new Map<number, number>();
+let lastGlobalExpireCheckAt = 0;
+
+export async function expireStaleQuantumPredictions(userId?: number, force = false): Promise<void> {
+  const now = Date.now();
   if (userId) {
+    if (!force && now - (lastExpireCheckByUser.get(userId) || 0) < 10_000) {
+      return;
+    }
+    if (lastExpireCheckByUser.size > 1000) lastExpireCheckByUser.clear();
+    lastExpireCheckByUser.set(userId, now);
     const expiredRows = await query<{ prediction_id: string }>(
       `UPDATE quantum_predictions
        SET validity_status = 'EXPIRED'
@@ -704,6 +1184,10 @@ export async function expireStaleQuantumPredictions(userId?: number): Promise<vo
       );
     }
   } else {
+    if (!force && now - lastGlobalExpireCheckAt < 10_000) {
+      return;
+    }
+    lastGlobalExpireCheckAt = now;
     await execute(
       `UPDATE quantum_predictions
        SET validity_status = 'EXPIRED'

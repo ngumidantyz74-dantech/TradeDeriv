@@ -171,14 +171,85 @@ export function extractRawDeviceCredential(req: Request): string {
   return '';
 }
 
-// Brief short-lived caches with synchronous invalidation on any security mutation
-const CACHE_TTL_MS = 5_000;
+// Short-lived caches with synchronous invalidation on any security mutation (reduces DB queries on free tier)
+const CACHE_TTL_MS = 15_000;
+const QUANTUM_CACHE_TTL_MS = 30_000;
 const adminProfileCache = new Map<number, AdminSecurityProfile>();
 const deviceCacheByUid = new Map<string, { record: VerifiedDeviceRecord & { credential_hash: string | null }; cachedAt: number }>();
 const sessionCacheByJti = new Map<
   string,
   { admin_user_id: number; device_id: number | null; status: string; expires_at: string; revoked_at: string | null; cachedAt: number }
 >();
+
+export interface QuantumSecurityProfile {
+  userId: number;
+  email: string;
+  fullName: string;
+  role: string;
+  status: string;
+  lockedUntil: string | null;
+  isSuperAdmin: boolean;
+  assignedDeviceIds: number[];
+  cachedAt: number;
+}
+
+const quantumProfileCache = new Map<number, QuantumSecurityProfile>();
+const quantumSessionCacheByJti = new Map<
+  string,
+  { user_id: number; device_id: number | null; status: string; expires_at: string; revoked_at: string | null; cachedAt: number }
+>();
+
+let sessionRevokedBeforeCache: { epoch: number; cachedAt: number } | null = null;
+
+export function invalidateQuantumSecurityCaches(opts?: {
+  userId?: number;
+  sessionJti?: string;
+}): void {
+  if (!opts) {
+    quantumProfileCache.clear();
+    quantumSessionCacheByJti.clear();
+    return;
+  }
+  if (opts.userId !== undefined) {
+    quantumProfileCache.delete(opts.userId);
+    for (const [jti, sess] of quantumSessionCacheByJti.entries()) {
+      if (sess.user_id === opts.userId) quantumSessionCacheByJti.delete(jti);
+    }
+  }
+  if (opts.sessionJti) {
+    quantumSessionCacheByJti.delete(opts.sessionJti);
+  }
+}
+
+export async function getSessionRevokedBeforeEpoch(): Promise<number> {
+  if (sessionRevokedBeforeCache && Date.now() - sessionRevokedBeforeCache.cachedAt < QUANTUM_CACHE_TTL_MS) {
+    return sessionRevokedBeforeCache.epoch;
+  }
+  try {
+    const row = await queryOne<{ value_json: string }>(
+      "SELECT value_json FROM application_settings WHERE key = 'auth_sessions_revoked_before' LIMIT 1"
+    );
+    const parsed = row?.value_json ? (JSON.parse(row.value_json) as { epoch?: number }) : {};
+    const epoch = Number.isFinite(Number(parsed?.epoch)) ? Number(parsed.epoch) : 0;
+    sessionRevokedBeforeCache = { epoch, cachedAt: Date.now() };
+    return epoch;
+  } catch {
+    return sessionRevokedBeforeCache?.epoch ?? 0;
+  }
+}
+
+export async function bumpSessionRevokedBeforeEpoch(reason = 'manual_global_revoke'): Promise<number> {
+  const epoch = Math.floor(Date.now() / 1000);
+  await execute(
+    `INSERT INTO application_settings (key, value_json, updated_at)
+     VALUES ('auth_sessions_revoked_before', $1, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [JSON.stringify({ epoch, reason, updatedAt: new Date().toISOString() })]
+  );
+  sessionRevokedBeforeCache = { epoch, cachedAt: Date.now() };
+  invalidateAllDeviceCaches();
+  return epoch;
+}
 
 export function invalidateAdminSecurityCaches(opts?: {
   adminUserId?: number;
@@ -189,6 +260,8 @@ export function invalidateAdminSecurityCaches(opts?: {
     adminProfileCache.clear();
     deviceCacheByUid.clear();
     sessionCacheByJti.clear();
+    quantumProfileCache.clear();
+    quantumSessionCacheByJti.clear();
     return;
   }
   if (opts.adminUserId !== undefined) {
@@ -196,6 +269,7 @@ export function invalidateAdminSecurityCaches(opts?: {
     for (const [jti, sess] of sessionCacheByJti.entries()) {
       if (sess.admin_user_id === opts.adminUserId) sessionCacheByJti.delete(jti);
     }
+    invalidateQuantumSecurityCaches({ userId: opts.adminUserId });
   }
   if (opts.deviceUid) {
     deviceCacheByUid.delete(opts.deviceUid);
@@ -204,6 +278,7 @@ export function invalidateAdminSecurityCaches(opts?: {
   }
   if (opts.sessionJti) {
     sessionCacheByJti.delete(opts.sessionJti);
+    quantumSessionCacheByJti.delete(opts.sessionJti);
   }
 }
 
@@ -211,6 +286,9 @@ export function invalidateAllDeviceCaches(): void {
   deviceCacheByUid.clear();
   adminProfileCache.clear();
   sessionCacheByJti.clear();
+  quantumProfileCache.clear();
+  quantumSessionCacheByJti.clear();
+  sessionRevokedBeforeCache = null;
 }
 
 export async function resolveVerifiedDevice(req: Request): Promise<{
@@ -446,12 +524,195 @@ export async function revokeSessionsForDevice(
        SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $2, revoke_reason = $3
        WHERE device_id = $1 AND revoked_at IS NULL`;
   const params = onlyAdminUserId ? [deviceId, revokedByAdminId, reason, onlyAdminUserId] : [deviceId, revokedByAdminId, reason];
+  const qSql = onlyAdminUserId
+    ? `UPDATE quantum_sessions
+       SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $2, revoke_reason = $3
+       WHERE device_id = $1 AND user_id = $4 AND revoked_at IS NULL`
+    : `UPDATE quantum_sessions
+       SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $2, revoke_reason = $3
+       WHERE device_id = $1 AND revoked_at IS NULL`;
   if (client) {
     await client.query(sql, params);
+    await client.query(qSql, params).catch(() => {});
   } else {
     await execute(sql, params);
+    await execute(qSql, params).catch(() => {});
   }
   invalidateAllDeviceCaches();
+}
+
+export async function loadQuantumSecurityProfile(userId: number): Promise<QuantumSecurityProfile | null> {
+  const cached = quantumProfileCache.get(userId);
+  if (cached && Date.now() - cached.cachedAt < QUANTUM_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const userRow = await queryOne<{
+    id: number;
+    email: string;
+    full_name: string;
+    role: string;
+    status: string;
+    locked_until: string | null;
+  }>(
+    `SELECT id, email, full_name, role, status, locked_until
+     FROM users
+     WHERE id = $1`,
+    [userId]
+  );
+  if (!userRow) {
+    quantumProfileCache.delete(userId);
+    return null;
+  }
+
+  // Devices assigned via quantum_device_assignments OR admin_devices both grant Quantum access
+  const devRows = await query<{ device_id: number }>(
+    `SELECT DISTINCT dev.device_id
+     FROM (
+       SELECT qda.device_id
+       FROM quantum_device_assignments qda
+       JOIN registered_devices rd ON rd.id = qda.device_id
+       WHERE qda.user_id = $1
+         AND qda.is_active = TRUE
+         AND qda.revoked_at IS NULL
+         AND rd.is_active = TRUE
+         AND rd.revoked_at IS NULL
+         AND rd.verification_status = 'verified'
+       UNION
+       SELECT ad.device_id
+       FROM admin_devices ad
+       JOIN registered_devices rd ON rd.id = ad.device_id
+       WHERE ad.admin_user_id = $1
+         AND ad.is_active = TRUE
+         AND ad.revoked_at IS NULL
+         AND rd.is_active = TRUE
+         AND rd.revoked_at IS NULL
+         AND rd.verification_status = 'verified'
+     ) dev`,
+    [userId]
+  );
+
+  const profile: QuantumSecurityProfile = {
+    userId: userRow.id,
+    email: userRow.email,
+    fullName: userRow.full_name,
+    role: userRow.role,
+    status: userRow.status,
+    lockedUntil: userRow.locked_until,
+    isSuperAdmin: userRow.role === 'owner',
+    assignedDeviceIds: devRows.map((d) => Number(d.device_id)),
+    cachedAt: Date.now(),
+  };
+
+  if (quantumProfileCache.size > 500) quantumProfileCache.clear();
+  quantumProfileCache.set(userId, profile);
+  return profile;
+}
+
+export async function verifyActiveQuantumSession(
+  jti: string | undefined,
+  userId: number
+): Promise<{ ok: boolean; deviceId: number | null; expiresAt: string | null; reason: string }> {
+  if (!jti) {
+    return { ok: false, deviceId: null, expiresAt: null, reason: 'missing_session_jti' };
+  }
+
+  let cached = quantumSessionCacheByJti.get(jti);
+  if (!cached || Date.now() - cached.cachedAt > QUANTUM_CACHE_TTL_MS) {
+    const dbSess = await queryOne<{
+      user_id: number;
+      device_id: number | null;
+      status: string;
+      expires_at: string;
+      revoked_at: string | null;
+    }>(
+      `SELECT user_id, device_id, status, expires_at, revoked_at
+       FROM quantum_sessions
+       WHERE session_jti = $1`,
+      [jti]
+    );
+    if (!dbSess) {
+      quantumSessionCacheByJti.delete(jti);
+      return { ok: false, deviceId: null, expiresAt: null, reason: 'session_not_found' };
+    }
+    cached = { ...dbSess, cachedAt: Date.now() };
+    if (quantumSessionCacheByJti.size > 500) quantumSessionCacheByJti.clear();
+    quantumSessionCacheByJti.set(jti, cached);
+  }
+
+  if (cached.user_id !== userId) {
+    return { ok: false, deviceId: null, expiresAt: null, reason: 'session_owner_mismatch' };
+  }
+  if (cached.revoked_at || cached.status !== 'active') {
+    return { ok: false, deviceId: null, expiresAt: null, reason: 'session_revoked' };
+  }
+  if (new Date(cached.expires_at).getTime() <= Date.now()) {
+    return { ok: false, deviceId: null, expiresAt: null, reason: 'session_expired' };
+  }
+
+  return { ok: true, deviceId: cached.device_id, expiresAt: cached.expires_at, reason: 'active' };
+}
+
+export async function createQuantumSessionRecord(params: {
+  userId: number;
+  deviceId: number | null;
+  ipAddress: string;
+  userAgent: string;
+  ttlHours?: number;
+}): Promise<string> {
+  const jti = `qtm_${randomId(20)}`;
+  const ttlHours = params.ttlHours ?? 12;
+  await execute(
+    `INSERT INTO quantum_sessions (session_jti, user_id, device_id, ip_address, user_agent, status, expires_at)
+     VALUES ($1, $2, $3, $4, $5, 'active', NOW() + ($6 || ' hours')::interval)`,
+    [jti, params.userId, params.deviceId, params.ipAddress, params.userAgent.slice(0, 240), String(ttlHours)]
+  );
+  return jti;
+}
+
+export async function revokeQuantumSessionByJti(
+  jti: string,
+  revokedByAdminId: number | null,
+  reason = 'manual_revoke'
+): Promise<void> {
+  await execute(
+    `UPDATE quantum_sessions
+     SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $2, revoke_reason = $3
+     WHERE session_jti = $1 AND revoked_at IS NULL`,
+    [jti, revokedByAdminId, reason]
+  );
+  invalidateQuantumSecurityCaches({ sessionJti: jti });
+}
+
+export async function revokeAllQuantumSessionsForUser(
+  userId: number,
+  revokedByAdminId: number | null,
+  reason = 'user_quantum_sessions_revoked',
+  client?: PoolClient
+): Promise<void> {
+  const sql = `UPDATE quantum_sessions
+     SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $2, revoke_reason = $3
+     WHERE user_id = $1 AND revoked_at IS NULL`;
+  if (client) {
+    await client.query(sql, [userId, revokedByAdminId, reason]);
+  } else {
+    await execute(sql, [userId, revokedByAdminId, reason]);
+  }
+  invalidateQuantumSecurityCaches({ userId });
+}
+
+export async function revokeAllQuantumSessions(
+  revokedByAdminId: number | null,
+  reason = 'super_admin_global_quantum_revoke'
+): Promise<number> {
+  const res = await execute(
+    `UPDATE quantum_sessions
+     SET status = 'revoked', revoked_at = NOW(), revoked_by_admin_id = $1, revoke_reason = $2
+     WHERE revoked_at IS NULL`,
+    [revokedByAdminId, reason]
+  );
+  invalidateQuantumSecurityCaches();
+  return res.rowCount;
 }
 
 export async function logDeviceActivity(params: {

@@ -49,8 +49,10 @@ import {
   EyeOff,
   ChevronRight,
   UserMinus,
+  Cpu,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
+import { AdminQuantumTab } from '../components/AdminQuantumTab';
 import { useApp } from '../context/AppContext';
 import { safeExternalHref } from '../lib/api';
 import type { AdminQuantumAnalytics } from '../types';
@@ -59,6 +61,7 @@ type AdminTab =
   | 'overview'
   | 'admins'
   | 'devices'
+  | 'quantum'
   | 'commissions'
   | 'users'
   | 'accounts'
@@ -915,6 +918,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
     { id: 'overview', label: 'MIS Overview', icon: LayoutDashboard, visible: hasPerm('dashboard.view') },
     { id: 'admins', label: 'Admins & RBAC', icon: ShieldCheck, visible: isSuperAdmin },
     { id: 'devices', label: 'Devices & Ownership', icon: Laptop, visible: hasPerm('devices.view') },
+    { id: 'quantum', label: 'Quantum Analyser', icon: Cpu, visible: isSuperAdmin },
     { id: 'commissions', label: 'Commissions & Markup', icon: DollarSign, visible: isSuperAdmin },
     { id: 'users', label: 'Users CRUD', icon: Users, visible: hasPerm('users.view') },
     { id: 'accounts', label: 'Connected Deriv', icon: Link2, visible: hasPerm('clients.view') },
@@ -5500,6 +5504,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Quantum Analyser Control & Security */}
+          {activeTab === 'quantum' && isSuperAdmin && (
+            <AdminQuantumTab adminFetch={adminFetch} flash={flash} />
           )}
 
           {/* 11. Security & Diagnostics */}

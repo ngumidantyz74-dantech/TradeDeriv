@@ -33,6 +33,7 @@ import { stopAllBotSessionsForUser } from '../bot-engine-service.ts';
 import { invalidateInstrumentsCache } from './market.ts';
 import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
+import adminQuantumRouter from './admin-quantum.ts';
 import { parseBoundedInt, parsePositiveIntId, isSafeHttpUrl, isSafeDerivWssUrl, EMAIL_RE } from '../validation.ts';
 import {
   getEffectiveBridgeConfig,
@@ -78,6 +79,7 @@ router.use((_req, res, next) => {
   next();
 });
 router.use(adminRbacDevicesRouter);
+router.use(adminQuantumRouter);
 
 const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_USER_ROLES = new Set(['user', 'trader', 'admin', 'owner']);

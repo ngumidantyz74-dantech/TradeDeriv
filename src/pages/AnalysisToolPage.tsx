@@ -248,7 +248,10 @@ const RoboticEyeMark: React.FC<{ active?: boolean }> = ({ active = false }) => (
   </svg>
 );
 
-export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
+export const AnalysisToolPage: React.FC<{ standalone?: boolean; onQuantumLogout?: () => void }> = ({
+  standalone = false,
+  onQuantumLogout,
+}) => {
   const {
     user,
     instruments,
@@ -259,6 +262,24 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
     logout,
     showToast,
   } = useApp();
+
+  const handleLogout = useCallback(async () => {
+    if (standalone) {
+      try {
+        await fetch('/api/quantum/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+      } catch {
+        // still clear local Quantum view state
+      }
+      onQuantumLogout?.();
+      return;
+    }
+    logout();
+  }, [standalone, onQuantumLogout, logout]);
 
   const [navTab, setNavTab] = useState<QuantumNavTab>('analysis');
   const [discoveredDigit, setDiscoveredDigit] = useState<number>(0);
@@ -556,16 +577,25 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
 
   const loadPredictions = useCallback(async () => {
     try {
-      const res = await apiFetch<{ predictions: QuantumPrediction[] }>('/api/quantum/predictions');
+      const res = await apiFetch<{ predictions: QuantumPrediction[] }>('/api/quantum/predictions', {
+        cache: 'no-store',
+      });
       const list = res.predictions || [];
       setPredictions(list);
       if (list.length > 0) {
         setActivePrediction((curr) => curr || list[0]);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        standalone &&
+        onQuantumLogout &&
+        /401|revoked|quantum.*auth|sign in|expired|session/i.test(msg)
+      ) {
+        onQuantumLogout();
+      }
     }
-  }, []);
+  }, [standalone, onQuantumLogout]);
 
   const loadJournal = useCallback(async () => {
     setJournalLoading(true);
@@ -1364,7 +1394,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
                 type="button"
                 onClick={() => {
                   setProfileMenuOpen(false);
-                  logout();
+                  void handleLogout();
                 }}
                 className="w-full px-3 py-2 rounded-lg bg-[#FFF1F2] hover:bg-[#FFE4E6] text-xs font-semibold text-[#E11D48] text-left cursor-pointer"
               >
@@ -1428,7 +1458,7 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean }> = () => {
 
             <button
               type="button"
-              onClick={logout}
+              onClick={() => void handleLogout()}
               className="w-full py-2.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] text-xs font-bold cursor-pointer"
             >
               Log out

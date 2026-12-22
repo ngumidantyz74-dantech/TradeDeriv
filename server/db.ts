@@ -756,6 +756,42 @@ async function runSchemaAndSeed(): Promise<void> {
 
       CREATE INDEX IF NOT EXISTS idx_email_verif_codes_lookup
         ON email_verification_codes (email, purpose, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS quantum_device_assignments (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id INTEGER NOT NULL REFERENCES registered_devices(id) ON DELETE CASCADE,
+        assigned_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at TIMESTAMPTZ,
+        UNIQUE(user_id, device_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS quantum_sessions (
+        id SERIAL PRIMARY KEY,
+        session_jti TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id INTEGER REFERENCES registered_devices(id) ON DELETE SET NULL,
+        ip_address TEXT NOT NULL DEFAULT 'unknown',
+        user_agent TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ,
+        revoked_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        revoke_reason TEXT NOT NULL DEFAULT '',
+        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS quantum_login_attempts (
+        id SERIAL PRIMARY KEY,
+        email TEXT NOT NULL,
+        ip_address TEXT NOT NULL,
+        success BOOLEAN NOT NULL DEFAULT FALSE,
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
     `);
 
     // Idempotent column migrations for pre-existing tables
@@ -1048,6 +1084,11 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_device_activity_device ON device_activity_logs (device_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_device_activity_time ON device_activity_logs (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_registered_devices_uid ON registered_devices (device_uid) WHERE is_active = TRUE;
+      CREATE INDEX IF NOT EXISTS idx_quantum_device_assign_active ON quantum_device_assignments (user_id, device_id) WHERE is_active = TRUE AND revoked_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_quantum_sessions_jti ON quantum_sessions (session_jti) WHERE revoked_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_quantum_sessions_user ON quantum_sessions (user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_quantum_login_attempts_lookup ON quantum_login_attempts (email, ip_address, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_quantum_login_attempts_time ON quantum_login_attempts (created_at DESC);
 
       ALTER TABLE risk_settings ALTER COLUMN risk_per_trade_pct SET DEFAULT 2.0;
       ALTER TABLE risk_settings ALTER COLUMN daily_loss_limit_usd SET DEFAULT 10.0;
@@ -1096,6 +1137,51 @@ async function runSchemaAndSeed(): Promise<void> {
       } catch (wipeErr) {
         await client.query('ROLLBACK').catch(() => {});
         throw wipeErr;
+      }
+    }
+
+    // One-time durable session revocation so all existing user/admin/quantum sessions start afresh
+    const SESSION_REVOKE_FLAG_KEY = 'fresh_session_revoke_quantum_auth_v1';
+    const revokeFlagCheck = await client.query<{ key: string }>(
+      'SELECT key FROM application_settings WHERE key = $1 LIMIT 1',
+      [SESSION_REVOKE_FLAG_KEY]
+    );
+    if (revokeFlagCheck.rows.length === 0) {
+      const cutoffEpoch = Math.floor(Date.now() / 1000);
+      await client.query('BEGIN');
+      try {
+        const claim = await client.query<{ key: string }>(
+          `INSERT INTO application_settings (key, value_json, updated_at)
+           VALUES ($1, $2, NOW())
+           ON CONFLICT (key) DO NOTHING
+           RETURNING key`,
+          [
+            SESSION_REVOKE_FLAG_KEY,
+            JSON.stringify({ completedAt: new Date().toISOString(), cutoffEpoch }),
+          ]
+        );
+        if (claim.rows.length > 0) {
+          await client.query(
+            `INSERT INTO application_settings (key, value_json, updated_at)
+             VALUES ('auth_sessions_revoked_before', $1, NOW())
+             ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+            [JSON.stringify({ epoch: cutoffEpoch, reason: 'quantum_security_upgrade_reset' })]
+          );
+          await client.query(
+            `UPDATE admin_sessions
+             SET status = 'revoked', revoked_at = NOW(), revoke_reason = 'quantum_security_upgrade_reset'
+             WHERE revoked_at IS NULL`
+          );
+          await client.query(
+            `UPDATE quantum_sessions
+             SET status = 'revoked', revoked_at = NOW(), revoke_reason = 'quantum_security_upgrade_reset'
+             WHERE revoked_at IS NULL`
+          );
+        }
+        await client.query('COMMIT');
+      } catch (revErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw revErr;
       }
     }
 
@@ -1847,6 +1933,17 @@ export async function pruneStaleOperationalData(force = false): Promise<{ pruned
                  OR expires_at < NOW() - INTERVAL '24 hours'`,
       },
       {
+        table: 'quantum_sessions',
+        sql: `DELETE FROM quantum_sessions
+              WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '24 hours')
+                 OR expires_at < NOW() - INTERVAL '24 hours'`,
+      },
+      {
+        table: 'quantum_login_attempts',
+        sql: `DELETE FROM quantum_login_attempts WHERE created_at < NOW() - INTERVAL '24 hours'`,
+        vacuumOnDelete: true,
+      },
+      {
         table: 'quantum_predictions',
         sql: `DELETE FROM quantum_predictions
               WHERE validity_status IN ('EXPIRED', 'REPLACED', 'STOPPED')
@@ -1929,10 +2026,13 @@ export async function executeFreshStartDataWipe(
         client_admin_assignments,
         client_device_assignments,
         admin_sessions,
+        quantum_sessions,
+        quantum_device_assignments,
         admin_devices,
         device_activity_logs,
         administrator_audit_logs,
         admin_login_attempts,
+        quantum_login_attempts,
         email_verification_codes,
         email_logs,
         security_logs,
@@ -1969,9 +2069,12 @@ export async function executeFreshStartDataWipe(
       client_admin_assignments,
       client_device_assignments,
       admin_devices,
+      quantum_device_assignments,
+      quantum_sessions,
       device_activity_logs,
       administrator_audit_logs,
       admin_login_attempts,
+      quantum_login_attempts,
       email_verification_codes,
       email_logs,
       security_logs,
