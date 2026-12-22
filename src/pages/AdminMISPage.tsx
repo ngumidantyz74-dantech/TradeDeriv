@@ -53,6 +53,7 @@ import {
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 import { AdminQuantumTab } from '../components/AdminQuantumTab';
+import { BulkDeleteBar } from '../components/BulkDeleteBar';
 import { useApp } from '../context/AppContext';
 import { safeExternalHref } from '../lib/api';
 import type { AdminQuantumAnalytics } from '../types';
@@ -246,6 +247,43 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [orderStatusFilter, setOrderStatusFilter] = useState<'ALL' | 'OPEN' | 'CLOSED' | 'CANCELLED'>('ALL');
   const [orderModeFilter, setOrderModeFilter] = useState<'ALL' | 'real' | 'demo'>('ALL');
   const [serverTrades, setServerTrades] = useState<any[] | null>(null);
+
+  // Permanent Bulk Delete selections across all Admin CRUD tabs
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [selUsers, setSelUsers] = useState<number[]>([]);
+  const [selAccounts, setSelAccounts] = useState<number[]>([]);
+  const [selStrategies, setSelStrategies] = useState<number[]>([]);
+  const [selOrders, setSelOrders] = useState<number[]>([]);
+  const [selCashier, setSelCashier] = useState<number[]>([]);
+  const [selAnnouncements, setSelAnnouncements] = useState<string[]>([]);
+  const [selAuditLogs, setSelAuditLogs] = useState<number[]>([]);
+  const [selEmailLogs, setSelEmailLogs] = useState<number[]>([]);
+  const [selDevices, setSelDevices] = useState<number[]>([]);
+
+  const toggleSel = <T extends string | number>(prev: T[], id: T): T[] =>
+    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+
+  const execBulkDelete = async (
+    endpoint: string,
+    payload: Record<string, unknown>,
+    label: string,
+    clearFn: () => void
+  ) => {
+    setBulkDeleting(true);
+    try {
+      const res = await adminFetch<{ deletedCount: number }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      flash(`Permanently deleted ${res.deletedCount} ${label}(s) from database.`);
+      clearFn();
+      await loadAllAdminData();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : `Bulk delete ${label} failed`, 'err');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   // Admin Team, RBAC Roles, Devices, Sessions & Ownership state
   const [adminsList, setAdminsList] = useState<any[]>([]);
@@ -2047,6 +2085,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
+                      {isSuperAdmin && (
+                        <th className="w-8 px-3 py-3">
+                          <input
+                            type="checkbox"
+                            checked={devicesList.length > 0 && selDevices.length === devicesList.length}
+                            onChange={(e) => setSelDevices(e.target.checked ? devicesList.map((d: any) => d.id) : [])}
+                          />
+                        </th>
+                      )}
                       <th className="text-left px-4 py-3">Device UID / Name</th>
                       <th className="text-left px-4 py-3">Verification</th>
                       <th className="text-left px-4 py-3">Assigned Admins</th>
@@ -2054,10 +2101,29 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <th className="text-right px-4 py-3">Controls</th>
                     </tr>
                   </thead>
+                  {isSuperAdmin && selDevices.length > 0 && (
+                    <tbody>
+                      <tr>
+                        <td colSpan={6} className="p-2">
+                          <BulkDeleteBar
+                            selectedCount={selDevices.length}
+                            label="device"
+                            busy={bulkDeleting}
+                            onClear={() => setSelDevices([])}
+                            onConfirmDelete={() =>
+                              execBulkDelete('/api/admin/devices/bulk-delete', { ids: selDevices }, 'device', () =>
+                                setSelDevices([])
+                              )
+                            }
+                          />
+                        </td>
+                      </tr>
+                    </tbody>
+                  )}
                   <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {devicesList.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                        <td colSpan={isSuperAdmin ? 6 : 5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                           No registered devices found.
                         </td>
                       </tr>
@@ -2069,6 +2135,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         const canDeleteDevice = isSuperAdmin && (isRevokedOrInactive || isUnverified);
                         return (
                           <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                            {isSuperAdmin && (
+                              <td className="px-3 py-3">
+                                <input
+                                  type="checkbox"
+                                  checked={selDevices.includes(d.id)}
+                                  onChange={() => setSelDevices((prev) => toggleSel(prev, d.id))}
+                                />
+                              </td>
+                            )}
                             <td className="px-4 py-3">
                               <p className="font-mono-num font-bold text-slate-900 dark:text-white">{d.device_uid}</p>
                               <p className="text-slate-700 dark:text-slate-300">{d.device_name}</p>
@@ -3196,9 +3271,41 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   </div>
 
                   {/* Compact Users CRUD Directory — Names, Role Badges & Last Login (Tap to inspect & manage everything) */}
+                  {hasPerm('users.delete') && (
+                    <BulkDeleteBar
+                      selectedCount={selUsers.length}
+                      label="user"
+                      busy={bulkDeleting}
+                      onClear={() => setSelUsers([])}
+                      onConfirmDelete={() =>
+                        execBulkDelete('/api/admin/users/bulk-delete', { ids: selUsers }, 'user', () => setSelUsers([]))
+                      }
+                    />
+                  )}
                   <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-hidden">
                     <div className="px-4 py-3 border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      <span>Name</span>
+                      <span className="inline-flex items-center gap-2.5">
+                        {hasPerm('users.delete') && (
+                          <input
+                            type="checkbox"
+                            checked={
+                              filteredUsers.filter((u: any) => String(u.role || '').toLowerCase() !== 'owner').length > 0 &&
+                              selUsers.length ===
+                                filteredUsers.filter((u: any) => String(u.role || '').toLowerCase() !== 'owner').length
+                            }
+                            onChange={(e) =>
+                              setSelUsers(
+                                e.target.checked
+                                  ? filteredUsers
+                                      .filter((u: any) => String(u.role || '').toLowerCase() !== 'owner')
+                                      .map((u: any) => u.id)
+                                  : []
+                              )
+                            }
+                          />
+                        )}
+                        Name
+                      </span>
                       <span>Last Login</span>
                     </div>
                     {filteredUsers.length === 0 ? (
@@ -3213,16 +3320,28 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           const paidSub = Number(u.subscription_fee_paid ?? 0);
                           const dueSub = Math.max(0, 50 - paidSub);
                           return (
-                            <button
+                            <div
                               key={u.id}
-                              type="button"
-                              onClick={() => openFullEditModal(u)}
-                              className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                              className="flex items-center hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="text-sm font-semibold text-slate-900 dark:text-white truncate block">
-                                    {u.full_name || 'Unnamed Trader'}
+                              {hasPerm('users.delete') && roleNorm !== 'owner' && (
+                                <div className="pl-4 pr-1 py-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={selUsers.includes(u.id)}
+                                    onChange={() => setSelUsers((prev) => toggleSel(prev, u.id))}
+                                  />
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openFullEditModal(u)}
+                                className="flex-1 px-4 py-3.5 flex items-center justify-between gap-4 text-left cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate block">
+                                      {u.full_name || 'Unnamed Trader'}
                                   </span>
                                   {isAdminAcct && (
                                     <span
@@ -3250,6 +3369,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                 <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500" />
                               </span>
                             </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -3326,6 +3446,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      {hasPerm('clients.manage') && (
+                        <input
+                          type="checkbox"
+                          checked={selAccounts.includes(a.id)}
+                          onChange={() => setSelAccounts((prev) => toggleSel(prev, a.id))}
+                        />
+                      )}
                       <span className="font-mono-num font-bold text-slate-900 dark:text-white truncate">
                         {a.deriv_login_id || a.deriv_account_id}
                       </span>
@@ -3518,6 +3645,22 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       {loginGroups.length} login{loginGroups.length === 1 ? '' : 's'} · {allAcc.length} accounts
                     </span>
                   </div>
+                  {hasPerm('clients.manage') && (
+                    <BulkDeleteBar
+                      selectedCount={selAccounts.length}
+                      label="connected account"
+                      busy={bulkDeleting}
+                      onClear={() => setSelAccounts([])}
+                      onConfirmDelete={() =>
+                        execBulkDelete(
+                          '/api/admin/connected-accounts/bulk-delete',
+                          { ids: selAccounts },
+                          'connected account',
+                          () => setSelAccounts([])
+                        )
+                      }
+                    />
+                  )}
 
                   {loginGroups.length === 0 ? (
                     <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none text-center text-xs text-slate-500 dark:text-slate-400">
@@ -3634,10 +3777,35 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 </button>
               </form>
 
+              <BulkDeleteBar
+                selectedCount={selStrategies.length}
+                label="strategy"
+                busy={bulkDeleting}
+                onClear={() => setSelStrategies([])}
+                onConfirmDelete={() =>
+                  execBulkDelete('/api/admin/strategies/bulk-delete', { ids: selStrategies }, 'strategy', () =>
+                    setSelStrategies([])
+                  )
+                }
+              />
               <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
+                      <th className="w-8 px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={
+                            (overview?.strategies || []).length > 0 &&
+                            selStrategies.length === (overview?.strategies || []).length
+                          }
+                          onChange={(e) =>
+                            setSelStrategies(
+                              e.target.checked ? (overview?.strategies || []).map((s: any) => s.id) : []
+                            )
+                          }
+                        />
+                      </th>
                       <th className="text-left px-4 py-3">Name</th>
                       <th className="text-left px-4 py-3">Symbol / Type</th>
                       <th className="text-right px-4 py-3">Win Rate</th>
@@ -3647,6 +3815,13 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                     {(overview?.strategies || []).map((s: any) => (
                       <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                        <td className="px-3 py-3">
+                          <input
+                            type="checkbox"
+                            checked={selStrategies.includes(s.id)}
+                            onChange={() => setSelStrategies((prev) => toggleSel(prev, s.id))}
+                          />
+                        </td>
                         <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{s.name}</td>
                         <td className="px-4 py-3 font-mono-num text-slate-600 dark:text-slate-300">{s.symbol} · {s.contract_type}</td>
                         <td className="px-4 py-3 text-right font-mono-num text-[#00A878]">{s.win_rate_est}%</td>
@@ -3751,10 +3926,34 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                     )}
                   </div>
 
+                  {isSuperAdmin && (
+                    <BulkDeleteBar
+                      selectedCount={selOrders.length}
+                      label="order"
+                      busy={bulkDeleting}
+                      onClear={() => setSelOrders([])}
+                      onConfirmDelete={() =>
+                        execBulkDelete('/api/admin/orders/bulk-delete', { ids: selOrders }, 'order', () =>
+                          setSelOrders([])
+                        )
+                      }
+                    />
+                  )}
                   <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
+                          {isSuperAdmin && (
+                            <th className="w-8 px-3 py-3">
+                              <input
+                                type="checkbox"
+                                checked={filteredOrders.length > 0 && selOrders.length === filteredOrders.length}
+                                onChange={(e) =>
+                                  setSelOrders(e.target.checked ? filteredOrders.map((o: any) => o.id) : [])
+                                }
+                              />
+                            </th>
+                          )}
                           <th className="text-left px-4 py-3">Order</th>
                           <th className="text-left px-4 py-3">Trader</th>
                           <th className="text-left px-4 py-3">Mode</th>
@@ -3767,6 +3966,15 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                       <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
                         {filteredOrders.map((o: any) => (
                           <tr key={o.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                            {isSuperAdmin && (
+                              <td className="px-3 py-3">
+                                <input
+                                  type="checkbox"
+                                  checked={selOrders.includes(o.id)}
+                                  onChange={() => setSelOrders((prev) => toggleSel(prev, o.id))}
+                                />
+                              </td>
+                            )}
                             <td className="px-4 py-3">
                               <strong className="text-slate-900 dark:text-white">#{o.id} {o.symbol}</strong>{' '}
                               <span className="text-slate-600 dark:text-slate-300">({o.contract_type || o.side} · {o.settlement_status || o.status})</span>
@@ -4105,29 +4313,64 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
           {/* 7. Cashier Logs */}
           {activeTab === 'cashier' && hasPerm('transactions.view') && (
-            <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
-                    <th className="text-left px-4 py-3">Ref</th>
-                    <th className="text-left px-4 py-3">Trader</th>
-                    <th className="text-left px-4 py-3">Type / Method</th>
-                    <th className="text-right px-4 py-3">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
-                  {cashierLogs.map((tx: any) => (
-                    <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                      <td className="px-4 py-3 font-mono-num text-slate-900 dark:text-white">{tx.reference_id}</td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.user_email}</td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.tx_type} · {tx.method}</td>
-                      <td className="px-4 py-3 text-right font-mono-num font-bold text-slate-900 dark:text-white">
-                        {tx.amount} {tx.currency}
-                      </td>
+            <div className="space-y-3">
+              {isSuperAdmin && (
+                <BulkDeleteBar
+                  selectedCount={selCashier.length}
+                  label="cashier log"
+                  busy={bulkDeleting}
+                  onClear={() => setSelCashier([])}
+                  onConfirmDelete={() =>
+                    execBulkDelete('/api/admin/cashier/bulk-delete', { ids: selCashier }, 'cashier log', () =>
+                      setSelCashier([])
+                    )
+                  }
+                />
+              )}
+              <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-[#262C3A] bg-slate-50/80 dark:bg-[#11151D] text-slate-500 dark:text-slate-400">
+                      {isSuperAdmin && (
+                        <th className="w-8 px-3 py-3">
+                          <input
+                            type="checkbox"
+                            checked={cashierLogs.length > 0 && selCashier.length === cashierLogs.length}
+                            onChange={(e) =>
+                              setSelCashier(e.target.checked ? cashierLogs.map((tx: any) => tx.id) : [])
+                            }
+                          />
+                        </th>
+                      )}
+                      <th className="text-left px-4 py-3">Ref</th>
+                      <th className="text-left px-4 py-3">Trader</th>
+                      <th className="text-left px-4 py-3">Type / Method</th>
+                      <th className="text-right px-4 py-3">Amount</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#262C3A]">
+                    {cashierLogs.map((tx: any) => (
+                      <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                        {isSuperAdmin && (
+                          <td className="px-3 py-3">
+                            <input
+                              type="checkbox"
+                              checked={selCashier.includes(tx.id)}
+                              onChange={() => setSelCashier((prev) => toggleSel(prev, tx.id))}
+                            />
+                          </td>
+                        )}
+                        <td className="px-4 py-3 font-mono-num text-slate-900 dark:text-white">{tx.reference_id}</td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.user_email}</td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{tx.tx_type} · {tx.method}</td>
+                        <td className="px-4 py-3 text-right font-mono-num font-bold text-slate-900 dark:text-white">
+                          {tx.amount} {tx.currency}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -5396,12 +5639,32 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                 )}
 
                 <div className="space-y-2">
+                  <BulkDeleteBar
+                    selectedCount={selAnnouncements.length}
+                    label="announcement"
+                    busy={bulkDeleting}
+                    onClear={() => setSelAnnouncements([])}
+                    onConfirmDelete={() =>
+                      execBulkDelete(
+                        '/api/admin/announcements/bulk-delete',
+                        { ids: selAnnouncements },
+                        'announcement',
+                        () => setSelAnnouncements([])
+                      )
+                    }
+                  />
                   {(overview?.announcements || []).map((a: any) => (
                     <div
                       key={a.id}
                       className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none flex items-start justify-between gap-3"
                     >
-                      <div className="space-y-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        className="mt-1 shrink-0"
+                        checked={selAnnouncements.includes(String(a.id))}
+                        onChange={() => setSelAnnouncements((prev) => toggleSel(prev, String(a.id)))}
+                      />
+                      <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-bold text-slate-900 dark:text-white">{a.title}</p>
                           {a.severity && (
@@ -5462,32 +5725,79 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'logs' && hasPerm('audit_logs.view') && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
-                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Immutable Admin Audit Trail</h2>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">Immutable Admin Audit Trail</h2>
+                  {isSuperAdmin && (overview?.auditLogs || []).length > 0 && (
+                    <label className="text-[11px] text-slate-500 inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          (overview?.auditLogs || []).slice(0, 50).length > 0 &&
+                          selAuditLogs.length === (overview?.auditLogs || []).slice(0, 50).length
+                        }
+                        onChange={(e) =>
+                          setSelAuditLogs(
+                            e.target.checked
+                              ? (overview?.auditLogs || []).slice(0, 50).map((l: any) => l.id)
+                              : []
+                          )
+                        }
+                      />
+                      Select all
+                    </label>
+                  )}
+                </div>
+                {isSuperAdmin && (
+                  <BulkDeleteBar
+                    selectedCount={selAuditLogs.length}
+                    label="audit log"
+                    busy={bulkDeleting}
+                    onClear={() => setSelAuditLogs([])}
+                    onConfirmDelete={() =>
+                      execBulkDelete(
+                        '/api/admin/logs/bulk-delete',
+                        { type: 'audit', ids: selAuditLogs },
+                        'audit log',
+                        () => setSelAuditLogs([])
+                      )
+                    }
+                  />
+                )}
                 <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-200 dark:divide-[#262C3A]">
                   {(overview?.auditLogs || []).slice(0, 50).map((l: any) => (
-                    <div key={l.id} className="py-2.5 text-xs space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {l.action} · {l.target_type} #{l.target_id}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            l.action_result === 'denied'
-                              ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
-                              : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
-                          }`}
-                        >
-                          {l.action_result || 'success'}
-                        </span>
-                      </div>
-                      {(l.previous_value || l.new_value) && (
-                        <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
-                          {l.previous_value || '—'} → {l.new_value || '—'}
-                        </p>
+                    <div key={l.id} className="py-2.5 text-xs flex items-start gap-2.5">
+                      {isSuperAdmin && (
+                        <input
+                          type="checkbox"
+                          className="mt-1 shrink-0"
+                          checked={selAuditLogs.includes(l.id)}
+                          onChange={() => setSelAuditLogs((prev) => toggleSel(prev, l.id))}
+                        />
                       )}
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>{l.admin_email || `Admin #${l.admin_user_id}`} · IP {l.ip_address || '—'}</span>
-                        <span>{new Date(l.created_at).toLocaleString()}</span>
+                      <div className="flex-1 space-y-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {l.action} · {l.target_type} #{l.target_id}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              l.action_result === 'denied'
+                                ? 'bg-rose-50 text-[#FF444F] dark:bg-[#FF444F]/20'
+                                : 'bg-emerald-50 text-[#00A878] dark:bg-[#00A878]/20'
+                            }`}
+                          >
+                            {l.action_result || 'success'}
+                          </span>
+                        </div>
+                        {(l.previous_value || l.new_value) && (
+                          <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                            {l.previous_value || '—'} → {l.new_value || '—'}
+                          </p>
+                        )}
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{l.admin_email || `Admin #${l.admin_user_id}`} · IP {l.ip_address || '—'}</span>
+                          <span>{new Date(l.created_at).toLocaleString()}</span>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -5495,11 +5805,57 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               </div>
 
               <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 space-y-2">
-                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Email Dispatch Logs</h2>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">Email Dispatch Logs</h2>
+                  {isSuperAdmin && (overview?.emailLogs || []).length > 0 && (
+                    <label className="text-[11px] text-slate-500 inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          (overview?.emailLogs || []).slice(0, 20).length > 0 &&
+                          selEmailLogs.length === (overview?.emailLogs || []).slice(0, 20).length
+                        }
+                        onChange={(e) =>
+                          setSelEmailLogs(
+                            e.target.checked
+                              ? (overview?.emailLogs || []).slice(0, 20).map((em: any) => em.id)
+                              : []
+                          )
+                        }
+                      />
+                      Select all
+                    </label>
+                  )}
+                </div>
+                {isSuperAdmin && (
+                  <BulkDeleteBar
+                    selectedCount={selEmailLogs.length}
+                    label="email log"
+                    busy={bulkDeleting}
+                    onClear={() => setSelEmailLogs([])}
+                    onConfirmDelete={() =>
+                      execBulkDelete(
+                        '/api/admin/logs/bulk-delete',
+                        { type: 'email', ids: selEmailLogs },
+                        'email log',
+                        () => setSelEmailLogs([])
+                      )
+                    }
+                  />
+                )}
                 {(overview?.emailLogs || []).slice(0, 20).map((e: any) => (
-                  <div key={e.id} className="py-2 border-b border-slate-200 dark:border-[#262C3A] last:border-0 text-xs flex justify-between">
-                    <span className="text-slate-700 dark:text-slate-200">{e.recipient_email} · {e.template}</span>
-                    <span className="text-[#00A878] font-semibold">{e.status}</span>
+                  <div key={e.id} className="py-2 border-b border-slate-200 dark:border-[#262C3A] last:border-0 text-xs flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200 min-w-0">
+                      {isSuperAdmin && (
+                        <input
+                          type="checkbox"
+                          checked={selEmailLogs.includes(e.id)}
+                          onChange={() => setSelEmailLogs((prev) => toggleSel(prev, e.id))}
+                        />
+                      )}
+                      <span className="truncate">{e.recipient_email} · {e.template}</span>
+                    </span>
+                    <span className="text-[#00A878] font-semibold shrink-0">{e.status}</span>
                   </div>
                 ))}
               </div>

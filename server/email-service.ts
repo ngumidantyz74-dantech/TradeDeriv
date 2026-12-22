@@ -18,7 +18,9 @@ export async function sendTransactionalEmail(params: {
     | 'daily_pnl_summary'
     | 'announcement_broadcast'
     | 'suspended_payment_demand'
-    | 'frozen_trade_reminder';
+    | 'frozen_trade_reminder'
+    | 'quantum_suspended_payment_demand'
+    | 'quantum_frozen_scan_reminder';
   subject: string;
   htmlContent: string;
   attachments?: EmailAttachmentInput[];

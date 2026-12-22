@@ -847,6 +847,9 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by_code TEXT NOT NULL DEFAULT '';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_fee_paid DOUBLE PRECISION NOT NULL DEFAULT 0.00;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_fee_paid DOUBLE PRECISION NOT NULL DEFAULT 0.00;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_suspended BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_status TEXT NOT NULL DEFAULT 'active';
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS user_email TEXT NOT NULL DEFAULT '';
       UPDATE quantum_predictions qp
       SET user_email = LOWER(u.email)
@@ -1089,6 +1092,7 @@ async function runSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_quantum_sessions_user ON quantum_sessions (user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_quantum_login_attempts_lookup ON quantum_login_attempts (email, ip_address, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_quantum_login_attempts_time ON quantum_login_attempts (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_users_quantum_status ON users (quantum_status) WHERE quantum_status <> 'active';
 
       ALTER TABLE risk_settings ALTER COLUMN risk_per_trade_pct SET DEFAULT 2.0;
       ALTER TABLE risk_settings ALTER COLUMN daily_loss_limit_usd SET DEFAULT 10.0;

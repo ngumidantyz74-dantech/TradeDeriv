@@ -21,6 +21,39 @@ import {
   recordQuantumPredictionEvent,
 } from './quantum.ts';
 import { parseBoundedInt, parsePositiveIntId } from '../validation.ts';
+import {
+  QUANTUM_MONTHLY_FEE_USD,
+  computeQuantumSubscriptionBalances,
+  sendQuantumFrozenScanReminderEmail,
+  sendQuantumSuspendedPaymentEmail,
+} from '../billing-email.ts';
+import { revokeAllQuantumSessionsForUser } from '../rbac-device.ts';
+
+function parseIntIds(raw: unknown, max = 500): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<number>();
+  for (const item of raw) {
+    const n = parsePositiveIntId(item);
+    if (n) out.add(n);
+    if (out.size >= max) break;
+  }
+  return Array.from(out);
+}
+
+function parseStrIds(raw: unknown, max = 500, re?: RegExp): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw) {
+    const s = String(item || '').trim();
+    if (!s || s.length > 100) continue;
+    if (re && !re.test(s)) continue;
+    out.add(s);
+    if (out.size >= max) break;
+  }
+  return Array.from(out);
+}
+
+const VALID_QUANTUM_BILLING_STATUSES = new Set(['active', 'frozen', 'suspended']);
 
 const router = Router();
 
@@ -878,6 +911,431 @@ router.get('/admin/quantum/login-attempts', requireDb, requireAdmin, requireSupe
     [limit]
   );
   res.json({ attempts });
+});
+
+// =========================================================================
+// 7. SEPARATE QUANTUM ANALYSER BILLING ($20 USD / MONTH)
+//    Freeze scanning / suspend unpaid accounts & trigger DAN74TECH emails
+// =========================================================================
+
+router.get('/admin/quantum/billing', requireDb, requireAdmin, requireSuperAdmin, async (req, res) => {
+  const filter = String(req.query.filter || 'all').toLowerCase();
+  const rawSearch = String(req.query.search || '').trim();
+  const limit = parseBoundedInt(req.query.limit, 1, 200, 100);
+
+  const whereParts: string[] = ["LOWER(role) <> 'owner'"];
+  const params: unknown[] = [];
+
+  if (filter === 'unpaid') {
+    whereParts.push(`COALESCE(quantum_fee_paid, 0) < ${QUANTUM_MONTHLY_FEE_USD}`);
+  } else if (filter === 'paid') {
+    whereParts.push(`COALESCE(quantum_fee_paid, 0) >= ${QUANTUM_MONTHLY_FEE_USD}`);
+  } else if (filter === 'frozen') {
+    whereParts.push(`(COALESCE(quantum_suspended, FALSE) = TRUE OR LOWER(COALESCE(quantum_status, 'active')) = 'frozen')`);
+  } else if (filter === 'suspended') {
+    whereParts.push(`LOWER(COALESCE(quantum_status, 'active')) = 'suspended'`);
+  }
+
+  if (rawSearch) {
+    params.push(`%${escapeLikePattern(rawSearch)}%`);
+    const p = `$${params.length}`;
+    whereParts.push(`(LOWER(email) LIKE LOWER(${p}) ESCAPE '\\' OR LOWER(full_name) LIKE LOWER(${p}) ESCAPE '\\')`);
+  }
+
+  params.push(limit);
+  const limitParam = `$${params.length}`;
+
+  const [rows, totalsRow] = await Promise.all([
+    query<any>(
+      `SELECT id, email, full_name, role, status,
+              COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+              COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+              COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+              last_login_at, updated_at
+       FROM users
+       WHERE ${whereParts.join(' AND ')}
+       ORDER BY
+         CASE LOWER(COALESCE(quantum_status, 'active'))
+           WHEN 'suspended' THEN 0
+           WHEN 'frozen' THEN 1
+           ELSE 2
+         END,
+         COALESCE(quantum_fee_paid, 0) ASC,
+         id DESC
+       LIMIT ${limitParam}`,
+      params
+    ),
+    queryOne<any>(`
+      SELECT
+        COUNT(*) FILTER (WHERE LOWER(role) <> 'owner')::int AS total_accounts,
+        COUNT(*) FILTER (WHERE LOWER(role) <> 'owner' AND COALESCE(quantum_fee_paid, 0) >= ${QUANTUM_MONTHLY_FEE_USD})::int AS paid_accounts,
+        COUNT(*) FILTER (WHERE LOWER(role) <> 'owner' AND COALESCE(quantum_fee_paid, 0) < ${QUANTUM_MONTHLY_FEE_USD})::int AS unpaid_accounts,
+        COUNT(*) FILTER (WHERE LOWER(role) <> 'owner' AND (COALESCE(quantum_suspended, FALSE) = TRUE OR LOWER(COALESCE(quantum_status, 'active')) = 'frozen'))::int AS frozen_accounts,
+        COUNT(*) FILTER (WHERE LOWER(role) <> 'owner' AND LOWER(COALESCE(quantum_status, 'active')) = 'suspended')::int AS suspended_accounts,
+        COALESCE(SUM(CASE WHEN LOWER(role) <> 'owner' THEN COALESCE(quantum_fee_paid, 0) ELSE 0 END), 0)::float8 AS total_paid_usd,
+        COALESCE(SUM(CASE WHEN LOWER(role) <> 'owner' THEN GREATEST(0, ${QUANTUM_MONTHLY_FEE_USD} - COALESCE(quantum_fee_paid, 0)) ELSE 0 END), 0)::float8 AS total_due_usd
+      FROM users
+    `),
+  ]);
+
+  const accounts = rows.map((r: any) => {
+    const b = computeQuantumSubscriptionBalances(r.quantum_fee_paid);
+    const qStatus = String(r.quantum_status || 'active').toLowerCase();
+    return {
+      ...r,
+      quantum_status: qStatus,
+      quantum_fee_paid: b.paidUsd,
+      monthly_fee_usd: b.monthlyUsd,
+      balance_due_usd: b.balanceDueUsd,
+      scanning_frozen: Boolean(r.quantum_suspended) || qStatus === 'frozen' || qStatus === 'suspended',
+    };
+  });
+
+  res.json({
+    monthlyFeeUsd: QUANTUM_MONTHLY_FEE_USD,
+    summary: {
+      totalAccounts: Number(totalsRow?.total_accounts || 0),
+      paidAccounts: Number(totalsRow?.paid_accounts || 0),
+      unpaidAccounts: Number(totalsRow?.unpaid_accounts || 0),
+      frozenAccounts: Number(totalsRow?.frozen_accounts || 0),
+      suspendedAccounts: Number(totalsRow?.suspended_accounts || 0),
+      totalPaidUsd: Number(Number(totalsRow?.total_paid_usd || 0).toFixed(2)),
+      totalDueUsd: Number(Number(totalsRow?.total_due_usd || 0).toFixed(2)),
+    },
+    accounts,
+  });
+});
+
+router.patch('/admin/quantum/billing/:userId', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userId = parsePositiveIntId(req.params.userId);
+  if (!userId) {
+    res.status(400).json({ error: 'Valid user ID required.' });
+    return;
+  }
+
+  const existing = await queryOne<any>(
+    `SELECT id, email, full_name, role,
+            COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  if (String(existing.role || '').toLowerCase() === 'owner') {
+    res.status(400).json({ error: 'Super Admin owner account cannot be suspended or frozen.' });
+    return;
+  }
+
+  const { quantumFeePaid, quantumStatus, quantumSuspended, sendAlert } = req.body || {};
+
+  let nextPaid = Number(existing.quantum_fee_paid || 0);
+  if (quantumFeePaid !== undefined && String(quantumFeePaid).trim() !== '') {
+    const parsed = Number(quantumFeePaid);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) {
+      res.status(400).json({ error: 'Quantum fee paid must be a valid non-negative USD amount.' });
+      return;
+    }
+    nextPaid = Number(parsed.toFixed(2));
+  }
+
+  let nextStatus = String(existing.quantum_status || 'active').toLowerCase();
+  if (quantumStatus !== undefined) {
+    const cand = String(quantumStatus).toLowerCase();
+    if (!VALID_QUANTUM_BILLING_STATUSES.has(cand)) {
+      res.status(400).json({ error: 'Invalid quantumStatus. Allowed: active, frozen, suspended.' });
+      return;
+    }
+    nextStatus = cand;
+  }
+
+  const nextSuspended =
+    quantumSuspended !== undefined
+      ? Boolean(quantumSuspended)
+      : nextStatus === 'frozen' || nextStatus === 'suspended';
+
+  const updated = await queryOne<any>(
+    `UPDATE users
+     SET quantum_fee_paid = $1,
+         quantum_status = $2,
+         quantum_suspended = $3,
+         updated_at = NOW()
+     WHERE id = $4
+     RETURNING id, email, full_name, role, quantum_fee_paid, quantum_status, quantum_suspended, updated_at`,
+    [nextPaid, nextStatus, nextSuspended, userId]
+  );
+
+  // Immediately revoke active Quantum sessions if account is suspended
+  if (nextStatus === 'suspended') {
+    await revokeAllQuantumSessionsForUser(userId, ctx.userId, 'quantum_billing_suspended').catch(() => {});
+  }
+
+  let emailSent = false;
+  if (sendAlert) {
+    if (nextStatus === 'suspended') {
+      emailSent = await sendQuantumSuspendedPaymentEmail(updated, { bypassCooldown: true }).catch(() => false);
+    } else if (nextStatus === 'frozen' || nextSuspended) {
+      emailSent = await sendQuantumFrozenScanReminderEmail(updated, { bypassCooldown: true }).catch(() => false);
+    }
+  }
+
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'update_quantum_billing',
+    'users',
+    String(userId),
+    { email: updated.email, quantumFeePaid: nextPaid, quantumStatus: nextStatus, quantumSuspended: nextSuspended, emailSent },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  const b = computeQuantumSubscriptionBalances(updated.quantum_fee_paid);
+  res.json({
+    ok: true,
+    emailSent,
+    account: {
+      ...updated,
+      monthly_fee_usd: b.monthlyUsd,
+      balance_due_usd: b.balanceDueUsd,
+      scanning_frozen: Boolean(updated.quantum_suspended) || nextStatus === 'frozen' || nextStatus === 'suspended',
+    },
+  });
+});
+
+router.post('/admin/quantum/billing/:userId/alert', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userId = parsePositiveIntId(req.params.userId);
+  if (!userId) {
+    res.status(400).json({ error: 'Valid user ID required.' });
+    return;
+  }
+  const account = await queryOne<any>(
+    `SELECT id, email, full_name,
+            COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!account) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+
+  const alertType = String(req.body?.type || account.quantum_status || 'frozen').toLowerCase();
+  const sent =
+    alertType === 'suspended'
+      ? await sendQuantumSuspendedPaymentEmail(account, { bypassCooldown: true })
+      : await sendQuantumFrozenScanReminderEmail(account, { bypassCooldown: true });
+
+  await logAdminAction(
+    ctx.userId,
+    'send_quantum_billing_alert',
+    'users',
+    String(userId),
+    { email: account.email, alertType, sent },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, sent });
+});
+
+router.post('/admin/quantum/billing/bulk-update', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userIds = parseIntIds(req.body?.userIds, 200);
+  const nextStatus = String(req.body?.quantumStatus || '').toLowerCase();
+  const sendAlerts = Boolean(req.body?.sendAlerts);
+
+  if (userIds.length === 0 || !VALID_QUANTUM_BILLING_STATUSES.has(nextStatus)) {
+    res.status(400).json({ error: 'Valid userIds array and quantumStatus (active/frozen/suspended) required.' });
+    return;
+  }
+  const nextSuspended = nextStatus === 'frozen' || nextStatus === 'suspended';
+
+  const updatedRows = await query<any>(
+    `UPDATE users
+     SET quantum_status = $1,
+         quantum_suspended = $2,
+         updated_at = NOW()
+     WHERE id = ANY($3::int[]) AND LOWER(role) <> 'owner'
+     RETURNING id, email, full_name, quantum_fee_paid, quantum_status, quantum_suspended`,
+    [nextStatus, nextSuspended, userIds]
+  );
+
+  if (nextStatus === 'suspended') {
+    for (const row of updatedRows) {
+      await revokeAllQuantumSessionsForUser(Number(row.id), ctx.userId, 'quantum_billing_bulk_suspended').catch(() => {});
+    }
+  }
+
+  let emailedCount = 0;
+  if (sendAlerts && nextStatus !== 'active') {
+    for (const row of updatedRows) {
+      const ok =
+        nextStatus === 'suspended'
+          ? await sendQuantumSuspendedPaymentEmail(row, { bypassCooldown: true }).catch(() => false)
+          : await sendQuantumFrozenScanReminderEmail(row, { bypassCooldown: true }).catch(() => false);
+      if (ok) emailedCount += 1;
+    }
+  }
+
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_update_quantum_billing',
+    'users',
+    String(updatedRows.length),
+    { updatedCount: updatedRows.length, nextStatus, emailedCount },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, updatedCount: updatedRows.length, emailedCount });
+});
+
+// =========================================================================
+// 8. PERMANENT BULK DELETE ENDPOINTS (STORAGE CLEANUP)
+// =========================================================================
+
+router.post('/admin/quantum/predictions/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseStrIds(req.body?.ids, 500);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Provide at least one prediction ID to delete.' });
+    return;
+  }
+
+  const deleted = await query<{ user_id: number; prediction_id: string }>(
+    'DELETE FROM quantum_predictions WHERE prediction_id = ANY($1::text[]) RETURNING user_id, prediction_id',
+    [ids]
+  );
+  const affectedUsers = new Set<number>();
+  for (const row of deleted) affectedUsers.add(Number(row.user_id));
+  for (const uid of affectedUsers) clearUserPredictionCache(uid);
+
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_quantum_predictions',
+    'quantum_predictions',
+    String(deleted.length),
+    { requested: ids.length, deletedCount: deleted.length },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/quantum/analysis-sessions/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseIntIds(req.body?.ids, 500);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Provide at least one analysis session ID to delete.' });
+    return;
+  }
+
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM analysis_sessions WHERE id = ANY($1::int[]) RETURNING id',
+    [ids]
+  );
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_analysis_sessions',
+    'analysis_sessions',
+    String(deleted.length),
+    { requested: ids.length, deletedCount: deleted.length },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/quantum/sessions/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const jtis = parseStrIds(req.body?.ids, 500, /^qtm_[a-zA-Z0-9_-]+$/);
+  if (jtis.length === 0) {
+    res.status(400).json({ error: 'Provide at least one valid Quantum session ID to delete.' });
+    return;
+  }
+
+  const deleted = await query<{ session_jti: string }>(
+    'DELETE FROM quantum_sessions WHERE session_jti = ANY($1::text[]) RETURNING session_jti',
+    [jtis]
+  );
+  invalidateQuantumSecurityCaches();
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_quantum_sessions',
+    'quantum_sessions',
+    String(deleted.length),
+    { requested: jtis.length, deletedCount: deleted.length },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/quantum/login-attempts/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseIntIds(req.body?.ids, 500);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Provide at least one login attempt ID to delete.' });
+    return;
+  }
+
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM quantum_login_attempts WHERE id = ANY($1::int[]) RETURNING id',
+    [ids]
+  );
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_quantum_login_attempts',
+    'quantum_login_attempts',
+    String(deleted.length),
+    { requested: ids.length, deletedCount: deleted.length },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/quantum/devices/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseIntIds(req.body?.ids, 200);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Provide at least one device ID to delete.' });
+    return;
+  }
+
+  const deletedCount = await withTransaction(async (client) => {
+    for (const devId of ids) {
+      await revokeSessionsForDevice(devId, ctx.userId, 'device_bulk_deleted', undefined, client);
+    }
+    const delRes = await client.query<{ id: number }>(
+      'DELETE FROM registered_devices WHERE id = ANY($1::int[]) RETURNING id',
+      [ids]
+    );
+    return delRes.rows.length;
+  });
+
+  invalidateAllDeviceCaches();
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_quantum_devices',
+    'registered_devices',
+    String(deletedCount),
+    { requested: ids.length, deletedCount },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount });
 });
 
 export default router;

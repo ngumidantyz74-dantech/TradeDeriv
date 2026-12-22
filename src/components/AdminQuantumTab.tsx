@@ -17,7 +17,13 @@ import {
   StopCircle,
   Clock,
   Sparkles,
+  DollarSign,
+  Mail,
+  Snowflake,
+  Ban,
+  CheckCircle2,
 } from 'lucide-react';
+import { BulkDeleteBar } from './BulkDeleteBar';
 
 interface AdminQuantumTabProps {
   adminFetch: <T = any>(path: string, options?: RequestInit) => Promise<T>;
@@ -26,6 +32,7 @@ interface AdminQuantumTabProps {
 
 type QuantumSubTab =
   | 'overview'
+  | 'billing'
   | 'sessions'
   | 'predictions'
   | 'analysis'
@@ -47,6 +54,31 @@ interface QuantumOverview {
     failedLogins24h: number;
     successfulLogins24h: number;
   };
+}
+
+interface QuantumBillingSummary {
+  totalAccounts: number;
+  paidAccounts: number;
+  unpaidAccounts: number;
+  frozenAccounts: number;
+  suspendedAccounts: number;
+  totalPaidUsd: number;
+  totalDueUsd: number;
+}
+
+interface QuantumBillingAccount {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  status: string;
+  quantum_fee_paid: number;
+  monthly_fee_usd: number;
+  balance_due_usd: number;
+  quantum_status: 'active' | 'frozen' | 'suspended';
+  quantum_suspended: boolean;
+  scanning_frozen: boolean;
+  last_login_at: string | null;
 }
 
 interface QuantumSessionRow {
@@ -169,11 +201,11 @@ function fmtDate(ts?: string | null): string {
 function StatusBadge({ status }: { status: string }) {
   const s = String(status || '').toUpperCase();
   const cls =
-    s === 'ACTIVE' || s === 'VERIFIED' || s === 'VALID' || s === 'SUCCESS'
+    s === 'ACTIVE' || s === 'VERIFIED' || s === 'VALID' || s === 'SUCCESS' || s === 'PAID'
       ? 'bg-emerald-50 text-[#00A878] border-emerald-200 dark:bg-[#00A878]/15 dark:text-[#34D399] dark:border-[#00A878]/30'
-      : s === 'REVOKED' || s === 'BLOCKED' || s === 'STOPPED'
+      : s === 'REVOKED' || s === 'BLOCKED' || s === 'STOPPED' || s === 'SUSPENDED'
         ? 'bg-rose-50 text-[#FF444F] border-rose-200 dark:bg-[#FF444F]/15 dark:text-[#FF6B74] dark:border-[#FF444F]/30'
-        : s === 'PENDING_ENROLLMENT' || s === 'RE_ENROLLMENT_REQUIRED'
+        : s === 'FROZEN' || s === 'PENDING_ENROLLMENT' || s === 'RE_ENROLLMENT_REQUIRED'
           ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
           : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-white/[0.06] dark:text-slate-300 dark:border-white/[0.1]';
   return (
@@ -183,23 +215,38 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function toggleId<T extends string | number>(list: T[], id: T): T[] {
+  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+}
+
 export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, flash }) => {
   const [subTab, setSubTab] = useState<QuantumSubTab>('overview');
   const [busy, setBusy] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   // Overview state
   const [overview, setOverview] = useState<QuantumOverview | null>(null);
   const [confirmAction, setConfirmAction] = useState<string | null>(null);
 
+  // Billing ($20 USD) state
+  const [billingSummary, setBillingSummary] = useState<QuantumBillingSummary | null>(null);
+  const [billingAccounts, setBillingAccounts] = useState<QuantumBillingAccount[]>([]);
+  const [billingFilter, setBillingFilter] = useState<'all' | 'unpaid' | 'paid' | 'frozen' | 'suspended'>('all');
+  const [billingSearch, setBillingSearch] = useState('');
+  const [paidDrafts, setPaidDrafts] = useState<Record<number, string>>({});
+  const [selectedBillingIds, setSelectedBillingIds] = useState<number[]>([]);
+
   // Sessions state
   const [sessions, setSessions] = useState<QuantumSessionRow[]>([]);
   const [sessionFilter, setSessionFilter] = useState<'all' | 'active' | 'revoked' | 'expired'>('all');
   const [sessionSearch, setSessionSearch] = useState('');
+  const [selectedSessionJtis, setSelectedSessionJtis] = useState<string[]>([]);
 
   // Predictions CRUD state
   const [predictions, setPredictions] = useState<QuantumPredictionRow[]>([]);
   const [predFilter, setPredFilter] = useState('ALL');
   const [predSearch, setPredSearch] = useState('');
+  const [selectedPredIds, setSelectedPredIds] = useState<string[]>([]);
   const [createPredOpen, setCreatePredOpen] = useState(false);
   const [newPred, setNewPred] = useState({
     instrument: '1HZ100V',
@@ -226,10 +273,12 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
   // Analysis Sessions state
   const [analysisSessions, setAnalysisSessions] = useState<AnalysisSessionRow[]>([]);
   const [analysisFilter, setAnalysisFilter] = useState('ALL');
+  const [selectedAnalysisIds, setSelectedAnalysisIds] = useState<number[]>([]);
 
   // Devices & Operators state
   const [devices, setDevices] = useState<QuantumDeviceRow[]>([]);
   const [usersList, setUsersList] = useState<SimpleUser[]>([]);
+  const [selectedDeviceIds, setSelectedDeviceIds] = useState<number[]>([]);
   const [newDevName, setNewDevName] = useState('');
   const [newDevType, setNewDevType] = useState<'browser' | 'desktop' | 'mobile' | 'terminal'>('browser');
   const [newDevUserId, setNewDevUserId] = useState('');
@@ -239,6 +288,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
 
   // Login Attempts state
   const [attempts, setAttempts] = useState<LoginAttemptRow[]>([]);
+  const [selectedAttemptIds, setSelectedAttemptIds] = useState<number[]>([]);
 
   const loadOverview = useCallback(async () => {
     setBusy(true);
@@ -251,6 +301,31 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
       setBusy(false);
     }
   }, [adminFetch, flash]);
+
+  const loadBilling = useCallback(async () => {
+    setBusy(true);
+    try {
+      const qs = new URLSearchParams({
+        filter: billingFilter,
+        limit: '150',
+        ...(billingSearch.trim() ? { search: billingSearch.trim() } : {}),
+      });
+      const data = await adminFetch<{
+        summary: QuantumBillingSummary;
+        accounts: QuantumBillingAccount[];
+      }>(`/api/admin/quantum/billing?${qs.toString()}`, { cache: 'no-store' });
+      setBillingSummary(data.summary || null);
+      setBillingAccounts(data.accounts || []);
+      const drafts: Record<number, string> = {};
+      for (const a of data.accounts || []) drafts[a.id] = String(Number(a.quantum_fee_paid || 0).toFixed(2));
+      setPaidDrafts(drafts);
+      setSelectedBillingIds([]);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Failed to load Quantum billing', 'err');
+    } finally {
+      setBusy(false);
+    }
+  }, [adminFetch, flash, billingFilter, billingSearch]);
 
   const loadSessions = useCallback(async () => {
     setBusy(true);
@@ -265,6 +340,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         { cache: 'no-store' }
       );
       setSessions(data.sessions || []);
+      setSelectedSessionJtis([]);
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to load Quantum sessions', 'err');
     } finally {
@@ -277,7 +353,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
     try {
       const qs = new URLSearchParams({
         status: predFilter,
-        limit: '40',
+        limit: '60',
         ...(predSearch.trim() ? { search: predSearch.trim() } : {}),
       });
       const data = await adminFetch<{ predictions: QuantumPredictionRow[] }>(
@@ -285,6 +361,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         { cache: 'no-store' }
       );
       setPredictions(data.predictions || []);
+      setSelectedPredIds([]);
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to load Quantum predictions', 'err');
     } finally {
@@ -295,12 +372,13 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
   const loadAnalysisSessions = useCallback(async () => {
     setBusy(true);
     try {
-      const qs = new URLSearchParams({ status: analysisFilter, limit: '40' });
+      const qs = new URLSearchParams({ status: analysisFilter, limit: '60' });
       const data = await adminFetch<{ sessions: AnalysisSessionRow[] }>(
         `/api/admin/quantum/analysis-sessions?${qs.toString()}`,
         { cache: 'no-store' }
       );
       setAnalysisSessions(data.sessions || []);
+      setSelectedAnalysisIds([]);
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to load analysis sessions', 'err');
     } finally {
@@ -317,6 +395,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
       );
       setDevices(data.devices || []);
       setUsersList(data.users || []);
+      setSelectedDeviceIds([]);
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to load Quantum devices', 'err');
     } finally {
@@ -328,10 +407,11 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
     setBusy(true);
     try {
       const data = await adminFetch<{ attempts: LoginAttemptRow[] }>(
-        '/api/admin/quantum/login-attempts?limit=50',
+        '/api/admin/quantum/login-attempts?limit=80',
         { cache: 'no-store' }
       );
       setAttempts(data.attempts || []);
+      setSelectedAttemptIds([]);
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to load login attempts', 'err');
     } finally {
@@ -339,10 +419,11 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
     }
   }, [adminFetch, flash]);
 
-  // Lazy-load ONLY the active sub-tab (no background polling loop)
+  // Lazy-load ONLY active sub-tab (no background polling loop)
   useEffect(() => {
     setConfirmAction(null);
     if (subTab === 'overview') void loadOverview();
+    else if (subTab === 'billing') void loadBilling();
     else if (subTab === 'sessions') void loadSessions();
     else if (subTab === 'predictions') void loadPredictions();
     else if (subTab === 'analysis') void loadAnalysisSessions();
@@ -353,11 +434,89 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
 
   const refreshActiveSubTab = () => {
     if (subTab === 'overview') void loadOverview();
+    else if (subTab === 'billing') void loadBilling();
     else if (subTab === 'sessions') void loadSessions();
     else if (subTab === 'predictions') void loadPredictions();
     else if (subTab === 'analysis') void loadAnalysisSessions();
     else if (subTab === 'devices') void loadDevices();
     else if (subTab === 'attempts') void loadAttempts();
+  };
+
+  // Billing handlers ($20 USD)
+  const handleUpdateBilling = async (
+    userId: number,
+    payload: { quantumFeePaid?: string | number; quantumStatus?: string; quantumSuspended?: boolean; sendAlert?: boolean },
+    successMsg: string
+  ) => {
+    try {
+      const res = await adminFetch<{ emailSent?: boolean }>(`/api/admin/quantum/billing/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      flash(res.emailSent ? `${successMsg} Payment email sent.` : successMsg);
+      void loadBilling();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Billing update failed', 'err');
+    }
+  };
+
+  const handleSendBillingAlert = async (acct: QuantumBillingAccount) => {
+    try {
+      const res = await adminFetch<{ sent?: boolean }>(`/api/admin/quantum/billing/${acct.id}/alert`, {
+        method: 'POST',
+        body: JSON.stringify({ type: acct.quantum_status === 'suspended' ? 'suspended' : 'frozen' }),
+      });
+      flash(res.sent ? `Payment alert emailed to ${acct.email}.` : 'Alert queued (email service unavailable).');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Email alert failed', 'err');
+    }
+  };
+
+  const handleBulkBilling = async (quantumStatus: 'active' | 'frozen' | 'suspended', sendAlerts: boolean) => {
+    if (selectedBillingIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await adminFetch<{ updatedCount: number; emailedCount: number }>(
+        '/api/admin/quantum/billing/bulk-update',
+        {
+          method: 'POST',
+          body: JSON.stringify({ userIds: selectedBillingIds, quantumStatus, sendAlerts }),
+        }
+      );
+      flash(
+        `Updated ${res.updatedCount} account(s) to ${quantumStatus}${
+          res.emailedCount > 0 ? ` and sent ${res.emailedCount} email alert(s).` : '.'
+        }`
+      );
+      void loadBilling();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Bulk billing update failed', 'err');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  // Permanent bulk delete helper
+  const runBulkDelete = async (
+    endpoint: string,
+    ids: Array<string | number>,
+    label: string,
+    reload: () => Promise<void>
+  ) => {
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await adminFetch<{ deletedCount: number }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      });
+      flash(`Permanently deleted ${res.deletedCount} ${label}(s) from database.`);
+      await reload();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Bulk delete failed', 'err');
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const handleRevokeAll = async (includeGlobal: boolean) => {
@@ -588,6 +747,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
 
   const subTabs: Array<{ id: QuantumSubTab; label: string; icon: React.ComponentType<any> }> = [
     { id: 'overview', label: 'Overview', icon: Cpu },
+    { id: 'billing', label: 'Billing ($20)', icon: DollarSign },
     { id: 'sessions', label: 'Active Sessions', icon: ShieldAlert },
     { id: 'predictions', label: 'Predictions CRUD', icon: Sparkles },
     { id: 'analysis', label: 'Analysis Runs', icon: Activity },
@@ -599,15 +759,15 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
 
   return (
     <div className="space-y-5">
-      {/* Header & Sub-tab bar */}
+      {/* Header */}
       <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Cpu className="w-4 h-4 text-[#FF444F]" />
-            Quantum Analyser Control &amp; Security
+            Quantum Analyser Control, Billing ($20) &amp; Security
           </h2>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Device-bound login monitoring, full CRUD management, session revocation, and on-demand database loading.
+            Device-bound login monitoring, separate $20 USD billing with freeze/suspend email alerts, full CRUD, and permanent bulk delete.
           </p>
         </div>
         <button
@@ -621,6 +781,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         </button>
       </div>
 
+      {/* Sub-tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {subTabs.map((t) => {
           const Icon = t.icon;
@@ -664,9 +825,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                 className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A]"
               >
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{card.label}</p>
-                <p className="text-lg font-bold font-mono-num text-slate-900 dark:text-white mt-1">
-                  {card.value}
-                </p>
+                <p className="text-lg font-bold font-mono-num text-slate-900 dark:text-white mt-1">{card.value}</p>
               </div>
             ))}
           </div>
@@ -746,14 +905,253 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                 Prune Stale Data
               </button>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Overview stats are served from a single batched query with a 15-second cache to keep database usage minimal.
-            </p>
           </div>
         </div>
       )}
 
-      {/* 2. SESSIONS */}
+      {/* 2. SEPARATE BILLING ($20 USD / MONTH) */}
+      {subTab === 'billing' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+            {[
+              { label: 'Monthly Fee', value: '$20.00' },
+              { label: 'Collected USD', value: `$${Number(billingSummary?.totalPaidUsd || 0).toFixed(2)}` },
+              { label: 'Balance Due USD', value: `$${Number(billingSummary?.totalDueUsd || 0).toFixed(2)}` },
+              { label: 'Paid ($20+)', value: billingSummary?.paidAccounts ?? 0 },
+              { label: 'Frozen Scan', value: billingSummary?.frozenAccounts ?? 0 },
+              { label: 'Suspended', value: billingSummary?.suspendedAccounts ?? 0 },
+            ].map((card) => (
+              <div
+                key={card.label}
+                className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A]"
+              >
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{card.label}</p>
+                <p className="text-base font-bold font-mono-num text-slate-900 dark:text-white mt-1">{card.value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={billingFilter}
+                  onChange={(e) => setBillingFilter(e.target.value as any)}
+                  className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs font-semibold"
+                >
+                  <option value="all">All Accounts</option>
+                  <option value="unpaid">Unpaid (&lt; $20)</option>
+                  <option value="paid">Paid ($20+)</option>
+                  <option value="frozen">Scanning Frozen</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="Search email or name..."
+                  value={billingSearch}
+                  onChange={(e) => setBillingSearch(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] text-xs min-w-[210px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadBilling()}
+                  className="px-3 py-1.5 rounded-xl bg-[#FF444F] text-white text-xs font-bold cursor-pointer"
+                >
+                  Filter
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                Separate from the $50 main-site subscription. Uses DAN74TECH email reminders.
+              </span>
+            </div>
+
+            {selectedBillingIds.length > 0 && (
+              <div className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-amber-800 dark:text-amber-300">
+                  {selectedBillingIds.length} account(s) selected
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkBilling('frozen', true)}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Freeze Scan + Email
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkBilling('suspended', true)}
+                    className="px-2.5 py-1 rounded-lg bg-[#FF444F] hover:bg-[#E63946] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Suspend + Email
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkBilling('active', false)}
+                    className="px-2.5 py-1 rounded-lg bg-[#00A878] hover:bg-[#00966B] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Reactivate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBillingIds([])}
+                    className="p-1 text-slate-500 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-[#262C3A] text-slate-500">
+                    <th className="py-2 pr-2 w-7">
+                      <input
+                        type="checkbox"
+                        checked={billingAccounts.length > 0 && selectedBillingIds.length === billingAccounts.length}
+                        onChange={(e) =>
+                          setSelectedBillingIds(e.target.checked ? billingAccounts.map((a) => a.id) : [])
+                        }
+                      />
+                    </th>
+                    <th className="py-2 pr-3">Account</th>
+                    <th className="py-2 pr-3">Paid ($ / $20)</th>
+                    <th className="py-2 pr-3">Due USD</th>
+                    <th className="py-2 pr-3">Quantum Status</th>
+                    <th className="py-2 text-right">Actions &amp; Alerts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {billingAccounts.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500">
+                        No accounts match this filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    billingAccounts.map((a) => (
+                      <tr
+                        key={a.id}
+                        className="border-b border-slate-100 dark:border-[#262C3A]/60 last:border-0"
+                      >
+                        <td className="py-2.5 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedBillingIds.includes(a.id)}
+                            onChange={() => setSelectedBillingIds((prev) => toggleId(prev, a.id))}
+                          />
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">{a.email}</div>
+                          <div className="text-[10px] text-slate-500">{a.full_name || 'Operator'}</div>
+                        </td>
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={paidDrafts[a.id] ?? String(a.quantum_fee_paid)}
+                              onChange={(e) => setPaidDrafts((d) => ({ ...d, [a.id]: e.target.value }))}
+                              className="w-20 px-2 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 dark:bg-[#0F131A] dark:border-[#262C3A] font-mono-num text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateBilling(
+                                  a.id,
+                                  { quantumFeePaid: paidDrafts[a.id] ?? a.quantum_fee_paid },
+                                  `Saved $${Number(paidDrafts[a.id] || 0).toFixed(2)} for ${a.email}.`
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] text-[10px] font-bold cursor-pointer"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono-num font-bold">
+                          <span className={a.balance_due_usd > 0 ? 'text-[#FF444F]' : 'text-[#00A878]'}>
+                            ${Number(a.balance_due_usd).toFixed(2)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <StatusBadge status={a.quantum_status} />
+                          {a.scanning_frozen && a.quantum_status === 'active' && (
+                            <span className="ml-1 text-[10px] font-bold text-amber-600">(Scan Frozen)</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap space-x-1">
+                          {a.quantum_status !== 'frozen' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateBilling(
+                                  a.id,
+                                  { quantumStatus: 'frozen', quantumSuspended: true, sendAlert: true },
+                                  `Scanning frozen for ${a.email}.`
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Snowflake className="w-3 h-3" /> Freeze
+                            </button>
+                          )}
+                          {a.quantum_status !== 'suspended' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateBilling(
+                                  a.id,
+                                  { quantumStatus: 'suspended', quantumSuspended: true, sendAlert: true },
+                                  `Suspended ${a.email}.`
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#FF444F] border border-rose-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Ban className="w-3 h-3" /> Suspend
+                            </button>
+                          )}
+                          {(a.quantum_status !== 'active' || a.scanning_frozen) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateBilling(
+                                  a.id,
+                                  { quantumStatus: 'active', quantumSuspended: false },
+                                  `Reactivated Quantum access for ${a.email}.`
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#00A878] border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" /> Activate
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleSendBillingAlert(a)}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] cursor-pointer"
+                            title="Send payment alert email"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. SESSIONS */}
       {subTab === 'sessions' && (
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] space-y-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -783,10 +1181,29 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
             </button>
           </div>
 
+          <BulkDeleteBar
+            selectedCount={selectedSessionJtis.length}
+            label="Quantum session"
+            busy={bulkBusy}
+            onClear={() => setSelectedSessionJtis([])}
+            onConfirmDelete={() =>
+              runBulkDelete('/api/admin/quantum/sessions/bulk-delete', selectedSessionJtis, 'Quantum session', loadSessions)
+            }
+          />
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#262C3A] text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-2 w-7">
+                    <input
+                      type="checkbox"
+                      checked={sessions.length > 0 && selectedSessionJtis.length === sessions.length}
+                      onChange={(e) =>
+                        setSelectedSessionJtis(e.target.checked ? sessions.map((s) => s.session_jti) : [])
+                      }
+                    />
+                  </th>
                   <th className="py-2 pr-3">Operator</th>
                   <th className="py-2 pr-3">Device</th>
                   <th className="py-2 pr-3">IP</th>
@@ -799,7 +1216,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               <tbody>
                 {sessions.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-6 text-center text-slate-500">
+                    <td colSpan={8} className="py-6 text-center text-slate-500">
                       No Quantum sessions found.
                     </td>
                   </tr>
@@ -812,6 +1229,13 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                         key={s.session_jti}
                         className="border-b border-slate-100 dark:border-[#262C3A]/60 last:border-0"
                       >
+                        <td className="py-2.5 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedSessionJtis.includes(s.session_jti)}
+                            onChange={() => setSelectedSessionJtis((prev) => toggleId(prev, s.session_jti))}
+                          />
+                        </td>
                         <td className="py-2.5 pr-3">
                           <div className="font-semibold text-slate-900 dark:text-white">{s.user_email}</div>
                           <div className="text-[10px] text-slate-500">{s.user_role}</div>
@@ -849,7 +1273,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         </div>
       )}
 
-      {/* 3. PREDICTIONS CRUD */}
+      {/* 4. PREDICTIONS CRUD */}
       {subTab === 'predictions' && (
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] flex flex-wrap items-center justify-between gap-2">
@@ -889,6 +1313,16 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               {createPredOpen ? 'Close Form' : 'New Prediction'}
             </button>
           </div>
+
+          <BulkDeleteBar
+            selectedCount={selectedPredIds.length}
+            label="prediction"
+            busy={bulkBusy}
+            onClear={() => setSelectedPredIds([])}
+            onConfirmDelete={() =>
+              runBulkDelete('/api/admin/quantum/predictions/bulk-delete', selectedPredIds, 'prediction', loadPredictions)
+            }
+          />
 
           {createPredOpen && (
             <form
@@ -996,7 +1430,9 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               className="p-4 rounded-2xl bg-white border border-amber-200 dark:bg-[#161A23] dark:border-amber-500/40 space-y-3 text-xs"
             >
               <div className="flex items-center justify-between">
-                <span className="font-bold">Edit {editingPred.prediction_id} ({editingPred.instrument})</span>
+                <span className="font-bold">
+                  Edit {editingPred.prediction_id} ({editingPred.instrument})
+                </span>
                 <button
                   type="button"
                   onClick={() => setEditingPred(null)}
@@ -1070,6 +1506,15 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#262C3A] text-slate-500">
+                  <th className="py-2 pr-2 w-7">
+                    <input
+                      type="checkbox"
+                      checked={predictions.length > 0 && selectedPredIds.length === predictions.length}
+                      onChange={(e) =>
+                        setSelectedPredIds(e.target.checked ? predictions.map((p) => p.prediction_id) : [])
+                      }
+                    />
+                  </th>
                   <th className="py-2 pr-3">ID</th>
                   <th className="py-2 pr-3">Operator</th>
                   <th className="py-2 pr-3">Market / Contract</th>
@@ -1082,7 +1527,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               <tbody>
                 {predictions.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-6 text-center text-slate-500">
+                    <td colSpan={8} className="py-6 text-center text-slate-500">
                       No predictions found.
                     </td>
                   </tr>
@@ -1092,6 +1537,13 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                       key={p.prediction_id}
                       className="border-b border-slate-100 dark:border-[#262C3A]/60 last:border-0"
                     >
+                      <td className="py-2.5 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedPredIds.includes(p.prediction_id)}
+                          onChange={() => setSelectedPredIds((prev) => toggleId(prev, p.prediction_id))}
+                        />
+                      </td>
                       <td className="py-2.5 pr-3 font-mono-num font-semibold">{p.prediction_id}</td>
                       <td className="py-2.5 pr-3">{p.user_email}</td>
                       <td className="py-2.5 pr-3">
@@ -1151,7 +1603,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         </div>
       )}
 
-      {/* 4. ANALYSIS RUNS */}
+      {/* 5. ANALYSIS RUNS */}
       {subTab === 'analysis' && (
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] space-y-4">
           <div className="flex items-center gap-2">
@@ -1174,10 +1626,35 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               Filter
             </button>
           </div>
+
+          <BulkDeleteBar
+            selectedCount={selectedAnalysisIds.length}
+            label="analysis run"
+            busy={bulkBusy}
+            onClear={() => setSelectedAnalysisIds([])}
+            onConfirmDelete={() =>
+              runBulkDelete(
+                '/api/admin/quantum/analysis-sessions/bulk-delete',
+                selectedAnalysisIds,
+                'analysis run',
+                loadAnalysisSessions
+              )
+            }
+          />
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#262C3A] text-slate-500">
+                  <th className="py-2 pr-2 w-7">
+                    <input
+                      type="checkbox"
+                      checked={analysisSessions.length > 0 && selectedAnalysisIds.length === analysisSessions.length}
+                      onChange={(e) =>
+                        setSelectedAnalysisIds(e.target.checked ? analysisSessions.map((r) => r.id) : [])
+                      }
+                    />
+                  </th>
                   <th className="py-2 pr-3">ID</th>
                   <th className="py-2 pr-3">Operator</th>
                   <th className="py-2 pr-3">Symbol / Type</th>
@@ -1189,13 +1666,20 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               <tbody>
                 {analysisSessions.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-6 text-center text-slate-500">
+                    <td colSpan={7} className="py-6 text-center text-slate-500">
                       No analysis sessions found.
                     </td>
                   </tr>
                 ) : (
                   analysisSessions.map((r) => (
                     <tr key={r.id} className="border-b border-slate-100 dark:border-[#262C3A]/60 last:border-0">
+                      <td className="py-2.5 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedAnalysisIds.includes(r.id)}
+                          onChange={() => setSelectedAnalysisIds((prev) => toggleId(prev, r.id))}
+                        />
+                      </td>
                       <td className="py-2.5 pr-3 font-mono-num">#{r.id}</td>
                       <td className="py-2.5 pr-3">{r.user_email}</td>
                       <td className="py-2.5 pr-3">
@@ -1252,7 +1736,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         </div>
       )}
 
-      {/* 5. DEVICES & OPERATORS */}
+      {/* 6. DEVICES & OPERATORS */}
       {subTab === 'devices' && (
         <div className="space-y-4">
           {issuedToken && (
@@ -1283,9 +1767,6 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                   {copiedToken ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <p className="text-[11px] text-emerald-700 dark:text-emerald-200">
-                This token is shown once and stored only as a SHA-256 hash. Paste it into the Quantum Analyser login screen under Enroll Device.
-              </p>
             </div>
           )}
 
@@ -1343,6 +1824,29 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
             </button>
           </form>
 
+          {devices.length > 0 && (
+            <div className="flex items-center gap-2 px-1 text-xs">
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={devices.length > 0 && selectedDeviceIds.length === devices.length}
+                  onChange={(e) => setSelectedDeviceIds(e.target.checked ? devices.map((d) => d.id) : [])}
+                />
+                Select all devices ({devices.length})
+              </label>
+            </div>
+          )}
+
+          <BulkDeleteBar
+            selectedCount={selectedDeviceIds.length}
+            label="device"
+            busy={bulkBusy}
+            onClear={() => setSelectedDeviceIds([])}
+            onConfirmDelete={() =>
+              runBulkDelete('/api/admin/quantum/devices/bulk-delete', selectedDeviceIds, 'device', loadDevices)
+            }
+          />
+
           <div className="space-y-3">
             {devices.map((d) => (
               <div
@@ -1351,6 +1855,11 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selectedDeviceIds.includes(d.id)}
+                      onChange={() => setSelectedDeviceIds((prev) => toggleId(prev, d.id))}
+                    />
                     <Laptop className="w-4 h-4 text-[#00A878] shrink-0" />
                     <div>
                       <div className="flex items-center gap-2">
@@ -1451,12 +1960,33 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
         </div>
       )}
 
-      {/* 6. LOGIN ATTEMPTS */}
+      {/* 7. LOGIN ATTEMPTS */}
       {subTab === 'attempts' && (
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] overflow-x-auto">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] space-y-3 overflow-x-auto">
+          <BulkDeleteBar
+            selectedCount={selectedAttemptIds.length}
+            label="login attempt"
+            busy={bulkBusy}
+            onClear={() => setSelectedAttemptIds([])}
+            onConfirmDelete={() =>
+              runBulkDelete(
+                '/api/admin/quantum/login-attempts/bulk-delete',
+                selectedAttemptIds,
+                'login attempt',
+                loadAttempts
+              )
+            }
+          />
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-[#262C3A] text-slate-500">
+                <th className="py-2 pr-2 w-7">
+                  <input
+                    type="checkbox"
+                    checked={attempts.length > 0 && selectedAttemptIds.length === attempts.length}
+                    onChange={(e) => setSelectedAttemptIds(e.target.checked ? attempts.map((a) => a.id) : [])}
+                  />
+                </th>
                 <th className="py-2 pr-3">Time</th>
                 <th className="py-2 pr-3">Email</th>
                 <th className="py-2 pr-3">IP Address</th>
@@ -1467,13 +1997,20 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
             <tbody>
               {attempts.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-slate-500">
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
                     No Quantum login attempts logged yet.
                   </td>
                 </tr>
               ) : (
                 attempts.map((a) => (
                   <tr key={a.id} className="border-b border-slate-100 dark:border-[#262C3A]/60 last:border-0">
+                    <td className="py-2 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedAttemptIds.includes(a.id)}
+                        onChange={() => setSelectedAttemptIds((prev) => toggleId(prev, a.id))}
+                      />
+                    </td>
                     <td className="py-2 pr-3 text-[11px] whitespace-nowrap">{fmtDate(a.created_at)}</td>
                     <td className="py-2 pr-3">{a.email}</td>
                     <td className="py-2 pr-3 font-mono-num text-[11px]">{a.ip_address}</td>

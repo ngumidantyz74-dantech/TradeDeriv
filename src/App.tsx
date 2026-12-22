@@ -74,7 +74,7 @@ interface QuantumDeviceStatus {
 }
 
 const StandaloneQuantumLogin: React.FC<{
-  onAuthenticated: (deviceUid: string | null) => void;
+  onAuthenticated: (deviceUid: string | null, billing?: any) => void;
   initialNotice?: { msg: string; type: 'ok' | 'err' } | null;
 }> = ({ onAuthenticated, initialNotice = null }) => {
   const { loginWithToken, showToast } = useApp();
@@ -154,7 +154,7 @@ const StandaloneQuantumLogin: React.FC<{
       }
       await loginWithToken('session');
       showToast('Signed in to DQI Analyser', 'success');
-      onAuthenticated(data?.currentDevice?.device_uid || null);
+      onAuthenticated(data?.currentDevice?.device_uid || null, data?.quantumBilling || null);
     } catch {
       setNotice({ msg: 'Unable to reach authentication service. Try again.', type: 'err' });
     } finally {
@@ -453,6 +453,14 @@ const MainRouter: React.FC = () => {
   const [minisiteLoading, setMinisiteLoading] = useState<boolean>(false);
   const [quantumSessionState, setQuantumSessionState] = useState<'checking' | 'ok' | 'unauth'>('checking');
   const [quantumNotice, setQuantumNotice] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
+  const [quantumBilling, setQuantumBilling] = useState<{
+    monthlyUsd: number;
+    paidUsd: number;
+    balanceDueUsd: number;
+    status: string;
+    scanningFrozen: boolean;
+    suspended: boolean;
+  } | null>(null);
   const currentUserIdRef = useRef<number | null>(user?.id ?? null);
   currentUserIdRef.current = user?.id ?? null;
 
@@ -473,6 +481,7 @@ const MainRouter: React.FC = () => {
         setQuantumSessionState('unauth');
         return;
       }
+      setQuantumBilling(data?.quantumBilling || null);
       if (!currentUserIdRef.current || currentUserIdRef.current !== data.user.id) {
         try {
           await loginWithToken('session');
@@ -610,8 +619,9 @@ const MainRouter: React.FC = () => {
       return (
         <StandaloneQuantumLogin
           initialNotice={quantumNotice}
-          onAuthenticated={() => {
+          onAuthenticated={(_uid, billing) => {
             setQuantumNotice(null);
+            if (billing) setQuantumBilling(billing);
             setQuantumSessionState('ok');
           }}
         />
@@ -621,7 +631,14 @@ const MainRouter: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-white flex flex-col">
         <Suspense fallback={<DerivCircleLoader />}>
-          <AnalysisToolPage standalone onQuantumLogout={handleQuantumLogout} />
+          <AnalysisToolPage
+            standalone
+            quantumBilling={quantumBilling}
+            onQuantumLogout={() => {
+              setQuantumBilling(null);
+              handleQuantumLogout();
+            }}
+          />
         </Suspense>
       </div>
     );

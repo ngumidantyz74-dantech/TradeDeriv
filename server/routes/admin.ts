@@ -61,6 +61,7 @@ import {
   resolveVerifiedDevice,
   revokeAdminSessionByJti,
   revokeAllSessionsForAdmin,
+  revokeSessionsForDevice,
   type PermissionKey,
 } from '../rbac-device.ts';
 import {
@@ -4908,6 +4909,232 @@ router.get('/admin/analytics/quantum', requireDb, requireAdmin, requirePermissio
   const scopeWhere = buildScopedClientCondition(ctx, 'u', params);
   const analytics = await buildAdminQuantumAnalytics(scopeWhere, params);
   res.json(analytics);
+});
+
+// =========================================================================
+// PERMANENT BULK DELETE ENDPOINTS ACROSS ALL ADMIN CRUD TABLES
+// Frees database storage immediately with strict RBAC & parameterized SQL
+// =========================================================================
+
+function parseBulkIntIds(raw: unknown, max = 500): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<number>();
+  for (const item of raw) {
+    const n = parsePositiveIntId(item);
+    if (n) out.add(n);
+    if (out.size >= max) break;
+  }
+  return Array.from(out);
+}
+
+router.post('/admin/users/bulk-delete', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  if (!checkReauthHeader(req, res)) return;
+  const rawIds = parseBulkIntIds(req.body?.ids, 200).filter((id) => id !== req.user!.id);
+  if (rawIds.length === 0) {
+    res.status(400).json({ error: 'Select at least one valid user account (cannot delete your own signed-in account).' });
+    return;
+  }
+
+  const allowedIds: number[] = [];
+  for (const id of rawIds) {
+    const prev = await queryOne<{ role: string }>('SELECT role FROM users WHERE id = $1', [id]);
+    if (!prev) continue;
+    const role = String(prev.role || '').toLowerCase();
+    if (role === 'owner') continue;
+    if (!ctx.isSuperAdmin && role === 'admin') continue;
+    if (!(await authorizeUserOrCreator(req, res, 'users.delete', id, 'bulk_delete_user'))) return;
+    allowedIds.push(id);
+  }
+
+  if (allowedIds.length === 0) {
+    res.status(400).json({ error: 'No eligible user accounts available to delete.' });
+    return;
+  }
+
+  for (const id of allowedIds) {
+    await stopAllBotSessionsForUser(id).catch(() => {});
+  }
+
+  const deletedCount = await withTransaction(async (client) => {
+    for (const id of allowedIds) {
+      await revokeAllSessionsForAdmin(id, req.user!.id, 'account_bulk_deleted', client);
+    }
+    await client.query(
+      'UPDATE admin_devices SET is_active = FALSE, revoked_at = NOW() WHERE admin_user_id = ANY($1::int[]) AND is_active = TRUE',
+      [allowedIds]
+    );
+    await client.query(
+      'UPDATE client_admin_assignments SET is_active = FALSE, revoked_at = NOW() WHERE admin_user_id = ANY($1::int[]) AND is_active = TRUE',
+      [allowedIds]
+    );
+    await client.query('UPDATE users SET assigned_admin_id = NULL WHERE assigned_admin_id = ANY($1::int[])', [allowedIds]);
+    await client.query('UPDATE users SET created_by_admin_id = NULL WHERE created_by_admin_id = ANY($1::int[])', [allowedIds]);
+    await client.query('UPDATE registered_devices SET owner_admin_id = NULL WHERE owner_admin_id = ANY($1::int[])', [allowedIds]);
+    await client.query('UPDATE registered_devices SET registered_by_admin_id = NULL WHERE registered_by_admin_id = ANY($1::int[])', [allowedIds]);
+    const del = await client.query<{ id: number }>(
+      'DELETE FROM users WHERE id = ANY($1::int[]) RETURNING id',
+      [allowedIds]
+    );
+    return del.rows.length;
+  });
+
+  for (const id of allowedIds) invalidateAuthUserCache(id);
+  invalidateAdminSecurityCaches();
+  await logAdminAction(
+    req.user!.id,
+    'bulk_delete_users',
+    'users',
+    String(deletedCount),
+    { requested: rawIds.length, deletedCount },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount });
+});
+
+router.post('/admin/connected-accounts/bulk-delete', requireDb, requireAdmin, requirePermission('clients.manage'), async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseBulkIntIds(req.body?.ids, 300);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one connected account to delete.' });
+    return;
+  }
+
+  const rows = await query<{ id: number; user_id: number }>(
+    'SELECT id, user_id FROM connected_accounts WHERE id = ANY($1::int[])',
+    [ids]
+  );
+  const allowedIds: number[] = [];
+  for (const r of rows) {
+    if (ctx.isSuperAdmin || (await assertAdminCanAccessClient(req, res, r.user_id, 'bulk_delete_connected_account'))) {
+      allowedIds.push(r.id);
+    } else {
+      return;
+    }
+  }
+  if (allowedIds.length === 0) {
+    res.json({ ok: true, deletedCount: 0 });
+    return;
+  }
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM connected_accounts WHERE id = ANY($1::int[]) RETURNING id',
+    [allowedIds]
+  );
+  await logAdminAction(req.user!.id, 'bulk_delete_connected_accounts', 'connected_accounts', String(deleted.length), {
+    deletedCount: deleted.length,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/strategies/bulk-delete', requireDb, requireAdmin, requirePermission('strategies.manage'), async (req: AuthRequest, res) => {
+  const ids = parseBulkIntIds(req.body?.ids, 300);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one strategy to delete.' });
+    return;
+  }
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM bot_strategies WHERE id = ANY($1::int[]) RETURNING id',
+    [ids]
+  );
+  invalidateBotStrategiesCache();
+  await logAdminAction(req.user!.id, 'bulk_delete_strategies', 'bot_strategies', String(deleted.length), {
+    deletedCount: deleted.length,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/orders/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ids = parseBulkIntIds(req.body?.ids, 500);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one order to delete.' });
+    return;
+  }
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM virtual_orders WHERE id = ANY($1::int[]) RETURNING id',
+    [ids]
+  );
+  await logAdminAction(req.user!.id, 'bulk_delete_orders', 'virtual_orders', String(deleted.length), {
+    deletedCount: deleted.length,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/cashier/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ids = parseBulkIntIds(req.body?.ids, 500);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one cashier record to delete.' });
+    return;
+  }
+  const deleted = await query<{ id: number }>(
+    'DELETE FROM cashier_transactions WHERE id = ANY($1::int[]) RETURNING id',
+    [ids]
+  );
+  await logAdminAction(req.user!.id, 'bulk_delete_cashier_transactions', 'cashier_transactions', String(deleted.length), {
+    deletedCount: deleted.length,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/announcements/bulk-delete', requireDb, requireAdmin, requirePermission('settings.manage'), async (req: AuthRequest, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const idSet = new Set<string>(
+    rawIds
+      .map((x: unknown) => String(x || '').trim())
+      .filter((s: string) => s.length > 0 && s.length <= 120)
+      .slice(0, 200)
+  );
+  if (idSet.size === 0) {
+    res.status(400).json({ error: 'Select at least one announcement to delete.' });
+    return;
+  }
+  const current = await getSetting<{ items: any[] }>('announcements', { items: [] });
+  const before = (current.items || []).length;
+  const remaining = (current.items || []).filter((a) => !idSet.has(String(a?.id || '')));
+  await setSetting('announcements', { items: remaining });
+  const deletedCount = before - remaining.length;
+  await logAdminAction(req.user!.id, 'bulk_delete_announcements', 'application_settings', String(deletedCount), {
+    deletedCount,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount, announcements: remaining });
+});
+
+router.post('/admin/logs/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const logType = String(req.body?.type || '').toLowerCase();
+  const ids = parseBulkIntIds(req.body?.ids, 500);
+  if (ids.length === 0 || (logType !== 'audit' && logType !== 'email')) {
+    res.status(400).json({ error: 'Provide type ("audit" or "email") and at least one log ID.' });
+    return;
+  }
+  const deleted =
+    logType === 'email'
+      ? await query<{ id: number }>('DELETE FROM email_logs WHERE id = ANY($1::int[]) RETURNING id', [ids])
+      : await query<{ id: number }>('DELETE FROM administrator_audit_logs WHERE id = ANY($1::int[]) RETURNING id', [ids]);
+  res.json({ ok: true, deletedCount: deleted.length });
+});
+
+router.post('/admin/devices/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseBulkIntIds(req.body?.ids, 200);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one device to delete.' });
+    return;
+  }
+  const deletedCount = await withTransaction(async (client) => {
+    for (const devId of ids) {
+      await revokeSessionsForDevice(devId, ctx.userId, 'device_bulk_deleted', undefined, client);
+    }
+    const del = await client.query<{ id: number }>(
+      'DELETE FROM registered_devices WHERE id = ANY($1::int[]) RETURNING id',
+      [ids]
+    );
+    return del.rows.length;
+  });
+  invalidateAllDeviceCaches();
+  await logAdminAction(ctx.userId, 'bulk_delete_devices', 'registered_devices', String(deletedCount), {
+    deletedCount,
+  }).catch(() => {});
+  res.json({ ok: true, deletedCount });
 });
 
 export default router;

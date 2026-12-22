@@ -280,3 +280,129 @@ export async function sendFrozenTradeReminderEmail(
     htmlContent,
   }).catch(() => {});
 }
+
+// =========================================================================
+// SEPARATE QUANTUM ANALYSER BILLING ($20 USD / MONTH)
+// Reuses exact same DAN74TECH billing template, KES conversion & email_logs
+// =========================================================================
+
+export const QUANTUM_MONTHLY_FEE_USD = 20;
+const quantumFrozenEmailCooldownByUser = new Map<string, number>();
+
+export interface QuantumBillingUserTarget {
+  id?: number;
+  email?: string | null;
+  full_name?: string | null;
+  quantum_fee_paid?: number | string | null;
+  quantum_status?: string | null;
+  quantum_suspended?: boolean | null;
+}
+
+export function computeQuantumSubscriptionBalances(paidRaw: unknown, kesRate = DEFAULT_KES_RATE) {
+  const monthlyUsd = QUANTUM_MONTHLY_FEE_USD;
+  const paidNum = Number(paidRaw ?? 0);
+  const paidUsd = Number.isFinite(paidNum) && paidNum >= 0 ? Number(paidNum.toFixed(2)) : 0;
+  const balanceDueUsd = Math.max(0, Number((monthlyUsd - paidUsd).toFixed(2)));
+  const overpaidCreditUsd = Math.max(0, Number((paidUsd - monthlyUsd).toFixed(2)));
+  const effectiveDueUsd = balanceDueUsd > 0 ? balanceDueUsd : monthlyUsd;
+  return {
+    monthlyUsd,
+    paidUsd,
+    balanceDueUsd,
+    overpaidCreditUsd,
+    effectiveDueUsd,
+    monthlyKsh: Number((monthlyUsd * kesRate).toFixed(2)),
+    paidKsh: Number((paidUsd * kesRate).toFixed(2)),
+    balanceDueKsh: Number((balanceDueUsd * kesRate).toFixed(2)),
+    effectiveDueKsh: Number((effectiveDueUsd * kesRate).toFixed(2)),
+    kesRate,
+  };
+}
+
+export async function sendQuantumSuspendedPaymentEmail(
+  user: QuantumBillingUserTarget,
+  options?: { bypassCooldown?: boolean }
+): Promise<boolean> {
+  const to = String(user?.email || '').trim().toLowerCase();
+  if (!to || !to.includes('@')) return false;
+
+  if (!options?.bypassCooldown) {
+    const throttleKey = `q_susp_${user?.id || to}`;
+    const now = Date.now();
+    const prevSent = quantumFrozenEmailCooldownByUser.get(throttleKey) || 0;
+    if (now - prevSent < FROZEN_REMINDER_COOLDOWN_MS) return false;
+    quantumFrozenEmailCooldownByUser.set(throttleKey, now);
+  }
+
+  const kesRate = await resolveKesRate();
+  const billing = computeQuantumSubscriptionBalances(user?.quantum_fee_paid, kesRate);
+  const dueUsdStr = formatUsd(billing.effectiveDueUsd);
+  const dueKshStr = formatKsh(billing.effectiveDueUsd, kesRate);
+
+  const subject = `Quantum Analyser Suspended: Payment Required (${formatUsd(billing.monthlyUsd)} Monthly / ${formatKsh(billing.monthlyUsd, kesRate)}) — DAN74TECH`;
+  const htmlContent = buildDerivBillingEmailHtml({
+    recipientName: String(user?.full_name || to.split('@')[0] || 'Operator'),
+    badgeText: 'QUANTUM ANALYSER SUSPENDED · PAYMENT REQUIRED',
+    headline: 'Your Quantum Analyser Access Has Been Suspended',
+    introText: `Access to the Quantum Analyser (DQI Scanner) for account (${to}) is currently suspended until your separate monthly Quantum Analyser subscription fee of 20 USD (${formatKsh(billing.monthlyUsd, kesRate)}) is settled in full.`,
+    actionWarning: `Immediate Action Required: Please pay ${dueUsdStr} (${dueKshStr}) for Quantum Analyser to DAN74TECH via 0790435584 OR COOP ACC. 01102089462001 (Paybill 400200) to reactivate scanning and sign-in.`,
+    monthlyUsd: billing.monthlyUsd,
+    paidUsd: billing.paidUsd,
+    balanceDueUsd: billing.balanceDueUsd,
+    kesRate,
+  });
+
+  await sendTransactionalEmail({
+    to,
+    toName: String(user?.full_name || to),
+    template: 'quantum_suspended_payment_demand',
+    subject,
+    htmlContent,
+  }).catch(() => {});
+  return true;
+}
+
+export async function sendQuantumFrozenScanReminderEmail(
+  user: QuantumBillingUserTarget,
+  context?: { symbol?: string; bypassCooldown?: boolean }
+): Promise<boolean> {
+  const to = String(user?.email || '').trim().toLowerCase();
+  if (!to || !to.includes('@')) return false;
+
+  if (!context?.bypassCooldown) {
+    const throttleKey = `q_frz_${user?.id || to}`;
+    const now = Date.now();
+    const prevSent = quantumFrozenEmailCooldownByUser.get(throttleKey) || 0;
+    if (now - prevSent < FROZEN_REMINDER_COOLDOWN_MS) return false;
+    quantumFrozenEmailCooldownByUser.set(throttleKey, now);
+  }
+
+  const kesRate = await resolveKesRate();
+  const billing = computeQuantumSubscriptionBalances(user?.quantum_fee_paid, kesRate);
+  const dueUsdStr = formatUsd(billing.effectiveDueUsd);
+  const dueKshStr = formatKsh(billing.effectiveDueUsd, kesRate);
+  const scanRef = context?.symbol ? ` on ${context.symbol}` : '';
+
+  const subject = `Quantum Scanning Frozen: Unpaid Balance Reminder (${dueUsdStr} / ${dueKshStr}) — DAN74TECH`;
+  const htmlContent = buildDerivBillingEmailHtml({
+    recipientName: String(user?.full_name || to.split('@')[0] || 'Operator'),
+    badgeText: 'QUANTUM SCANNING FROZEN · PAYMENT REMINDER',
+    headline: 'Action Required: Clear Your $20 Quantum Analyser Balance',
+    introText: `A Quantum Analyser scan${scanRef} was blocked because scanning on your account (${to}) is currently frozen due to an unpaid Quantum Analyser subscription balance owed to DAN74TECH.`,
+    actionWarning: `Reminder: Outstanding balance of ${dueUsdStr} (${dueKshStr}) for the separate 20 USD Monthly Quantum Analyser fee must be paid to DAN74TECH 0790435584 OR COOP ACC. 01102089462001 via Paybill 400200 before scanning can resume.`,
+    monthlyUsd: billing.monthlyUsd,
+    paidUsd: billing.paidUsd,
+    balanceDueUsd: billing.balanceDueUsd,
+    kesRate,
+  });
+
+  await sendTransactionalEmail({
+    to,
+    toName: String(user?.full_name || to),
+    template: 'quantum_frozen_scan_reminder',
+    subject,
+    htmlContent,
+  }).catch(() => {});
+  return true;
+}
+

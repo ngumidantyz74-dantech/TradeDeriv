@@ -248,9 +248,23 @@ const RoboticEyeMark: React.FC<{ active?: boolean }> = ({ active = false }) => (
   </svg>
 );
 
-export const AnalysisToolPage: React.FC<{ standalone?: boolean; onQuantumLogout?: () => void }> = ({
+interface QuantumBillingStatus {
+  monthlyUsd: number;
+  paidUsd: number;
+  balanceDueUsd: number;
+  status: string;
+  scanningFrozen: boolean;
+  suspended: boolean;
+}
+
+export const AnalysisToolPage: React.FC<{
+  standalone?: boolean;
+  onQuantumLogout?: () => void;
+  quantumBilling?: QuantumBillingStatus | null;
+}> = ({
   standalone = false,
   onQuantumLogout,
+  quantumBilling = null,
 }) => {
   const {
     user,
@@ -262,6 +276,11 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean; onQuantumLogout?
     logout,
     showToast,
   } = useApp();
+  const [liveQuantumBilling, setLiveQuantumBilling] = useState<QuantumBillingStatus | null>(quantumBilling);
+
+  useEffect(() => {
+    setLiveQuantumBilling(quantumBilling);
+  }, [quantumBilling]);
 
   const handleLogout = useCallback(async () => {
     if (standalone) {
@@ -1004,8 +1023,23 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean; onQuantumLogout?
           );
         }
       } catch (err) {
+        const msg = sanitizeUiError(err, 'Scan failed.');
+        if (/frozen|suspended|20 USD/i.test(msg)) {
+          setLiveQuantumBilling((prev) =>
+            prev
+              ? { ...prev, scanningFrozen: true, suspended: /suspended/i.test(msg) }
+              : {
+                  monthlyUsd: 20,
+                  paidUsd: 0,
+                  balanceDueUsd: 20,
+                  status: /suspended/i.test(msg) ? 'suspended' : 'frozen',
+                  scanningFrozen: true,
+                  suspended: /suspended/i.test(msg),
+                }
+          );
+        }
         if (scanRunIdRef.current === runId && !silent) {
-          showToast(sanitizeUiError(err, 'Scan failed.'), 'error');
+          showToast(msg, 'error');
         }
       } finally {
         if (scanRunIdRef.current === runId) {
@@ -1404,6 +1438,25 @@ export const AnalysisToolPage: React.FC<{ standalone?: boolean; onQuantumLogout?
           )}
         </div>
       </header>
+
+      {liveQuantumBilling && (liveQuantumBilling.scanningFrozen || liveQuantumBilling.suspended) && (
+        <div className="mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>
+              {liveQuantumBilling.suspended
+                ? 'Quantum Analyser Suspended — Payment Required'
+                : 'Quantum Scanning Frozen — Unpaid Balance'}
+            </strong>
+            <span className="ml-2">
+              Separate monthly fee: $20.00 USD · Paid: ${Number(liveQuantumBilling.paidUsd || 0).toFixed(2)} USD · Balance due:{' '}
+              <strong>
+                ${Number(liveQuantumBilling.balanceDueUsd > 0 ? liveQuantumBilling.balanceDueUsd : 20).toFixed(2)} USD
+              </strong>
+              . Payment instructions have been sent to your email.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* MOBILE DRAWER MENU */}
       {mobileMenuOpen && (

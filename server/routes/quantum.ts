@@ -31,6 +31,11 @@ import {
   sha256Hex,
   signDeviceCredentialToken,
 } from '../rbac-device.ts';
+import {
+  computeQuantumSubscriptionBalances,
+  sendQuantumFrozenScanReminderEmail,
+  sendQuantumSuspendedPaymentEmail,
+} from '../billing-email.ts';
 
 const router = Router();
 const QUANTUM_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -268,7 +273,11 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
   }
 
   const user = await queryOne<any>(
-    'SELECT id, email, full_name, role, status, locked_until, password_hash FROM users WHERE email = $1',
+    `SELECT id, email, full_name, role, status, locked_until, password_hash,
+            COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE email = $1`,
     [cleanEmail]
   );
   if (!user) {
@@ -293,6 +302,27 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       [cleanEmail, ip, 'account_locked']
     );
     res.status(403).json({ error: 'Account is temporarily locked by security controls.' });
+    return;
+  }
+  if (String(user.role || '').toLowerCase() !== 'owner' && String(user.quantum_status || 'active').toLowerCase() === 'suspended') {
+    const qBilling = computeQuantumSubscriptionBalances(user.quantum_fee_paid);
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'quantum_billing_suspended']
+    );
+    void sendQuantumSuspendedPaymentEmail(user).catch(() => {});
+    res.status(403).json({
+      error: `Quantum Analyser access is suspended due to an unpaid $20 USD monthly fee ($${qBilling.effectiveDueUsd.toFixed(2)} USD due). A payment reminder has been sent to your email.`,
+      code: 'QUANTUM_SUSPENDED',
+      quantumBilling: {
+        monthlyUsd: qBilling.monthlyUsd,
+        paidUsd: qBilling.paidUsd,
+        balanceDueUsd: qBilling.balanceDueUsd,
+        status: 'suspended',
+        scanningFrozen: true,
+        suspended: true,
+      },
+    });
     return;
   }
 
@@ -416,6 +446,8 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
     { ipAddress: ip, actionResult: 'success', deviceId: boundDeviceId, sessionJti: jti }
   ).catch(() => {});
 
+  const loginBilling = computeQuantumSubscriptionBalances(user.quantum_fee_paid);
+  const loginQStatus = String(user.quantum_status || 'active').toLowerCase();
   res.json({
     ok: true,
     user: {
@@ -426,6 +458,14 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       status: user.status,
     },
     isSuperAdmin: profile.isSuperAdmin,
+    quantumBilling: {
+      monthlyUsd: loginBilling.monthlyUsd,
+      paidUsd: loginBilling.paidUsd,
+      balanceDueUsd: loginBilling.balanceDueUsd,
+      status: loginQStatus,
+      scanningFrozen: Boolean(user.quantum_suspended) || loginQStatus === 'frozen' || loginQStatus === 'suspended',
+      suspended: loginQStatus === 'suspended',
+    },
     currentDevice: devCheck.ok && devCheck.device
       ? {
           id: devCheck.device.id,
@@ -440,6 +480,19 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
 router.get('/quantum/auth/me', requireDb, requireQuantumAuth, async (req: AuthRequest, res) => {
   const qCtx = req.quantumCtx!;
   const hostCheck = resolveValidatedRequestHost(req);
+  const billRow = await queryOne<{
+    quantum_fee_paid: number;
+    quantum_status: string;
+    quantum_suspended: boolean;
+  }>(
+    `SELECT COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE id = $1`,
+    [qCtx.userId]
+  );
+  const qBilling = computeQuantumSubscriptionBalances(billRow?.quantum_fee_paid ?? 0);
+  const qStatus = String(billRow?.quantum_status || 'active').toLowerCase();
   res.json({
     ok: true,
     user: {
@@ -450,6 +503,14 @@ router.get('/quantum/auth/me', requireDb, requireQuantumAuth, async (req: AuthRe
       status: 'active',
     },
     isSuperAdmin: qCtx.isSuperAdmin,
+    quantumBilling: {
+      monthlyUsd: qBilling.monthlyUsd,
+      paidUsd: qBilling.paidUsd,
+      balanceDueUsd: qBilling.balanceDueUsd,
+      status: qStatus,
+      scanningFrozen: Boolean(billRow?.quantum_suspended) || qStatus === 'frozen' || qStatus === 'suspended',
+      suspended: qStatus === 'suspended',
+    },
     currentDevice: qCtx.device
       ? {
           id: qCtx.device.id,
@@ -1805,6 +1866,53 @@ router.post('/quantum/scan', requireDb, requireAuth, async (req: AuthRequest, re
   const userId = req.user!.id;
   const userEmail = normalizeEmail(req.user!.email);
   const requestedSymbol = String(req.body?.symbol || '1HZ100V').trim();
+
+  // Separate $20 USD Quantum Analyser billing enforcement: freeze/suspend scanning for unpaid accounts
+  const qAccount = await queryOne<{
+    id: number;
+    email: string;
+    full_name: string;
+    role: string;
+    quantum_fee_paid: number;
+    quantum_status: string;
+    quantum_suspended: boolean;
+  }>(
+    `SELECT id, email, full_name, role,
+            COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (qAccount && String(qAccount.role || '').toLowerCase() !== 'owner') {
+    const qStatus = String(qAccount.quantum_status || 'active').toLowerCase();
+    const isFrozen = Boolean(qAccount.quantum_suspended) || qStatus === 'frozen' || qStatus === 'suspended';
+    if (isFrozen) {
+      const qBilling = computeQuantumSubscriptionBalances(qAccount.quantum_fee_paid);
+      if (qStatus === 'suspended') {
+        void sendQuantumSuspendedPaymentEmail(qAccount).catch(() => {});
+      } else {
+        void sendQuantumFrozenScanReminderEmail(qAccount, { symbol: requestedSymbol }).catch(() => {});
+      }
+      res.status(403).json({
+        error:
+          qStatus === 'suspended'
+            ? `Quantum Analyser access is suspended due to an unpaid $20 USD monthly fee ($${qBilling.effectiveDueUsd.toFixed(2)} USD due). Payment instructions have been emailed.`
+            : `Quantum scanning is frozen due to an unpaid $20 USD monthly fee ($${qBilling.effectiveDueUsd.toFixed(2)} USD due). A payment reminder has been emailed.`,
+        code: qStatus === 'suspended' ? 'QUANTUM_SUSPENDED' : 'QUANTUM_SCAN_FROZEN',
+        quantumBilling: {
+          monthlyUsd: qBilling.monthlyUsd,
+          paidUsd: qBilling.paidUsd,
+          balanceDueUsd: qBilling.balanceDueUsd,
+          status: qStatus,
+          scanningFrozen: true,
+          suspended: qStatus === 'suspended',
+        },
+      });
+      return;
+    }
+  }
+
   const stake = Number(Math.max(0.5, Math.min(5000, Number(req.body?.stake || 1))).toFixed(2));
   const rawPrevDigit = req.body?.previousDigit;
   const previousDigit =
