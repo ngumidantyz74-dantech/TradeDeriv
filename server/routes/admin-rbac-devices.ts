@@ -443,7 +443,7 @@ router.get('/admin/admins', requireDb, requireAdmin, requireSuperAdmin, async (_
               rd.platform, rd.verification_status, rd.is_active
        FROM admin_devices ad
        JOIN registered_devices rd ON rd.id = ad.device_id
-       WHERE ad.is_active = TRUE AND ad.revoked_at IS NULL`
+       WHERE ad.is_active = TRUE AND ad.revoked_at IS NULL AND rd.device_uid NOT LIKE 'QTM-%'`
     ),
     query<{ admin_user_id: number; cnt: number }>(
       `SELECT caa.admin_user_id, COUNT(DISTINCT caa.user_id)::int as cnt
@@ -794,7 +794,7 @@ router.get('/admin/admins/:id/activity', requireDb, requireAdmin, requireSuperAd
     query(
       `SELECT rd.id, rd.device_uid, rd.device_name, rd.device_type, rd.verification_status, ad.is_active, ad.assigned_at, ad.revoked_at
        FROM admin_devices ad JOIN registered_devices rd ON rd.id = ad.device_id
-       WHERE ad.admin_user_id = $1 ORDER BY ad.assigned_at DESC LIMIT 30`,
+       WHERE ad.admin_user_id = $1 AND rd.device_uid NOT LIKE 'QTM-%' ORDER BY ad.assigned_at DESC LIMIT 30`,
       [targetId]
     ),
     query(
@@ -972,10 +972,10 @@ router.delete('/admin/admins/:id', requireDb, requireAdmin, requireSuperAdmin, a
 router.get('/admin/devices', requireDb, requireAdmin, requirePermission('devices.view'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const params: unknown[] = [];
-  let whereSql = 'TRUE';
+  let whereSql = `rd.device_uid NOT LIKE 'QTM-%'`;
   if (!ctx.isSuperAdmin) {
     params.push(ctx.userId);
-    whereSql = `EXISTS (
+    whereSql += ` AND EXISTS (
       SELECT 1 FROM admin_devices ad2
       WHERE ad2.device_id = rd.id AND ad2.admin_user_id = $1 AND ad2.is_active = TRUE AND ad2.revoked_at IS NULL
     )`;
@@ -994,14 +994,16 @@ router.get('/admin/devices', requireDb, requireAdmin, requirePermission('devices
     query(
       `SELECT ad.device_id, ad.admin_user_id, u.email, u.full_name, u.status as admin_status, ad.assigned_at
        FROM admin_devices ad
+       JOIN registered_devices rd ON rd.id = ad.device_id
        JOIN users u ON u.id = ad.admin_user_id
-       WHERE ad.is_active = TRUE AND ad.revoked_at IS NULL`
+       WHERE ad.is_active = TRUE AND ad.revoked_at IS NULL AND rd.device_uid NOT LIKE 'QTM-%'`
     ),
     query<{ device_id: number; cnt: number }>(
       `SELECT cda.device_id, COUNT(DISTINCT cda.user_id)::int as cnt
        FROM client_device_assignments cda
+       JOIN registered_devices rd ON rd.id = cda.device_id
        JOIN users u ON u.id = cda.user_id
-       WHERE cda.is_active = TRUE AND cda.revoked_at IS NULL AND u.role NOT IN ('owner', 'admin')
+       WHERE cda.is_active = TRUE AND cda.revoked_at IS NULL AND rd.device_uid NOT LIKE 'QTM-%' AND u.role NOT IN ('owner', 'admin')
        GROUP BY cda.device_id`
     ),
   ]);
@@ -1106,7 +1108,10 @@ router.post('/admin/devices/:id/enrollment-token', requireDb, requireAdmin, requ
     res.status(400).json({ error: 'Valid device ID required' });
     return;
   }
-  const existing = await queryOne<any>('SELECT id, device_uid, credential_hash, is_active FROM registered_devices WHERE id = $1', [deviceId]);
+  const existing = await queryOne<any>(
+    "SELECT id, device_uid, credential_hash, is_active FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'",
+    [deviceId]
+  );
   if (!existing) {
     res.status(404).json({ error: 'Device not found' });
     return;
@@ -1160,7 +1165,7 @@ router.post('/admin/devices/:id/assign', requireDb, requireAdmin, requireSuperAd
   }
 
   const [dev, adm] = await Promise.all([
-    queryOne<any>('SELECT id, device_uid, is_active FROM registered_devices WHERE id = $1', [deviceId]),
+    queryOne<any>("SELECT id, device_uid, is_active FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'", [deviceId]),
     queryOne<any>("SELECT id, email FROM users WHERE id = $1 AND role IN ('owner', 'admin')", [adminUserId]),
   ]);
   if (!dev || !adm) {
@@ -1214,7 +1219,7 @@ router.post('/admin/devices/:id/reassign', requireDb, requireAdmin, requireSuper
   const newAdminId = req.body?.newAdminId ? Number(req.body.newAdminId) : null;
   const transferClients = req.body?.transferClients !== false;
 
-  const dev = await queryOne<any>('SELECT id, device_uid, owner_admin_id FROM registered_devices WHERE id = $1', [deviceId]);
+  const dev = await queryOne<any>("SELECT id, device_uid, owner_admin_id FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'", [deviceId]);
   if (!dev) {
     res.status(404).json({ error: 'Device not found' });
     return;
@@ -1345,7 +1350,7 @@ router.post('/admin/devices/:id/revoke', requireDb, requireAdmin, requireSuperAd
   }
   const reason = String(req.body?.reason || 'Revoked by Super Admin').slice(0, 180);
 
-  const dev = await queryOne<any>('SELECT id, device_uid, owner_admin_id FROM registered_devices WHERE id = $1', [deviceId]);
+  const dev = await queryOne<any>("SELECT id, device_uid, owner_admin_id FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'", [deviceId]);
   if (!dev) {
     res.status(404).json({ error: 'Device not found' });
     return;
@@ -1395,7 +1400,7 @@ router.patch('/admin/devices/:id/status', requireDb, requireAdmin, requireSuperA
     return;
   }
   const isActive = Boolean(req.body?.is_active);
-  const dev = await queryOne<any>('SELECT id, device_uid, credential_hash FROM registered_devices WHERE id = $1', [deviceId]);
+  const dev = await queryOne<any>("SELECT id, device_uid, credential_hash FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'", [deviceId]);
   if (!dev) {
     res.status(404).json({ error: 'Device not found' });
     return;
@@ -1444,7 +1449,7 @@ router.delete('/admin/devices/:id', requireDb, requireAdmin, requireSuperAdmin, 
   }
 
   const dev = await queryOne<any>(
-    'SELECT id, device_uid, device_name, verification_status, is_active, revoked_at FROM registered_devices WHERE id = $1',
+    "SELECT id, device_uid, device_name, verification_status, is_active, revoked_at FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'",
     [deviceId]
   );
   if (!dev) {
@@ -1506,6 +1511,14 @@ router.get('/admin/devices/:id/history', requireDb, requireAdmin, requirePermiss
   }
   if (!ctx.isSuperAdmin && !ctx.assignedDeviceIds.includes(deviceId)) {
     res.status(403).json({ error: 'Access denied to device history outside your assigned devices.' });
+    return;
+  }
+  const dev = await queryOne<{ id: number }>(
+    "SELECT id FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'",
+    [deviceId]
+  );
+  if (!dev) {
+    res.status(404).json({ error: 'Device not found' });
     return;
   }
   const logs = await query(
@@ -1591,7 +1604,7 @@ router.post('/admin/ownership/clients/:userId/assign', requireDb, requireAdmin, 
     }
   }
   if (nextDeviceId) {
-    const dev = await queryOne('SELECT id FROM registered_devices WHERE id = $1', [nextDeviceId]);
+    const dev = await queryOne("SELECT id FROM registered_devices WHERE id = $1 AND device_uid NOT LIKE 'QTM-%'", [nextDeviceId]);
     if (!dev) {
       res.status(404).json({ error: 'Target device not found.' });
       return;

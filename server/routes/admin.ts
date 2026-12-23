@@ -5121,12 +5121,18 @@ router.post('/admin/devices/bulk-delete', requireDb, requireAdmin, requireSuperA
     return;
   }
   const deletedCount = await withTransaction(async (client) => {
-    for (const devId of ids) {
+    const allowed = await client.query<{ id: number }>(
+      "SELECT id FROM registered_devices WHERE id = ANY($1::int[]) AND device_uid NOT LIKE 'QTM-%'",
+      [ids]
+    );
+    const allowedIds = allowed.rows.map((r) => r.id);
+    if (allowedIds.length === 0) return 0;
+    for (const devId of allowedIds) {
       await revokeSessionsForDevice(devId, ctx.userId, 'device_bulk_deleted', undefined, client);
     }
     const del = await client.query<{ id: number }>(
-      'DELETE FROM registered_devices WHERE id = ANY($1::int[]) RETURNING id',
-      [ids]
+      "DELETE FROM registered_devices WHERE id = ANY($1::int[]) AND device_uid NOT LIKE 'QTM-%' RETURNING id",
+      [allowedIds]
     );
     return del.rows.length;
   });

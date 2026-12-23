@@ -103,9 +103,9 @@ router.get('/admin/quantum/overview', requireDb, requireAdmin, requireSuperAdmin
     SELECT
       (SELECT COUNT(*)::int FROM quantum_sessions WHERE revoked_at IS NULL AND status = 'active' AND expires_at > NOW()) AS active_sessions,
       (SELECT COUNT(*)::int FROM quantum_sessions WHERE revoked_at IS NOT NULL OR status = 'revoked') AS revoked_sessions,
-      (SELECT COUNT(*)::int FROM registered_devices WHERE is_active = TRUE AND revoked_at IS NULL AND verification_status = 'verified') AS verified_devices,
-      (SELECT COUNT(*)::int FROM registered_devices WHERE verification_status IN ('pending_enrollment', 're_enrollment_required') AND is_active = TRUE AND revoked_at IS NULL) AS pending_devices,
-      (SELECT COUNT(*)::int FROM quantum_device_assignments WHERE is_active = TRUE AND revoked_at IS NULL) AS assigned_operators,
+      (SELECT COUNT(*)::int FROM registered_devices WHERE is_active = TRUE AND revoked_at IS NULL AND verification_status = 'verified' AND device_uid LIKE 'QTM-%') AS verified_devices,
+      (SELECT COUNT(*)::int FROM registered_devices WHERE verification_status IN ('pending_enrollment', 're_enrollment_required') AND is_active = TRUE AND revoked_at IS NULL AND device_uid LIKE 'QTM-%') AS pending_devices,
+      (SELECT COUNT(*)::int FROM quantum_device_assignments qda JOIN registered_devices rd ON rd.id = qda.device_id WHERE qda.is_active = TRUE AND qda.revoked_at IS NULL AND rd.device_uid LIKE 'QTM-%') AS assigned_operators,
       (SELECT COUNT(*)::int FROM quantum_predictions WHERE validity_status = 'VALID' AND expires_at > NOW()) AS active_predictions,
       (SELECT COUNT(*)::int FROM quantum_predictions) AS total_predictions,
       (SELECT COUNT(*)::int FROM analysis_sessions WHERE status = 'ACTIVE') AS active_analysis_sessions,
@@ -629,25 +629,21 @@ router.delete('/admin/quantum/analysis-sessions/:id', requireDb, requireAdmin, r
 // =========================================================================
 
 router.get('/admin/quantum/devices', requireDb, requireAdmin, requireSuperAdmin, async (_req, res) => {
-  const [devices, quantumLinks, adminLinks, usersList] = await Promise.all([
+  const [devices, quantumLinks, usersList] = await Promise.all([
     query(
       `SELECT id, device_uid, device_name, device_type, platform, verification_status,
               is_active, enrolled_at, last_seen_at, last_ip, revoked_at, revoked_reason, created_at
        FROM registered_devices
+       WHERE device_uid LIKE 'QTM-%'
        ORDER BY id DESC
        LIMIT 100`
     ),
     query(
       `SELECT qda.device_id, qda.user_id, u.email, u.full_name, u.role, qda.assigned_at
        FROM quantum_device_assignments qda
+       JOIN registered_devices rd ON rd.id = qda.device_id
        JOIN users u ON u.id = qda.user_id
-       WHERE qda.is_active = TRUE AND qda.revoked_at IS NULL`
-    ),
-    query(
-      `SELECT ad.device_id, ad.admin_user_id AS user_id, u.email, u.full_name, u.role, ad.assigned_at
-       FROM admin_devices ad
-       JOIN users u ON u.id = ad.admin_user_id
-       WHERE ad.is_active = TRUE AND ad.revoked_at IS NULL`
+       WHERE qda.is_active = TRUE AND qda.revoked_at IS NULL AND rd.device_uid LIKE 'QTM-%'`
     ),
     query(
       `SELECT id, email, full_name, role, status
@@ -659,15 +655,13 @@ router.get('/admin/quantum/devices', requireDb, requireAdmin, requireSuperAdmin,
   ]);
 
   const byDev = new Map<number, any[]>();
-  const pushUnique = (devId: number, item: any, source: string) => {
-    const arr = byDev.get(devId) || [];
-    if (!arr.some((x) => Number(x.user_id) === Number(item.user_id))) {
-      arr.push({ ...item, source });
-      byDev.set(devId, arr);
+  for (const q of quantumLinks) {
+    const arr = byDev.get(q.device_id) || [];
+    if (!arr.some((x) => Number(x.user_id) === Number(q.user_id))) {
+      arr.push({ ...q, source: 'quantum' });
+      byDev.set(q.device_id, arr);
     }
-  };
-  for (const q of quantumLinks) pushUnique(q.device_id, q, 'quantum');
-  for (const a of adminLinks) pushUnique(a.device_id, a, 'admin');
+  }
 
   res.json({
     devices: devices.map((d: any) => ({
@@ -759,7 +753,10 @@ router.post('/admin/quantum/devices/:id/enrollment-token', requireDb, requireAdm
     res.status(400).json({ error: 'Valid device ID required.' });
     return;
   }
-  const existing = await queryOne<any>('SELECT id, device_uid, credential_hash FROM registered_devices WHERE id = $1', [deviceId]);
+  const existing = await queryOne<any>(
+    "SELECT id, device_uid, credential_hash FROM registered_devices WHERE id = $1 AND device_uid LIKE 'QTM-%'",
+    [deviceId]
+  );
   if (!existing) {
     res.status(404).json({ error: 'Device not found.' });
     return;
@@ -803,7 +800,7 @@ router.post('/admin/quantum/devices/:id/assign', requireDb, requireAdmin, requir
     return;
   }
   const [dev, user] = await Promise.all([
-    queryOne<any>('SELECT id, device_uid FROM registered_devices WHERE id = $1', [deviceId]),
+    queryOne<any>("SELECT id, device_uid FROM registered_devices WHERE id = $1 AND device_uid LIKE 'QTM-%'", [deviceId]),
     queryOne<any>('SELECT id, email FROM users WHERE id = $1', [userId]),
   ]);
   if (!dev || !user) {
@@ -842,6 +839,15 @@ router.delete('/admin/quantum/devices/:id/assign/:userId', requireDb, requireAdm
     return;
   }
 
+  const existingDev = await queryOne<{ id: number }>(
+    "SELECT id FROM registered_devices WHERE id = $1 AND device_uid LIKE 'QTM-%'",
+    [deviceId]
+  );
+  if (!existingDev) {
+    res.status(404).json({ error: 'Quantum device not found.' });
+    return;
+  }
+
   await withTransaction(async (client) => {
     await client.query(
       'UPDATE quantum_device_assignments SET is_active = FALSE, revoked_at = NOW() WHERE device_id = $1 AND user_id = $2',
@@ -864,20 +870,25 @@ router.post('/admin/quantum/devices/:id/revoke', requireDb, requireAdmin, requir
   }
   const reason = String(req.body?.reason || 'revoked_by_super_admin_quantum').slice(0, 160);
 
+  const existingDev = await queryOne<any>(
+    "SELECT id, device_uid FROM registered_devices WHERE id = $1 AND device_uid LIKE 'QTM-%'",
+    [deviceId]
+  );
+  if (!existingDev) {
+    res.status(404).json({ error: 'Quantum device not found.' });
+    return;
+  }
+
   await withTransaction(async (client) => {
     await client.query(
       `UPDATE registered_devices
        SET is_active = FALSE, verification_status = 'revoked', revoked_at = NOW(), revoked_reason = $1,
            credential_hash = NULL, enrollment_token_hash = NULL, updated_at = NOW()
-       WHERE id = $2`,
+       WHERE id = $2 AND device_uid LIKE 'QTM-%'`,
       [reason, deviceId]
     );
     await client.query(
       'UPDATE quantum_device_assignments SET is_active = FALSE, revoked_at = NOW() WHERE device_id = $1 AND is_active = TRUE',
-      [deviceId]
-    );
-    await client.query(
-      'UPDATE admin_devices SET is_active = FALSE, revoked_at = NOW() WHERE device_id = $1 AND is_active = TRUE',
       [deviceId]
     );
     await revokeSessionsForDevice(deviceId, ctx.userId, reason, undefined, client);
@@ -1314,12 +1325,18 @@ router.post('/admin/quantum/devices/bulk-delete', requireDb, requireAdmin, requi
   }
 
   const deletedCount = await withTransaction(async (client) => {
-    for (const devId of ids) {
+    const allowed = await client.query<{ id: number }>(
+      "SELECT id FROM registered_devices WHERE id = ANY($1::int[]) AND device_uid LIKE 'QTM-%'",
+      [ids]
+    );
+    const allowedIds = allowed.rows.map((r) => r.id);
+    if (allowedIds.length === 0) return 0;
+    for (const devId of allowedIds) {
       await revokeSessionsForDevice(devId, ctx.userId, 'device_bulk_deleted', undefined, client);
     }
     const delRes = await client.query<{ id: number }>(
-      'DELETE FROM registered_devices WHERE id = ANY($1::int[]) RETURNING id',
-      [ids]
+      "DELETE FROM registered_devices WHERE id = ANY($1::int[]) AND device_uid LIKE 'QTM-%' RETURNING id",
+      [allowedIds]
     );
     return delRes.rows.length;
   });
