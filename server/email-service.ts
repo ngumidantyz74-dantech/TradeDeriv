@@ -20,7 +20,8 @@ export async function sendTransactionalEmail(params: {
     | 'suspended_payment_demand'
     | 'frozen_trade_reminder'
     | 'quantum_suspended_payment_demand'
-    | 'quantum_frozen_scan_reminder';
+    | 'quantum_frozen_scan_reminder'
+    | 'unregistered_join_invite';
   subject: string;
   htmlContent: string;
   attachments?: EmailAttachmentInput[];

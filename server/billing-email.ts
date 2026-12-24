@@ -1,7 +1,8 @@
 import { sendTransactionalEmail } from './email-service.ts';
 import { escapeEmailHtml } from './announcement-email.ts';
-import { buildDerivEmailFooterHtml } from './deriv-email-template.ts';
+import { buildDerivDarkEmailHtml, buildDerivEmailFooterHtml } from './deriv-email-template.ts';
 import { getSetting } from './db.ts';
+import { EMAIL_RE } from './validation.ts';
 
 export const MONTHLY_SUBSCRIPTION_FEE_USD = 50;
 const DEFAULT_KES_RATE = 130;
@@ -405,4 +406,124 @@ export async function sendQuantumFrozenScanReminderEmail(
   }).catch(() => {});
   return true;
 }
+
+const DAN74TECH_WHATSAPP_INTL = '254790435584';
+const DAN74TECH_WHATSAPP_LOCAL = '0790435584';
+const DAN74TECH_JOIN_MESSAGE = 'hi Dan74tech I would like to join either quantum analyser or TradeDeriv';
+export const DAN74TECH_JOIN_WHATSAPP_URL = `https://wa.me/${DAN74TECH_WHATSAPP_INTL}?text=${encodeURIComponent(DAN74TECH_JOIN_MESSAGE)}`;
+
+// Anti-abuse throttles for unauthenticated unknown-email login attempts
+const unregisteredInviteByEmail = new Map<string, number>();
+const unregisteredInviteByIp = new Map<string, { count: number; windowStart: number }>();
+const UNREGISTERED_EMAIL_COOLDOWN_MS = 10 * 60 * 1000;
+const UNREGISTERED_IP_WINDOW_MS = 10 * 60 * 1000;
+const UNREGISTERED_IP_MAX_PER_WINDOW = 5;
+
+function pruneUnregisteredThrottleMaps(now: number): void {
+  if (unregisteredInviteByEmail.size > 1000) {
+    for (const [k, ts] of unregisteredInviteByEmail) {
+      if (now - ts >= UNREGISTERED_EMAIL_COOLDOWN_MS) unregisteredInviteByEmail.delete(k);
+    }
+  }
+  if (unregisteredInviteByIp.size > 1000) {
+    for (const [k, v] of unregisteredInviteByIp) {
+      if (now - v.windowStart >= UNREGISTERED_IP_WINDOW_MS) unregisteredInviteByIp.delete(k);
+    }
+  }
+}
+
+export async function sendUnregisteredJoinEmail(params: {
+  email: string;
+  attemptedSurface: 'TradeDeriv' | 'Quantum Analyser';
+  ipAddress?: string;
+}): Promise<boolean> {
+  const to = String(params.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(to)) return false;
+
+  const now = Date.now();
+  pruneUnregisteredThrottleMaps(now);
+
+  const prevEmailTs = unregisteredInviteByEmail.get(to) || 0;
+  if (now - prevEmailTs < UNREGISTERED_EMAIL_COOLDOWN_MS) return false;
+
+  const ipKey = String(params.ipAddress || '').trim();
+  if (ipKey && ipKey !== 'unknown') {
+    const ipEntry = unregisteredInviteByIp.get(ipKey);
+    if (ipEntry && now - ipEntry.windowStart < UNREGISTERED_IP_WINDOW_MS) {
+      if (ipEntry.count >= UNREGISTERED_IP_MAX_PER_WINDOW) return false;
+      ipEntry.count += 1;
+    } else {
+      unregisteredInviteByIp.set(ipKey, { count: 1, windowStart: now });
+    }
+  }
+
+  unregisteredInviteByEmail.set(to, now);
+
+  const safeEmail = escapeEmailHtml(to);
+  const safeSurface = escapeEmailHtml(params.attemptedSurface);
+  const safeWaUrl = escapeEmailHtml(DAN74TECH_JOIN_WHATSAPP_URL);
+  const safeMsg = escapeEmailHtml(DAN74TECH_JOIN_MESSAGE);
+
+  const bodyHtml = `
+    <h1 style="margin:6px 0 22px;font-size:22px;font-weight:700;text-align:center;color:#FFFFFF;letter-spacing:-0.01em;">
+      Account not registered
+    </h1>
+    <p style="margin:0 0 12px;font-size:14px;color:#E5E7EB;">Hi Trader,</p>
+    <p style="margin:0 0 18px;font-size:14px;color:#D1D5DB;line-height:1.55;">
+      We noticed a sign-in attempt on <strong>${safeSurface}</strong> using <strong style="color:#FFFFFF;">${safeEmail}</strong>, which is not yet registered or approved on our platform.
+    </p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 22px;border:1px solid #2A2E39;">
+      <tr>
+        <td width="40%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;color:#D1D5DB;text-align:center;">Email:</td>
+        <td width="60%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;font-weight:600;color:#FFFFFF;text-align:center;">${safeEmail}</td>
+      </tr>
+      <tr>
+        <td width="40%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;color:#D1D5DB;text-align:center;">Platform:</td>
+        <td width="60%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;font-weight:600;color:#FFFFFF;text-align:center;">${safeSurface}</td>
+      </tr>
+      <tr>
+        <td width="40%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;color:#D1D5DB;text-align:center;">Status:</td>
+        <td width="60%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;font-weight:600;color:#FBBF24;text-align:center;">Unregistered / Not Approved</td>
+      </tr>
+      <tr>
+        <td width="40%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;color:#D1D5DB;text-align:center;">WhatsApp Contact:</td>
+        <td width="60%" style="padding:11px 14px;border:1px solid #2A2E39;font-size:13px;font-weight:600;color:#FFFFFF;text-align:center;">DAN74TECH (${DAN74TECH_WHATSAPP_LOCAL})</td>
+      </tr>
+    </table>
+    <p style="margin:0 0 18px;font-size:14px;color:#D1D5DB;line-height:1.55;">
+      To join either <strong>Quantum Analyser</strong> or <strong>TradeDeriv</strong>, tap the WhatsApp button below to message DAN74TECH directly with a pre-filled request:
+    </p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 18px;">
+      <tr>
+        <td align="center">
+          <a href="${safeWaUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;background-color:#25D366;color:#0B0C10;font-size:14px;font-weight:800;text-decoration:none;border-radius:6px;">
+            Message DAN74TECH on WhatsApp (${DAN74TECH_WHATSAPP_LOCAL})
+          </a>
+        </td>
+      </tr>
+    </table>
+    <p style="margin:0 0 10px;font-size:12px;color:#9CA3AF;line-height:1.5;text-align:center;">
+      Pre-filled message: &ldquo;${safeMsg}&rdquo;
+    </p>
+    <p style="margin:0 0 6px;font-size:11.5px;color:#9CA3AF;line-height:1.5;text-align:center;word-break:break-all;">
+      Or open this link: <a href="${safeWaUrl}" target="_blank" rel="noopener noreferrer" style="color:#FF444F;text-decoration:none;">${safeWaUrl}</a>
+    </p>
+  `;
+
+  const subject = `Account Not Registered — Join Quantum Analyser or TradeDeriv via DAN74TECH`;
+  const htmlContent = buildDerivDarkEmailHtml({
+    title: 'Join Quantum Analyser or TradeDeriv',
+    bodyHtml,
+  });
+
+  await sendTransactionalEmail({
+    to,
+    toName: to.split('@')[0] || 'Trader',
+    template: 'unregistered_join_invite',
+    subject,
+    htmlContent,
+  }).catch(() => {});
+  return true;
+}
+
 

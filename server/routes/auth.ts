@@ -15,7 +15,7 @@ import {
 } from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
 import { buildDerivDarkEmailHtml } from '../deriv-email-template.ts';
-import { sendSuspendedPaymentDemandEmail } from '../billing-email.ts';
+import { sendSuspendedPaymentDemandEmail, sendUnregisteredJoinEmail } from '../billing-email.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId } from '../client-ids.ts';
@@ -473,6 +473,12 @@ router.post('/auth/login', requireDb, async (req, res) => {
     const cleanEmail = String(email).trim().toLowerCase();
     const user = await queryOne<any>(`SELECT ${USER_AUTH_COLS} FROM users WHERE email = $1`, [cleanEmail]);
     if (!user) {
+      const loginIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+      void sendUnregisteredJoinEmail({
+        email: cleanEmail,
+        attemptedSurface: 'TradeDeriv',
+        ipAddress: loginIp,
+      }).catch(() => {});
       res.status(401).json({ error: 'Invalid credentials' });
       return;
     }

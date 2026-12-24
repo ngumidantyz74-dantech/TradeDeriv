@@ -35,6 +35,7 @@ import {
   computeQuantumSubscriptionBalances,
   sendQuantumFrozenScanReminderEmail,
   sendQuantumSuspendedPaymentEmail,
+  sendUnregisteredJoinEmail,
 } from '../billing-email.ts';
 
 const router = Router();
@@ -285,6 +286,11 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
       [cleanEmail, ip, 'unknown_email']
     );
+    void sendUnregisteredJoinEmail({
+      email: cleanEmail,
+      attemptedSurface: 'Quantum Analyser',
+      ipAddress: ip,
+    }).catch(() => {});
     res.status(401).json({ error: 'Invalid Quantum operator credentials' });
     return;
   }
