@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { config } from './config.ts';
 import { getCachedSetting, queryOne, pool } from './db.ts';
 import { CURATED_DERIV_INSTRUMENTS, EXCHANGE_PAIRS_CATALOG } from './catalog.ts';
+import { bandwidthMonitor } from './bandwidth-monitor.ts';
 
 export interface TickData {
   symbol: string;
@@ -93,6 +94,34 @@ export class DerivWebSocketClient {
 
   private tickListeners = new Set<TickListener>();
   private exchangeTickListeners = new Set<ExchangeTickListener>();
+  private activeDemandSymbolsProvider: (() => Set<string>) | null = null;
+  private hasExchangeListenersProvider: (() => boolean) | null = null;
+
+  public setActiveDemandSymbolsProvider(fn: () => Set<string>): void {
+    this.activeDemandSymbolsProvider = fn;
+  }
+
+  public setHasExchangeListenersProvider(fn: () => boolean): void {
+    this.hasExchangeListenersProvider = fn;
+  }
+
+  private getDemandSymbols(): Set<string> | null {
+    if (!this.activeDemandSymbolsProvider) return null;
+    try {
+      return this.activeDemandSymbolsProvider();
+    } catch {
+      return null;
+    }
+  }
+
+  private hasActiveExchangeListeners(): boolean {
+    if (!this.hasExchangeListenersProvider) return this.exchangeTickListeners.size > 0;
+    try {
+      return this.hasExchangeListenersProvider();
+    } catch {
+      return this.exchangeTickListeners.size > 0;
+    }
+  }
   private userEventListeners = new Set<UserEventListener>();
   private subscribedSymbols = new Set<string>([
     '1HZ100V',
@@ -337,11 +366,14 @@ export class DerivWebSocketClient {
 
     const nowMs = Date.now();
     const nowEpoch = Math.floor(nowMs / 1000);
-    // Keep all curated symbols ticking at exact 1Hz cadence when Deriv WS hasn't pushed a frame in the last ~1.5s
+    const demandSymbols = this.getDemandSymbols();
+
+    // Only pulse symbols actively demanded by visible WS clients or open orders (prevents blasting 105 idle symbols at 1Hz)
     for (const inst of CURATED_DERIV_INSTRUMENTS) {
+      if (demandSymbols && !demandSymbols.has(inst.symbol)) continue;
       const current = this.latestTicks.get(inst.symbol);
       if (!current) continue;
-      if (current.source === 'deriv_ws' && nowMs - (this.latestTickMs.get(inst.symbol) || 0) < 1500) continue;
+      if (current.source === 'deriv_ws' && nowMs - (this.latestTickMs.get(inst.symbol) || 0) < 2200) continue;
 
       const dec = inst.pip_size < 0.0001 ? 5 : inst.pip_size < 0.001 ? 4 : inst.pip_size < 0.01 ? 3 : 2;
       const volScale =
@@ -355,6 +387,7 @@ export class DerivWebSocketClient {
       const meanPull = ((inst.base_price - current.quote) / Math.max(1e-6, inst.base_price)) * 0.03;
       const stepPct = (Math.random() - 0.5) * 2 * volScale + meanPull;
       const nextQuote = Number(Math.max(inst.pip_size * 5, current.quote * (1 + stepPct)).toFixed(dec));
+      if (nextQuote === current.quote) continue;
 
       this.broadcastTick({
         symbol: inst.symbol,
@@ -367,8 +400,8 @@ export class DerivWebSocketClient {
       });
     }
 
-    // Update all 38 Exchange pairs smoothly, throttled to every ~3s and only broadcast when listeners exist
-    if (nowMs - this.lastExchangeBroadcastAt >= 3000) {
+    // Update Exchange pairs at 4s cadence ONLY when at least one visible client is subscribed to Exchange
+    if (this.hasActiveExchangeListeners() && nowMs - this.lastExchangeBroadcastAt >= 4000) {
       this.lastExchangeBroadcastAt = nowMs;
       const updatedPairs: LiveExchangePair[] = [];
       for (const [pairKey, entry] of this.exchangePairsState.entries()) {
@@ -409,14 +442,16 @@ export class DerivWebSocketClient {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer) return;
-    const delayMs = Math.min(30000, 2000 * Math.pow(1.5, Math.min(6, this.reconnectAttempts)));
+    bandwidthMonitor.recordWsReconnect();
+    const baseDelay = Math.min(30000, 2000 * Math.pow(1.5, Math.min(6, this.reconnectAttempts)));
+    const jitter = Math.round(Math.random() * Math.min(2000, baseDelay * 0.25));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.reconnectAttempts += 1;
       this.connectCluster().catch(() => {
         this.scheduleReconnect();
       });
-    }, delayMs);
+    }, baseDelay + jitter);
   }
 
   public isMarketClosed(symbol: string): string | null {
@@ -545,18 +580,21 @@ export class DerivWebSocketClient {
     this.quoteKeepaliveTimer = setInterval(async () => {
       try {
         if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const demand = this.getDemandSymbols();
+        if (demand && demand.size === 0) return;
 
         const nowEpoch = Math.floor(Date.now() / 1000);
         const staleSymbols: string[] = [];
         for (const sym of this.subscribedSymbols) {
+          if (demand && !demand.has(sym)) continue;
           if (this.marketClosedSymbols.has(sym)) continue;
           const t = this.latestTicks.get(sym);
-          if (!t || t.source !== 'deriv_ws' || nowEpoch - t.epoch >= 6) {
+          if (!t || t.source !== 'deriv_ws' || nowEpoch - t.epoch >= 12) {
             staleSymbols.push(sym);
           }
         }
 
-        for (const sym of staleSymbols.slice(0, 4)) {
+        for (const sym of staleSymbols.slice(0, 2)) {
           if (!this.activeStreamSymbols.has(sym) && this.ws?.readyState === WebSocket.OPEN) {
             this.activeStreamSymbols.add(sym);
             this.ws.send(JSON.stringify({ ticks: sym, subscribe: 1 }));
@@ -566,7 +604,7 @@ export class DerivWebSocketClient {
       } catch {
         // ignore keepalive failure
       }
-    }, 4500);
+    }, 12000);
   }
 
   public async ensureSymbolSubscribed(symbol: string): Promise<void> {

@@ -1972,63 +1972,86 @@ export const AnalysisToolPage: React.FC<{
                           {/* CONTRACT-SPECIFIC MODULE 1: 0-9 DIGIT MATRIX ONLY FOR DIGIT BARRIER CONTRACTS */}
                           {activeCaps.isDigitBarrier && (
                             <>
-                              <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                              <div className="grid grid-cols-5 sm:grid-cols-10 gap-x-1.5 gap-y-2.5 py-1">
                                 {distRows.map((row) => {
                                   const isTarget = String(row.digit) === predictedDigitDisplay && !isScanning && isPredValid;
                                   const isScanHit = isScanning && row.digit === simScanningDigit;
                                   const isLiveLast = !isScanning && row.digit === liveAnalytics.lastDigit;
                                   const isHottest = row.pct === maxDigitPct && maxDigitPct > minDigitPct;
                                   const isColdest = row.pct === minDigitPct && maxDigitPct > minDigitPct;
-                                  const barHeightPct = Math.min(100, Math.max(8, Math.round(row.pct * 4.5)));
+                                  const ringColor = isTarget
+                                    ? '#FACC15'
+                                    : isScanHit || isHottest
+                                      ? '#10B981'
+                                      : isColdest
+                                        ? '#EF4444'
+                                        : '#64748B';
+                                  const fillPct = Math.min(100, Math.max(8, row.pct * 5));
+                                  const radius = 21;
+                                  const circ = 2 * Math.PI * radius;
+                                  const dashOffset = circ * (1 - fillPct / 100);
                                   return (
-                                    <div
-                                      key={row.digit}
-                                      className={`relative overflow-hidden rounded-lg py-1.5 px-1 border text-center transition-all duration-150 ${
-                                        isTarget
-                                          ? 'bg-[#FACC15]/15 border-[#FACC15] shadow-[0_0_14px_rgba(250,204,21,0.3)]'
-                                          : isScanHit
-                                            ? 'bg-[#10B981]/25 border-[#10B981] shadow-[0_0_14px_rgba(16,185,129,0.45)] scale-[1.04]'
-                                            : isLiveLast
-                                              ? 'bg-[#E11D48]/18 border-[#E11D48]/85 shadow-[0_0_10px_rgba(225,29,72,0.3)]'
-                                              : isHottest
-                                                ? 'bg-[#10B981]/10 border-[#10B981]/60'
-                                                : isColdest
-                                                  ? 'bg-[#E11D48]/8 border-[#E11D48]/45'
-                                                  : 'bg-[#0F172A] border-[#1E293B]'
-                                      }`}
-                                    >
+                                    <div key={row.digit} className="flex flex-col items-center">
                                       <div
-                                        className={`pointer-events-none absolute inset-x-0 bottom-0 transition-all duration-150 ${
-                                          isTarget
-                                            ? 'bg-[#FACC15]/20'
-                                            : isScanHit || isHottest
-                                              ? 'bg-[#10B981]/20'
-                                              : isLiveLast || isColdest
-                                                ? 'bg-[#E11D48]/15'
-                                                : 'bg-[#38BDF8]/10'
-                                        }`}
-                                        style={{ height: `${barHeightPct}%` }}
-                                      />
-                                      <span
-                                        className={`relative z-10 block font-mono-num text-xs font-extrabold ${
-                                          isTarget
-                                            ? 'text-[#FACC15]'
-                                            : isScanHit
-                                              ? 'text-[#10B981]'
+                                        className={`relative w-12 h-12 flex items-center justify-center rounded-full transition-transform duration-150 ${
+                                          isScanHit
+                                            ? 'scale-110 bg-[#10B981]/15'
+                                            : isTarget
+                                              ? 'scale-105 bg-[#FACC15]/10'
                                               : isLiveLast
-                                                ? 'text-[#FF444F]'
-                                                : isHottest
-                                                  ? 'text-[#34D399]'
-                                                  : isColdest
-                                                    ? 'text-[#FB7185]'
-                                                    : 'text-white'
+                                                ? 'bg-[#EF4444]/10'
+                                                : 'bg-[#0B1120]'
                                         }`}
                                       >
-                                        {row.digit}
-                                      </span>
-                                      <span className="relative z-10 block font-mono-num text-[9px] text-[#94A3B8]">
-                                        {row.pct.toFixed(1)}%
-                                      </span>
+                                        <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 50 50" aria-hidden="true">
+                                          <circle
+                                            cx="25"
+                                            cy="25"
+                                            r={radius}
+                                            fill="none"
+                                            stroke="#1E293B"
+                                            strokeWidth="3.5"
+                                          />
+                                          <circle
+                                            cx="25"
+                                            cy="25"
+                                            r={radius}
+                                            fill="none"
+                                            stroke={ringColor}
+                                            strokeWidth="3.5"
+                                            strokeLinecap="round"
+                                            strokeDasharray={circ}
+                                            strokeDashoffset={dashOffset}
+                                            className="transition-all duration-200"
+                                          />
+                                        </svg>
+                                        <div className="relative z-10 text-center leading-none">
+                                          <span
+                                            className={`block font-mono-num text-sm font-extrabold ${
+                                              isTarget
+                                                ? 'text-[#FACC15]'
+                                                : isScanHit || isHottest
+                                                  ? 'text-[#10B981]'
+                                                  : isColdest
+                                                    ? 'text-[#F87171]'
+                                                    : 'text-white'
+                                            }`}
+                                          >
+                                            {row.digit}
+                                          </span>
+                                          <span className="block font-mono-num text-[9px] font-semibold text-[#94A3B8] mt-0.5">
+                                            {row.pct.toFixed(1)}%
+                                          </span>
+                                        </div>
+                                      </div>
+                                      <div className="h-2.5 flex items-center justify-center mt-0.5">
+                                        {(isLiveLast || isScanHit) && (
+                                          <span
+                                            className="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-b-[7px] border-b-[#EF4444]"
+                                            aria-label="Current digit cursor"
+                                          />
+                                        )}
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -2717,26 +2740,56 @@ export const AnalysisToolPage: React.FC<{
             </div>
 
             {activeCaps.isDigitBarrier && (
-              <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+              <div className="grid grid-cols-5 sm:grid-cols-10 gap-2 py-1">
                 {distRows.map((row) => {
                   const isTarget = String(row.digit) === predictedDigitDisplay;
+                  const isLiveLast = row.digit === liveAnalytics.lastDigit;
+                  const isHottest = row.pct === maxDigitPct && maxDigitPct > minDigitPct;
+                  const isColdest = row.pct === minDigitPct && maxDigitPct > minDigitPct;
+                  const ringColor = isTarget
+                    ? '#FACC15'
+                    : isHottest
+                      ? '#10B981'
+                      : isColdest
+                        ? '#EF4444'
+                        : '#64748B';
+                  const fillPct = Math.min(100, Math.max(8, row.pct * 5));
+                  const radius = 21;
+                  const circ = 2 * Math.PI * radius;
+                  const dashOffset = circ * (1 - fillPct / 100);
                   return (
-                    <div
-                      key={row.digit}
-                      className={`rounded-xl p-2.5 border text-center ${
-                        isTarget
-                          ? 'bg-[#FACC15]/15 border-[#FACC15] shadow-[0_0_14px_rgba(250,204,21,0.28)]'
-                          : 'bg-[#111827] border-[#1E293B]'
-                      }`}
-                    >
-                      <div className="h-16 flex items-end justify-center pb-1">
-                        <div
-                          className={`w-3.5 rounded-t ${isTarget ? 'bg-[#FACC15]' : 'bg-[#10B981]'}`}
-                          style={{ height: `${Math.min(100, Math.max(12, row.pct * 4.5))}%` }}
-                        />
+                    <div key={row.digit} className="flex flex-col items-center">
+                      <div className="relative w-12 h-12 flex items-center justify-center rounded-full bg-[#111827]">
+                        <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 50 50" aria-hidden="true">
+                          <circle cx="25" cy="25" r={radius} fill="none" stroke="#1E293B" strokeWidth="3.5" />
+                          <circle
+                            cx="25"
+                            cy="25"
+                            r={radius}
+                            fill="none"
+                            stroke={ringColor}
+                            strokeWidth="3.5"
+                            strokeLinecap="round"
+                            strokeDasharray={circ}
+                            strokeDashoffset={dashOffset}
+                          />
+                        </svg>
+                        <div className="relative z-10 text-center leading-none">
+                          <span
+                            className={`block font-mono-num text-sm font-extrabold ${
+                              isTarget ? 'text-[#FACC15]' : isHottest ? 'text-[#10B981]' : isColdest ? 'text-[#F87171]' : 'text-white'
+                            }`}
+                          >
+                            {row.digit}
+                          </span>
+                          <span className="block font-mono-num text-[9px] text-[#94A3B8] mt-0.5">{row.pct.toFixed(1)}%</span>
+                        </div>
                       </div>
-                      <p className="text-xs font-mono-num font-bold text-white">{row.digit}</p>
-                      <p className="text-[10px] font-mono-num text-[#94A3B8]">{row.pct}%</p>
+                      <div className="h-2.5 flex items-center justify-center mt-0.5">
+                        {isLiveLast && (
+                          <span className="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-b-[7px] border-b-[#EF4444]" />
+                        )}
+                      </div>
                     </div>
                   );
                 })}

@@ -234,8 +234,14 @@ const StandaloneQuantumLogin: React.FC<{
               <p className="text-xs text-[#94A3B8]">Device-Bound Security Gateway</p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#00A878]/15 border border-[#00A878]/30 text-[10px] font-bold text-[#34D399] shrink-0">
-            <Lock className="w-3 h-3" /> Verified
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold shrink-0 ${
+              deviceStatus.verified
+                ? 'bg-[#00A878]/15 border-[#00A878]/30 text-[#34D399]'
+                : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+            }`}
+          >
+            <Lock className="w-3 h-3" /> {deviceStatus.verified ? 'Verified' : 'Unverified'}
           </span>
         </div>
 
@@ -266,10 +272,8 @@ const StandaloneQuantumLogin: React.FC<{
                 deviceStatus.verified ? 'text-[#00A878]' : 'text-amber-400'
               }`}
             />
-            <span className="truncate text-[#CBD5E1]">
-              {deviceStatus.verified && deviceStatus.device
-                ? `Verified Device: ${deviceStatus.device.device_uid}`
-                : 'Unregistered Device (Super Admin Bypass Only)'}
+            <span className="truncate text-[#CBD5E1] font-semibold">
+              {deviceStatus.verified ? 'Verified' : 'Unverified'}
             </span>
           </div>
           <button
@@ -284,7 +288,7 @@ const StandaloneQuantumLogin: React.FC<{
         <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
-              Authorized Operator Email
+              Email Address
             </label>
             <input
               type="email"
@@ -310,14 +314,14 @@ const StandaloneQuantumLogin: React.FC<{
             />
           </div>
           <p className="text-[11px] text-[#64748B]">
-            Authorized devices and Super Admin only. Failed attempts lock automatically for 5 minutes.
+            Authorized access only. Repeated failed attempts lock automatically for 5 minutes.
           </p>
           <button
             type="submit"
             disabled={submitting}
             className="w-full py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-sm font-bold cursor-pointer disabled:opacity-60 transition-colors"
           >
-            {submitting ? 'Verifying Device & Credentials...' : 'Sign In to DQI Analyser'}
+            {submitting ? 'Verifying Credentials...' : 'Sign In to DQI Analyser'}
           </button>
         </form>
 
@@ -329,10 +333,10 @@ const StandaloneQuantumLogin: React.FC<{
           >
             <div className="flex items-center gap-2 font-bold text-[#E2E8F0]">
               <KeyRound className="w-4 h-4 text-[#00A878]" />
-              <span>Cryptographic Device Enrollment / Replacement</span>
+              <span>Device Verification / Enrollment</span>
             </div>
             <p className="text-[11px] text-[#94A3B8]">
-              Paste the one-time enrollment token issued by the Super Admin to bind a signed credential to this browser.
+              Enter your one-time enrollment token to verify and bind this browser.
             </p>
             <input
               type="text"

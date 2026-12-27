@@ -57,3 +57,8 @@ services:
         value: app.dqianalyser.site
       - key: ALLOWED_HOSTS
         sync: false
+      - key: RENDER_BANDWIDTH_BUDGET_GB
+        value: "5"
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=384"
+

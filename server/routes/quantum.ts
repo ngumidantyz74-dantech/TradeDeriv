@@ -72,12 +72,7 @@ router.get('/quantum/devices/status', requireDb, async (req, res) => {
   res.json({
     verified: true,
     device: {
-      id: check.device.id,
-      device_uid: check.device.device_uid,
-      device_name: check.device.device_name,
-      device_type: check.device.device_type,
-      platform: check.device.platform,
-      verification_status: check.device.verification_status,
+      verification_status: 'verified',
     },
     reason: 'verified',
     authorizedOrigin: hostCheck.valid ? hostCheck.host : null,
@@ -113,11 +108,11 @@ router.post('/quantum/devices/enroll', requireDb, async (req: AuthRequest, res) 
     return;
   }
   if (!dev.is_active || dev.revoked_at || dev.verification_status === 'revoked') {
-    res.status(403).json({ error: 'This device has been revoked by the Super Admin.' });
+    res.status(403).json({ error: 'This device is no longer authorized.' });
     return;
   }
   if (dev.enrollment_expires_at && new Date(dev.enrollment_expires_at).getTime() < Date.now()) {
-    res.status(401).json({ error: 'Device enrollment token has expired. Request a new token from the Super Admin.' });
+    res.status(401).json({ error: 'Device enrollment token has expired. Request a new token.' });
     return;
   }
 
@@ -291,7 +286,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       attemptedSurface: 'Quantum Analyser',
       ipAddress: ip,
     }).catch(() => {});
-    res.status(401).json({ error: 'Invalid Quantum operator credentials' });
+    res.status(401).json({ error: 'Invalid credentials' });
     return;
   }
   if (user.status !== 'active') {
@@ -338,7 +333,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
       [cleanEmail, ip, 'bad_password']
     );
-    res.status(401).json({ error: 'Invalid Quantum operator credentials' });
+    res.status(401).json({ error: 'Invalid credentials' });
     return;
   }
 
@@ -376,10 +371,10 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       const isRevoked = devCheck.reason === 'device_revoked_or_inactive';
       res.status(403).json({
         error: isRevoked
-          ? 'This device has been revoked or deactivated by the Super Admin.'
-          : 'Unregistered or unverified device. Enroll this device using a Super Admin enrollment token before signing in.',
+          ? 'Unverified device. Access denied.'
+          : 'Unverified device. Please enroll this device before signing in.',
         code: isRevoked ? 'DEVICE_REVOKED' : 'DEVICE_UNAUTHORIZED',
-        deviceReason: devCheck.reason,
+        deviceReason: isRevoked ? 'unverified' : 'unverified',
       });
       return;
     }
@@ -399,7 +394,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
         details: { deviceUid: devCheck.device.device_uid, email: cleanEmail },
       }).catch(() => {});
       res.status(403).json({
-        error: `Device ${devCheck.device.device_uid} is not authorized for ${cleanEmail} on Quantum Analyser.`,
+        error: 'Unverified device for this account.',
         code: 'DEVICE_NOT_ASSIGNED',
       });
       return;

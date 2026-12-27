@@ -5926,8 +5926,18 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   {diagnostics.bandwidth && (() => {
                     const bw = diagnostics.bandwidth;
                     const totals = bw.totals || {};
+                    const topo = bw.wsTopology || {};
+                    const budget = bw.budget || { budgetGb: 5, projectedMonthlyGb: totals.projectedMonthlyGb || 0, budgetUsedPct: 0, warningLevel: 'ok' };
                     const sections = Array.isArray(bw.sectionBreakdown) ? bw.sectionBreakdown : [];
                     const topEndpoints = Array.isArray(bw.topEndpoints) ? bw.topEndpoints : [];
+                    const warnColor =
+                      budget.warningLevel === '95%'
+                        ? 'bg-rose-500 text-rose-700 border-rose-200 dark:text-rose-300 dark:border-rose-500/40'
+                        : budget.warningLevel === '85%'
+                          ? 'bg-amber-500 text-amber-800 border-amber-200 dark:text-amber-300 dark:border-amber-500/40'
+                          : budget.warningLevel === '70%'
+                            ? 'bg-yellow-500 text-yellow-800 border-yellow-200 dark:text-yellow-300 dark:border-yellow-500/40'
+                            : 'bg-[#00A878] text-[#00A878] border-emerald-200 dark:border-emerald-500/30';
                     return (
                       <div className="bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none rounded-2xl p-4 sm:p-5 space-y-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -5961,6 +5971,27 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                           </button>
                         </div>
 
+                        <div className={`p-3 rounded-xl border bg-slate-50 dark:bg-[#0F131A] space-y-2 ${warnColor.split(' ').slice(2).join(' ')}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              Estimated Monthly Run Rate vs {Number(budget.budgetGb || 5)} GB Budget
+                            </span>
+                            <span className={`font-mono font-bold ${warnColor.split(' ')[1]}`}>
+                              {Number(budget.budgetUsedPct || 0).toFixed(1)}%
+                              {budget.warningLevel !== 'ok' ? ` · ${budget.warningLevel} Warning` : ' · Healthy'}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-200 dark:bg-[#1E2430] overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-300 ${warnColor.split(' ')[0]}`}
+                              style={{ width: `${Math.min(100, Math.max(2, Number(budget.budgetUsedPct || 0)))}%` }}
+                            />
+                          </div>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {bw.telemetryNote || 'Estimated app-level egress only; actual Render billing includes TLS/TCP overhead and CDN traffic.'}
+                          </p>
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">App Wire Egress</p>
@@ -5972,30 +6003,30 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                             </p>
                           </div>
                           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Compression &amp; 304 Savings</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Compression &amp; Cache</p>
                             <p className="font-mono tabular-nums text-base font-bold text-[#00A878] mt-0.5">
                               {Number(totals.compressionRatioPct || 0)}% ({formatBytesCompact(totals.bytesSavedByCompression)})
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                              Compressed: {totals.compressedResponses ?? 0} · 304 Hits: {totals.http304Responses ?? 0}
+                              304: {totals.http304Responses ?? 0} · Cache Hit: {Number(totals.cacheHitRatePct || 0)}%
                             </p>
                           </div>
                           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">WebSocket Outbound</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">WebSocket Topology</p>
                             <p className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white mt-0.5">
-                              {formatBytesCompact(totals.wsBytesOut)}
+                              {formatBytesCompact(totals.wsBytesOut)} out / {formatBytesCompact(totals.wsBytesIn)} in
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                              Clients: {bw.activeWsClients ?? 0} · Frames: {totals.wsMessagesOut ?? 0}
+                              Clients: {topo.activeWsClients ?? bw.activeWsClients ?? 0} · Users: {topo.uniqueUsers ?? 0} · Subs: {topo.activeSubscriptions ?? 0}
                             </p>
                           </div>
                           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 dark:bg-[#0F131A] dark:border-[#262C3A]">
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Projected Run Rate</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Efficiency &amp; Run Rate</p>
                             <p className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white mt-0.5">
                               {Number(totals.projectedMonthlyGb || 0).toFixed(3)} GB / 30d
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                              Daily: {Number(totals.projectedDailyMb || 0).toFixed(2)} MB/day
+                              Suppressed: {topo.wsSuppressedTicks ?? 0} · Reconnects: {topo.wsReconnects ?? 0}
                             </p>
                           </div>
                         </div>

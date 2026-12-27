@@ -911,9 +911,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const sendSubscriptions = (socket: WebSocket | null) => {
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       const syms = activeSymbolsRef.current.split(',').filter(Boolean);
-      if (syms.length > 0) {
-        socket.send(JSON.stringify({ type: 'subscribe_many', symbols: syms }));
-      }
+      socket.send(JSON.stringify({ type: 'sync_symbols', symbols: syms }));
       socket.send(
         JSON.stringify({
           type: 'subscribe_channel',
@@ -944,10 +942,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         syncPendingPopups().catch(() => {});
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN && Date.now() - lastActivityAt >= 18000) {
+          if (
+            document.visibilityState !== 'hidden' &&
+            ws.readyState === WebSocket.OPEN &&
+            Date.now() - lastActivityAt >= 35000
+          ) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
-        }, 25000);
+        }, 40000);
       };
 
       ws.onclose = () => {
@@ -957,8 +959,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pingTimer = null;
         }
         if (!disposed) {
-          const delay = Math.min(12000, 1500 * Math.pow(1.5, Math.min(5, reconnectAttempt++)));
-          reconnectTimer = setTimeout(connect, delay);
+          const base = Math.min(20000, 1500 * Math.pow(1.5, Math.min(6, reconnectAttempt++)));
+          const jitter = Math.round(Math.random() * Math.min(1800, base * 0.25));
+          reconnectTimer = setTimeout(connect, base + jitter);
         }
       };
 
@@ -1270,8 +1273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const pushSubscriptions = (ws: WebSocket | null) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      const baseTop = ['1HZ100V', '1HZ75V', '1HZ50V', '1HZ25V', '1HZ15V', '1HZ10V', 'R_100', 'cryBTCUSD'];
-      const wanted = Array.from(new Set([...activeSymbolsRef.current.split(',').filter(Boolean), ...baseTop]));
+      const wanted = Array.from(new Set(activeSymbolsRef.current.split(',').filter(Boolean)));
       for (const sym of wanted) {
         if (!directSubscribedRef.current.has(sym)) {
           directSubscribedRef.current.add(sym);
@@ -1300,10 +1302,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pushSubscriptions(ws);
           if (pingTimer) clearInterval(pingTimer);
           pingTimer = setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
+            if (document.visibilityState !== 'hidden' && ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ ping: 1 }));
             }
-          }, 25000);
+          }, 40000);
         };
 
         ws.onmessage = (ev) => {
@@ -1341,14 +1343,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             pingTimer = null;
           }
           if (!disposed && !isDocHidden()) {
-            const delay = Math.min(20000, 3000 * Math.pow(1.5, Math.min(5, directAttempt++)));
-            reconnectTimer = setTimeout(connectDirect, delay);
+            const base = Math.min(25000, 3000 * Math.pow(1.5, Math.min(6, directAttempt++)));
+            const jitter = Math.round(Math.random() * Math.min(2200, base * 0.25));
+            reconnectTimer = setTimeout(connectDirect, base + jitter);
           }
         };
       } catch {
         if (!disposed && !isDocHidden()) {
-          const delay = Math.min(20000, 3000 * Math.pow(1.5, Math.min(5, directAttempt++)));
-          reconnectTimer = setTimeout(connectDirect, delay);
+          const base = Math.min(25000, 3000 * Math.pow(1.5, Math.min(6, directAttempt++)));
+          const jitter = Math.round(Math.random() * Math.min(2200, base * 0.25));
+          reconnectTimer = setTimeout(connectDirect, base + jitter);
         }
       }
     };
@@ -1387,12 +1391,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     const syms = activeSymbolsSignature.split(',').filter(Boolean);
-    if (syms.length === 0) return;
+    const wantedSet = new Set(syms);
 
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'subscribe_many', symbols: syms }));
+      wsRef.current.send(JSON.stringify({ type: 'sync_symbols', symbols: syms }));
     }
     if (directWsRef.current && directWsRef.current.readyState === WebSocket.OPEN) {
+      const removed = Array.from(directSubscribedRef.current).filter((s) => !wantedSet.has(s));
+      if (removed.length > 0) {
+        directWsRef.current.send(JSON.stringify({ forget_all: 'ticks' }));
+        directSubscribedRef.current.clear();
+      }
       for (const sym of syms) {
         if (!directSubscribedRef.current.has(sym)) {
           directSubscribedRef.current.add(sym);

@@ -70,7 +70,7 @@ import {
   isValidPrefixedId,
   normalizePrefixedId,
 } from '../client-ids.ts';
-import { bandwidthMonitor, getActiveWsClientCount } from '../bandwidth-monitor.ts';
+import { bandwidthMonitor, getActiveWsClientCount, getWsTopologyStats } from '../bandwidth-monitor.ts';
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -600,7 +600,7 @@ router.get('/admin/diagnostics', requireDb, requireAdmin, requireSuperAdmin, asy
   res.json({
     database,
     deriv: derivWs.getDiagnostics(),
-    bandwidth: bandwidthMonitor.getSnapshot(getActiveWsClientCount()),
+    bandwidth: bandwidthMonitor.getSnapshot(getActiveWsClientCount(), getWsTopologyStats()),
     environment: {
       nodeEnv: config.nodeEnv,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
@@ -614,13 +614,13 @@ router.get('/admin/diagnostics', requireDb, requireAdmin, requireSuperAdmin, asy
 });
 
 router.get('/admin/bandwidth', requireDb, requireAdmin, requirePermission('dashboard.view'), async (_req, res) => {
-  res.json(bandwidthMonitor.getSnapshot(getActiveWsClientCount()));
+  res.json(bandwidthMonitor.getSnapshot(getActiveWsClientCount(), getWsTopologyStats()));
 });
 
 router.post('/admin/bandwidth/reset', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
   bandwidthMonitor.reset();
   await logAdminAction(req.user!.id, 'reset_bandwidth_counters', 'system', 'bandwidth_monitor', {});
-  res.json(bandwidthMonitor.getSnapshot(getActiveWsClientCount()));
+  res.json(bandwidthMonitor.getSnapshot(getActiveWsClientCount(), getWsTopologyStats()));
 });
 
 router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashboard.view'), async (req: AuthRequest, res) => {

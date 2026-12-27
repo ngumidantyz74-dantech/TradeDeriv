@@ -13,7 +13,7 @@ import { derivWs } from '../deriv-client.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { randomId } from '../crypto.ts';
 import { sendFrozenTradeReminderEmail } from '../billing-email.ts';
-import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
+import { bandwidthMonitor, computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 import { parseBoundedInt, parsePositiveIntId } from '../validation.ts';
 
 const router = Router();
@@ -111,6 +111,7 @@ router.get('/market/instruments', async (req, res) => {
       }
 
       if (!cachedInstrumentRows || Date.now() - instrumentsCachedAt > INSTRUMENTS_CACHE_TTL_MS) {
+        bandwidthMonitor.recordCacheMiss();
         cachedInstrumentRows = await query<any>(
           `SELECT m.symbol, m.display_name, m.category, m.market, m.submarket, m.pip_size, m.spread,
                   c.price, c.change_pct
@@ -121,6 +122,8 @@ router.get('/market/instruments', async (req, res) => {
            LIMIT 250`
         );
         instrumentsCachedAt = Date.now();
+      } else {
+        bandwidthMonitor.recordCacheHit();
       }
       const rows = cachedInstrumentRows;
 

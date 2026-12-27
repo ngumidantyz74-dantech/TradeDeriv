@@ -43,6 +43,12 @@ class BandwidthMonitor {
   private http304Responses = 0;
   private wsMessagesOut = 0;
   private wsBytesOut = 0;
+  private wsMessagesIn = 0;
+  private wsBytesIn = 0;
+  private wsSuppressedTicks = 0;
+  private wsReconnects = 0;
+  private cacheHits = 0;
+  private cacheMisses = 0;
   private sections = new Map<BandwidthSection, SectionStats>();
   private endpoints = new Map<string, EndpointStats>();
 
@@ -170,7 +176,28 @@ class BandwidthMonitor {
     sec.wireBytes += size;
   }
 
-  public getSnapshot(activeWsClients = 0) {
+  public recordWsInbound(bytes: number): void {
+    this.wsMessagesIn += 1;
+    this.wsBytesIn += Math.max(0, Math.round(bytes));
+  }
+
+  public recordWsSuppressed(count = 1): void {
+    this.wsSuppressedTicks += Math.max(1, Math.round(count));
+  }
+
+  public recordWsReconnect(): void {
+    this.wsReconnects += 1;
+  }
+
+  public recordCacheHit(): void {
+    this.cacheHits += 1;
+  }
+
+  public recordCacheMiss(): void {
+    this.cacheMisses += 1;
+  }
+
+  public getSnapshot(activeWsClients = 0, wsStats?: Partial<WsTopologyStats>) {
     const uptimeSec = Math.max(1, Math.floor((Date.now() - this.startedAt) / 1000));
     const totalWireBytes = this.httpWireBytes + this.wsBytesOut;
     const totalRawBytes = this.httpRawBytes + this.wsBytesOut;
@@ -200,11 +227,41 @@ class BandwidthMonitor {
     const bytesPerSec = totalWireBytes / uptimeSec;
     const projectedDailyMb = Number(((bytesPerSec * 86400) / (1024 * 1024)).toFixed(2));
     const projectedMonthlyGb = Number(((bytesPerSec * 86400 * 30) / (1024 * 1024 * 1024)).toFixed(3));
+    const rawBudget = Number(process.env.RENDER_BANDWIDTH_BUDGET_GB || 5);
+    const budgetGb = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 5;
+    const budgetUsedPct = Number(Math.min(999, (projectedMonthlyGb / budgetGb) * 100).toFixed(1));
+    const budgetWarningLevel: 'ok' | '70%' | '85%' | '95%' =
+      budgetUsedPct >= 95 ? '95%' : budgetUsedPct >= 85 ? '85%' : budgetUsedPct >= 70 ? '70%' : 'ok';
+    const totalCacheLookups = this.cacheHits + this.cacheMisses;
+    const cacheHitRatePct =
+      totalCacheLookups > 0 ? Number(((this.cacheHits / totalCacheLookups) * 100).toFixed(1)) : 0;
 
     return {
       startedAt: new Date(this.startedAt).toISOString(),
       uptimeSec,
       activeWsClients,
+      wsTopology: {
+        activeWsClients,
+        uniqueUsers: wsStats?.uniqueUsers ?? 0,
+        maxConnectionsPerUser: wsStats?.maxConnectionsPerUser ?? 0,
+        activeSubscriptions: wsStats?.activeSubscriptions ?? 0,
+        wsMessagesIn: this.wsMessagesIn,
+        wsBytesIn: this.wsBytesIn,
+        wsSuppressedTicks: this.wsSuppressedTicks,
+        wsReconnects: this.wsReconnects,
+      },
+      budget: {
+        budgetGb,
+        projectedMonthlyGb,
+        budgetUsedPct,
+        warningLevel: budgetWarningLevel,
+        warnings:
+          budgetWarningLevel === 'ok'
+            ? []
+            : [
+                `Projected monthly egress (${projectedMonthlyGb.toFixed(3)} GB) has reached the ${budgetWarningLevel} threshold of the ${budgetGb} GB budget.`,
+              ],
+      },
       totals: {
         totalWireBytes,
         totalRawBytes,
@@ -217,6 +274,13 @@ class BandwidthMonitor {
         compressionRatioPct,
         wsMessagesOut: this.wsMessagesOut,
         wsBytesOut: this.wsBytesOut,
+        wsMessagesIn: this.wsMessagesIn,
+        wsBytesIn: this.wsBytesIn,
+        wsSuppressedTicks: this.wsSuppressedTicks,
+        wsReconnects: this.wsReconnects,
+        cacheHits: this.cacheHits,
+        cacheMisses: this.cacheMisses,
+        cacheHitRatePct,
         projectedDailyMb,
         projectedMonthlyGb,
       },
@@ -236,16 +300,33 @@ class BandwidthMonitor {
     this.http304Responses = 0;
     this.wsMessagesOut = 0;
     this.wsBytesOut = 0;
+    this.wsMessagesIn = 0;
+    this.wsBytesIn = 0;
+    this.wsSuppressedTicks = 0;
+    this.wsReconnects = 0;
+    this.cacheHits = 0;
+    this.cacheMisses = 0;
     this.sections.clear();
     this.endpoints.clear();
   }
 }
 
+export interface WsTopologyStats {
+  activeWsClients: number;
+  uniqueUsers: number;
+  maxConnectionsPerUser: number;
+  activeSubscriptions: number;
+}
+
 export const bandwidthMonitor = new BandwidthMonitor();
 
 let wsClientCountProvider: (() => number) | null = null;
+let wsStatsProvider: (() => WsTopologyStats) | null = null;
 export function registerWsClientCountProvider(fn: () => number): void {
   wsClientCountProvider = fn;
+}
+export function registerWsStatsProvider(fn: () => WsTopologyStats): void {
+  wsStatsProvider = fn;
 }
 export function getActiveWsClientCount(): number {
   try {
@@ -253,6 +334,19 @@ export function getActiveWsClientCount(): number {
   } catch {
     return 0;
   }
+}
+export function getWsTopologyStats(): WsTopologyStats {
+  try {
+    if (wsStatsProvider) return wsStatsProvider();
+  } catch {
+    // ignore
+  }
+  return {
+    activeWsClients: getActiveWsClientCount(),
+    uniqueUsers: 0,
+    maxConnectionsPerUser: 0,
+    activeSubscriptions: 0,
+  };
 }
 
 export function computeWeakEtag(payload: string | Buffer): string {

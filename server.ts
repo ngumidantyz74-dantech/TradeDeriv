@@ -50,6 +50,7 @@ import {
   setPublicCacheHeaders,
   checkNotModified,
   registerWsClientCountProvider,
+  registerWsStatsProvider,
 } from './server/bandwidth-monitor.ts';
 import {
   parseCookies,
@@ -651,14 +652,80 @@ async function bootstrapServer() {
       isQuantumHost: boolean;
       hidden: boolean;
       subscribedExchange: boolean;
+      isAlive: boolean;
       symbols: Set<string>;
+      orderSymbols: Set<string>;
+      lastSentQuote: Map<string, number>;
+      lastPulseSentMs: Map<string, number>;
     }
   >();
+
+  const computeWsTopology = () => {
+    const perUser = new Map<number, number>();
+    let activeSubscriptions = 0;
+    let maxConnectionsPerUser = 0;
+    for (const st of clientSubscriptions.values()) {
+      activeSubscriptions += st.symbols.size + (st.subscribedExchange ? 1 : 0);
+      if (st.userId) {
+        const next = (perUser.get(st.userId) || 0) + 1;
+        perUser.set(st.userId, next);
+        if (next > maxConnectionsPerUser) maxConnectionsPerUser = next;
+      }
+    }
+    return {
+      activeWsClients: clientSubscriptions.size,
+      uniqueUsers: perUser.size,
+      maxConnectionsPerUser,
+      activeSubscriptions,
+    };
+  };
+
   registerWsClientCountProvider(() => clientSubscriptions.size);
+  registerWsStatsProvider(computeWsTopology);
+
+  derivWs.setActiveDemandSymbolsProvider(() => {
+    const demanded = new Set<string>();
+    for (const st of clientSubscriptions.values()) {
+      if (st.hidden) continue;
+      for (const s of st.symbols) demanded.add(s);
+    }
+    return demanded;
+  });
+  derivWs.setHasExchangeListenersProvider(() => {
+    for (const st of clientSubscriptions.values()) {
+      if (!st.hidden && !st.isQuantumHost && st.subscribedExchange) return true;
+    }
+    return false;
+  });
+
+  // Liveness sweep to terminate silently dropped zombie sockets (saves Render WS egress)
+  const wsHeartbeatInterval = setInterval(() => {
+    for (const [sock, st] of clientSubscriptions.entries()) {
+      if (!st.isAlive) {
+        clientSubscriptions.delete(sock);
+        try {
+          sock.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      st.isAlive = false;
+      try {
+        if (sock.readyState === WebSocket.OPEN) sock.ping();
+      } catch {
+        clientSubscriptions.delete(sock);
+      }
+    }
+  }, 45000);
+  server.on('close', () => clearInterval(wsHeartbeatInterval));
 
   const sendWsTracked = (sock: WebSocket, type: string, payloadStr: string) => {
     if (sock.readyState !== WebSocket.OPEN) return;
-    if (sock.bufferedAmount > 512 * 1024) return;
+    if (sock.bufferedAmount > 256 * 1024) {
+      bandwidthMonitor.recordWsSuppressed(1);
+      return;
+    }
     sock.send(payloadStr);
     bandwidthMonitor.recordWsOutbound(type, Buffer.byteLength(payloadStr));
   };
@@ -672,17 +739,21 @@ async function bootstrapServer() {
     return out;
   };
 
+  const lastExchangePairPrice = new Map<string, number>();
   const buildCompactExchangePayload = (
-    pairs = derivWs.getAllExchangeTickRates()
-  ) =>
-    JSON.stringify({
-      type: 'exchange_ticks',
-      pairs: pairs.map((p) => ({
-        pair: p.pair,
-        price: p.price,
-        change24h: p.change24h,
-      })),
-    });
+    pairs = derivWs.getAllExchangeTickRates(),
+    deltaOnly = false
+  ): string | null => {
+    const out: Array<{ pair: string; price: number; change24h: number }> = [];
+    for (const p of pairs) {
+      const prev = lastExchangePairPrice.get(p.pair);
+      if (deltaOnly && prev === p.price) continue;
+      lastExchangePairPrice.set(p.pair, p.price);
+      out.push({ pair: p.pair, price: p.price, change24h: p.change24h });
+    }
+    if (out.length === 0) return null;
+    return JSON.stringify({ type: 'exchange_ticks', pairs: out });
+  };
 
   wss.on('connection', async (socket, req) => {
     let userId: number | null = null;
@@ -723,9 +794,17 @@ async function bootstrapServer() {
       isQuantumHost: connIsQuantum,
       hidden,
       subscribedExchange,
+      isAlive: true,
       symbols: new Set<string>(['1HZ100V']),
+      orderSymbols: new Set<string>(),
+      lastSentQuote: new Map<string, number>(),
+      lastPulseSentMs: new Map<string, number>(),
     };
     clientSubscriptions.set(socket, state);
+
+    socket.on('pong', () => {
+      state.isAlive = true;
+    });
 
     // Ensure all active open positions for this user stream live ticks immediately
     if (userId && pool) {
@@ -736,11 +815,17 @@ async function bootstrapServer() {
         .then((rows) => {
           const addedTicks: Record<string, any> = {};
           for (const r of rows) {
-            if (r.symbol && !state.symbols.has(r.symbol)) {
-              state.symbols.add(r.symbol);
-              derivWs.ensureSymbolSubscribed(r.symbol).catch(() => {});
-              const t = derivWs.getLatestTick(r.symbol);
-              if (t) addedTicks[r.symbol] = t;
+            if (r.symbol) {
+              state.orderSymbols.add(r.symbol);
+              if (!state.symbols.has(r.symbol)) {
+                state.symbols.add(r.symbol);
+                derivWs.ensureSymbolSubscribed(r.symbol).catch(() => {});
+                const t = derivWs.getLatestTick(r.symbol);
+                if (t) {
+                  addedTicks[r.symbol] = t;
+                  state.lastSentQuote.set(r.symbol, t.quote);
+                }
+              }
             }
           }
           if (!state.hidden && Object.keys(addedTicks).length > 0) {
@@ -752,19 +837,23 @@ async function bootstrapServer() {
 
     // Send scoped initial price snapshot (active symbols only instead of all 105 instruments)
     if (!state.hidden) {
-      sendWsTracked(
-        socket,
-        'ticks_snapshot',
-        JSON.stringify({ type: 'ticks_snapshot', ticks: buildScopedTicksSnapshot(state.symbols) })
-      );
+      const snap = buildScopedTicksSnapshot(state.symbols);
+      for (const [k, v] of Object.entries(snap)) {
+        state.lastSentQuote.set(k, v.quote);
+      }
+      sendWsTracked(socket, 'ticks_snapshot', JSON.stringify({ type: 'ticks_snapshot', ticks: snap }));
       if (state.subscribedExchange) {
-        sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
+        const exPayload = buildCompactExchangePayload(undefined, false);
+        if (exPayload) sendWsTracked(socket, 'exchange_ticks', exPayload);
       }
     }
 
     socket.on('message', (raw) => {
+      state.isAlive = true;
+      const rawBuf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.toString());
+      bandwidthMonitor.recordWsInbound(rawBuf.length);
       try {
-        const msg = JSON.parse(raw.toString());
+        const msg = JSON.parse(rawBuf.toString());
         if (msg.type === 'ping') {
           sendWsTracked(socket, 'pong', JSON.stringify({ type: 'pong', ts: Date.now() }));
           return;
@@ -773,13 +862,14 @@ async function bootstrapServer() {
           const wasHidden = state.hidden;
           state.hidden = Boolean(msg.hidden);
           if (wasHidden && !state.hidden) {
-            sendWsTracked(
-              socket,
-              'ticks_snapshot',
-              JSON.stringify({ type: 'ticks_snapshot', ticks: buildScopedTicksSnapshot(state.symbols) })
-            );
+            const snap = buildScopedTicksSnapshot(state.symbols);
+            for (const [k, v] of Object.entries(snap)) {
+              state.lastSentQuote.set(k, v.quote);
+            }
+            sendWsTracked(socket, 'ticks_snapshot', JSON.stringify({ type: 'ticks_snapshot', ticks: snap }));
             if (state.subscribedExchange) {
-              sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
+              const exPayload = buildCompactExchangePayload(undefined, false);
+              if (exPayload) sendWsTracked(socket, 'exchange_ticks', exPayload);
             }
           }
           return;
@@ -789,30 +879,70 @@ async function bootstrapServer() {
           const turningOn = nextEnabled && !state.subscribedExchange;
           state.subscribedExchange = nextEnabled;
           if (turningOn && !state.hidden) {
-            sendWsTracked(socket, 'exchange_ticks', buildCompactExchangePayload());
+            const exPayload = buildCompactExchangePayload(undefined, false);
+            if (exPayload) sendWsTracked(socket, 'exchange_ticks', exPayload);
+          }
+          return;
+        }
+        if (msg.type === 'sync_symbols' && Array.isArray(msg.symbols)) {
+          const nextSymbols = new Set<string>(state.orderSymbols);
+          const addedTicks: Record<string, any> = {};
+          for (const rawSym of msg.symbols.slice(0, 30)) {
+            const sym = String(rawSym || '').trim();
+            if (!sym) continue;
+            nextSymbols.add(sym);
+          }
+          // Prune stale quote memory for unsubscribed symbols
+          for (const oldSym of state.symbols) {
+            if (!nextSymbols.has(oldSym)) {
+              state.lastSentQuote.delete(oldSym);
+              state.lastPulseSentMs.delete(oldSym);
+            }
+          }
+          for (const sym of nextSymbols) {
+            const isNew = !state.symbols.has(sym);
+            if (isNew) {
+              derivWs.ensureSymbolSubscribed(sym).catch(() => {});
+              if (!state.hidden) {
+                const latest = derivWs.getLatestTick(sym);
+                if (latest) {
+                  addedTicks[sym] = latest;
+                  state.lastSentQuote.set(sym, latest.quote);
+                }
+              }
+            }
+          }
+          state.symbols = nextSymbols;
+          if (Object.keys(addedTicks).length > 0) {
+            sendWsTracked(socket, 'ticks_snapshot', JSON.stringify({ type: 'ticks_snapshot', ticks: addedTicks }));
           }
           return;
         }
         if (msg.type === 'subscribe' && msg.symbol) {
-          const sym = String(msg.symbol);
+          const sym = String(msg.symbol).trim();
+          if (!sym) return;
           state.symbols.add(sym);
           derivWs.ensureSymbolSubscribed(sym).catch(() => {});
           const latest = derivWs.getLatestTick(sym);
           if (latest && !state.hidden) {
+            state.lastSentQuote.set(sym, latest.quote);
             sendWsTracked(socket, 'tick', JSON.stringify({ type: 'tick', tick: latest }));
           }
         }
         if (msg.type === 'subscribe_many' && Array.isArray(msg.symbols)) {
           const addedTicks: Record<string, any> = {};
-          for (const rawSym of msg.symbols.slice(0, 50)) {
+          for (const rawSym of msg.symbols.slice(0, 30)) {
             const sym = String(rawSym || '').trim();
-            if (!sym || state.symbols.size >= 80) continue;
+            if (!sym || state.symbols.size >= 40) continue;
             const isNew = !state.symbols.has(sym);
             state.symbols.add(sym);
             derivWs.ensureSymbolSubscribed(sym).catch(() => {});
             if (isNew && !state.hidden) {
               const latest = derivWs.getLatestTick(sym);
-              if (latest) addedTicks[sym] = latest;
+              if (latest) {
+                addedTicks[sym] = latest;
+                state.lastSentQuote.set(sym, latest.quote);
+              }
             }
           }
           if (Object.keys(addedTicks).length > 0) {
@@ -820,7 +950,10 @@ async function bootstrapServer() {
           }
         }
         if (msg.type === 'unsubscribe' && msg.symbol) {
-          state.symbols.delete(String(msg.symbol));
+          const sym = String(msg.symbol);
+          state.symbols.delete(sym);
+          state.lastSentQuote.delete(sym);
+          state.lastPulseSentMs.delete(sym);
         }
       } catch {
         // ignore invalid frames
@@ -830,20 +963,42 @@ async function bootstrapServer() {
     socket.on('close', () => {
       clientSubscriptions.delete(socket);
     });
+    socket.on('error', () => {
+      clientSubscriptions.delete(socket);
+    });
   });
 
   derivWs.onTick((tick) => {
     evaluateSmartAlertsForTick(tick).catch(() => {});
-    const payload = JSON.stringify({ type: 'tick', tick });
+    const isPulse = tick.source !== 'deriv_ws';
+    const nowMs = Date.now();
+    let payload: string | null = null;
     for (const [sock, state] of clientSubscriptions.entries()) {
-      if (!state.hidden && state.symbols.has(tick.symbol)) {
-        sendWsTracked(sock, 'tick', payload);
+      if (state.hidden || !state.symbols.has(tick.symbol)) continue;
+      // Suppress unchanged non-Deriv pulse quotes and rate-limit fallback pulses per client
+      if (isPulse) {
+        if (state.lastSentQuote.get(tick.symbol) === tick.quote) {
+          bandwidthMonitor.recordWsSuppressed(1);
+          continue;
+        }
+        const lastMs = state.lastPulseSentMs.get(tick.symbol) || 0;
+        if (nowMs - lastMs < 1200) {
+          bandwidthMonitor.recordWsSuppressed(1);
+          continue;
+        }
+        state.lastPulseSentMs.set(tick.symbol, nowMs);
       }
+      state.lastSentQuote.set(tick.symbol, tick.quote);
+      if (payload === null) {
+        payload = JSON.stringify({ type: 'tick', tick });
+      }
+      sendWsTracked(sock, 'tick', payload);
     }
   });
 
   derivWs.onExchangeTick((pairs) => {
-    const payload = buildCompactExchangePayload(pairs);
+    const payload = buildCompactExchangePayload(pairs, true);
+    if (!payload) return;
     for (const [sock, state] of clientSubscriptions.entries()) {
       if (!state.hidden && state.subscribedExchange && !state.isQuantumHost) {
         sendWsTracked(sock, 'exchange_ticks', payload);
@@ -853,8 +1008,16 @@ async function bootstrapServer() {
 
   derivWs.onUserEvent((targetUserId, event, data) => {
     const payload = JSON.stringify({ type: event, data });
+    const evtData = data as Record<string, unknown> | null | undefined;
+    const evtSymbol = evtData && typeof evtData.symbol === 'string' ? evtData.symbol : '';
     for (const [sock, state] of clientSubscriptions.entries()) {
       if (state.userId === targetUserId) {
+        if (event === 'order_opened' && evtSymbol) {
+          state.orderSymbols.add(evtSymbol);
+          state.symbols.add(evtSymbol);
+        } else if (event === 'order_closed' && evtSymbol) {
+          state.orderSymbols.delete(evtSymbol);
+        }
         sendWsTracked(sock, event, payload);
       }
     }
