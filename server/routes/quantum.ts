@@ -350,57 +350,6 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
   }
 
   const devCheck = await resolveVerifiedDevice(req);
-
-  // Strict Device-Bound Authentication Gate (matches Admin Console login — Super Admin owner bypasses)
-  if (!profile.isSuperAdmin) {
-    if (!devCheck.ok || !devCheck.device) {
-      await execute(
-        'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
-        [cleanEmail, ip, `blocked_unverified_device:${devCheck.reason}`]
-      );
-      await logDeviceActivity({
-        deviceId: devCheck.device?.id ?? null,
-        adminUserId: user.id,
-        actorAdminId: user.id,
-        eventType: 'quantum_blocked_login_unverified_device',
-        ipAddress: ip,
-        userAgent: ua,
-        details: { reason: devCheck.reason, email: cleanEmail },
-      }).catch(() => {});
-
-      const isRevoked = devCheck.reason === 'device_revoked_or_inactive';
-      res.status(403).json({
-        error: isRevoked
-          ? 'Unverified device. Access denied.'
-          : 'Unverified device. Please enroll this device before signing in.',
-        code: isRevoked ? 'DEVICE_REVOKED' : 'DEVICE_UNAUTHORIZED',
-        deviceReason: isRevoked ? 'unverified' : 'unverified',
-      });
-      return;
-    }
-
-    if (!profile.assignedDeviceIds.includes(devCheck.device.id)) {
-      await execute(
-        'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
-        [cleanEmail, ip, 'blocked_unassigned_device']
-      );
-      await logDeviceActivity({
-        deviceId: devCheck.device.id,
-        adminUserId: user.id,
-        actorAdminId: user.id,
-        eventType: 'quantum_blocked_login_unassigned_device',
-        ipAddress: ip,
-        userAgent: ua,
-        details: { deviceUid: devCheck.device.device_uid, email: cleanEmail },
-      }).catch(() => {});
-      res.status(403).json({
-        error: 'Unverified device for this account.',
-        code: 'DEVICE_NOT_ASSIGNED',
-      });
-      return;
-    }
-  }
-
   const boundDeviceId = devCheck.ok && devCheck.device ? devCheck.device.id : null;
 
   await execute('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user.id]);
@@ -422,7 +371,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
 
   await execute(
     'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, TRUE, $3)',
-    [cleanEmail, ip, boundDeviceId ? `authenticated_dev_${boundDeviceId}` : 'authenticated_super_admin']
+    [cleanEmail, ip, boundDeviceId ? `authenticated_dev_${boundDeviceId}` : 'authenticated']
   );
 
   const jti = await createQuantumSessionRecord({

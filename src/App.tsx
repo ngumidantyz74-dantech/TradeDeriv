@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
-import { Laptop, KeyRound, ShieldCheck, Lock } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/AppShell';
 import { DerivCircleLoader } from './components/DerivLoadingModal';
@@ -60,19 +60,6 @@ const isQuantumPath = () => {
   );
 };
 
-interface QuantumDeviceStatus {
-  verified: boolean;
-  device: {
-    id: number;
-    device_uid: string;
-    device_name: string;
-    device_type: string;
-    platform: string;
-    verification_status: string;
-  } | null;
-  authorizedOrigin?: string | null;
-}
-
 const StandaloneQuantumLogin: React.FC<{
   onAuthenticated: (deviceUid: string | null, billing?: any) => void;
   initialNotice?: { msg: string; type: 'ok' | 'err' } | null;
@@ -82,45 +69,6 @@ const StandaloneQuantumLogin: React.FC<{
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ msg: string; type: 'ok' | 'err' } | null>(initialNotice);
-
-  const [deviceStatus, setDeviceStatus] = useState<QuantumDeviceStatus>({
-    verified: false,
-    device: null,
-    authorizedOrigin: null,
-  });
-  const [enrollOpen, setEnrollOpen] = useState(false);
-  const [enrollToken, setEnrollToken] = useState('');
-  const [enrollLabel, setEnrollLabel] = useState('');
-  const [enrollNeedsCreds, setEnrollNeedsCreds] = useState(false);
-  const [enrollEmail, setEnrollEmail] = useState('');
-  const [enrollPassword, setEnrollPassword] = useState('');
-  const [enrollBusy, setEnrollBusy] = useState(false);
-
-  const refreshDeviceStatus = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/quantum/devices/status', {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      });
-      if (!resp.ok) return;
-      const data = (await resp.json().catch(() => null)) as QuantumDeviceStatus | null;
-      if (data) {
-        setDeviceStatus({
-          verified: Boolean(data.verified),
-          device: data.device || null,
-          authorizedOrigin: data.authorizedOrigin || null,
-        });
-      }
-    } catch {
-      // keep default unverified state silently
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshDeviceStatus();
-  }, [refreshDeviceStatus]);
 
   useEffect(() => {
     if (initialNotice) setNotice(initialNotice);
@@ -146,9 +94,6 @@ const StandaloneQuantumLogin: React.FC<{
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.user) {
-        if (data?.code === 'DEVICE_UNAUTHORIZED' || data?.code === 'DEVICE_REVOKED') {
-          setEnrollOpen(true);
-        }
         setNotice({ msg: data?.error || `Authentication failed (${resp.status})`, type: 'err' });
         return;
       }
@@ -162,58 +107,7 @@ const StandaloneQuantumLogin: React.FC<{
     }
   };
 
-  const handleEnrollDevice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setEnrollBusy(true);
-    setNotice(null);
-    try {
-      const payload: Record<string, string> = {
-        enrollmentToken: enrollToken.trim(),
-        deviceLabel: enrollLabel.trim(),
-        platform: typeof navigator !== 'undefined' ? navigator.platform || 'web' : 'web',
-      };
-      if (enrollNeedsCreds || (enrollEmail.trim() && enrollPassword)) {
-        payload.email = enrollEmail.trim();
-        payload.password = enrollPassword;
-      }
-      const resp = await fetch('/api/quantum/devices/enroll', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        if (data?.code === 'REENROLL_CREDENTIALS_REQUIRED') {
-          setEnrollNeedsCreds(true);
-        }
-        setNotice({ msg: data?.error || `Enrollment failed (${resp.status})`, type: 'err' });
-        return;
-      }
-      setEnrollToken('');
-      setEnrollLabel('');
-      setEnrollEmail('');
-      setEnrollPassword('');
-      setEnrollNeedsCreds(false);
-      setEnrollOpen(false);
-      await refreshDeviceStatus();
-      setNotice({
-        msg: `Device ${data?.device?.device_uid || ''} cryptographically enrolled. You may now sign in.`,
-        type: 'ok',
-      });
-    } catch {
-      setNotice({ msg: 'Unable to complete device enrollment. Try again.', type: 'err' });
-    } finally {
-      setEnrollBusy(false);
-    }
-  };
-
-  const verifiedOrigin =
-    deviceStatus.authorizedOrigin || (typeof window !== 'undefined' ? window.location.host : '');
+  const verifiedOrigin = typeof window !== 'undefined' ? window.location.host : '';
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-white flex items-center justify-center p-4">
@@ -231,18 +125,9 @@ const StandaloneQuantumLogin: React.FC<{
               <h1 className="font-display text-xl font-bold leading-tight text-white truncate">
                 DQI Analyser
               </h1>
-              <p className="text-xs text-[#94A3B8]">Device-Bound Security Gateway</p>
+              <p className="text-xs text-[#94A3B8]">Secure Account Sign-In</p>
             </div>
           </div>
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold shrink-0 ${
-              deviceStatus.verified
-                ? 'bg-[#00A878]/15 border-[#00A878]/30 text-[#34D399]'
-                : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-            }`}
-          >
-            <Lock className="w-3 h-3" /> {deviceStatus.verified ? 'Verified' : 'Unverified'}
-          </span>
         </div>
 
         <div className="px-3 py-2 rounded-xl bg-[#0D1118] border border-[#1F2636] flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
@@ -264,26 +149,6 @@ const StandaloneQuantumLogin: React.FC<{
             {notice.msg}
           </div>
         )}
-
-        <div className="px-3 py-2.5 rounded-xl bg-[#0D1118] border border-[#262E3F] flex items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-2 min-w-0">
-            <Laptop
-              className={`w-3.5 h-3.5 shrink-0 ${
-                deviceStatus.verified ? 'text-[#00A878]' : 'text-amber-400'
-              }`}
-            />
-            <span className="truncate text-[#CBD5E1] font-semibold">
-              {deviceStatus.verified ? 'Verified' : 'Unverified'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setEnrollOpen((v) => !v)}
-            className="text-[11px] font-bold text-[#FF444F] hover:underline shrink-0 cursor-pointer"
-          >
-            {enrollOpen ? 'Hide' : deviceStatus.verified ? 'Re-Enroll' : 'Enroll Device'}
-          </button>
-        </div>
 
         <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div>
@@ -324,72 +189,6 @@ const StandaloneQuantumLogin: React.FC<{
             {submitting ? 'Verifying Credentials...' : 'Sign In to DQI Analyser'}
           </button>
         </form>
-
-        {enrollOpen && (
-          <form
-            onSubmit={handleEnrollDevice}
-            autoComplete="off"
-            className="pt-4 border-t border-[#222938] space-y-3 text-xs"
-          >
-            <div className="flex items-center gap-2 font-bold text-[#E2E8F0]">
-              <KeyRound className="w-4 h-4 text-[#00A878]" />
-              <span>Device Verification / Enrollment</span>
-            </div>
-            <p className="text-[11px] text-[#94A3B8]">
-              Enter your one-time enrollment token to verify and bind this browser.
-            </p>
-            <input
-              type="text"
-              required
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="One-time token (tdv_enr_...)"
-              value={enrollToken}
-              onChange={(e) => setEnrollToken(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0D1118] border border-[#262E3F] text-white font-mono-num outline-none focus:border-[#10B981]"
-            />
-            <input
-              type="text"
-              autoComplete="off"
-              placeholder="Device Label (e.g. Quantum Ops Chrome)"
-              value={enrollLabel}
-              onChange={(e) => setEnrollLabel(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0D1118] border border-[#262E3F] text-white outline-none focus:border-[#10B981]"
-            />
-            {enrollNeedsCreds && (
-              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-                <p className="text-[11px] text-amber-300 font-semibold">
-                  Device replacement requires account email &amp; password verification:
-                </p>
-                <input
-                  type="email"
-                  required
-                  autoComplete="off"
-                  placeholder="Account Email"
-                  value={enrollEmail}
-                  onChange={(e) => setEnrollEmail(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-white"
-                />
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  placeholder="Account Password"
-                  value={enrollPassword}
-                  onChange={(e) => setEnrollPassword(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#0D1118] border border-[#262E3F] text-white"
-                />
-              </div>
-            )}
-            <button
-              type="submit"
-              disabled={enrollBusy}
-              className="w-full py-2.5 rounded-full bg-[#00A878] hover:bg-[#00966B] text-white font-bold cursor-pointer disabled:opacity-60 transition-colors"
-            >
-              {enrollBusy ? 'Verifying Credential...' : 'Verify & Enroll This Device'}
-            </button>
-          </form>
-        )}
       </div>
     </div>
   );

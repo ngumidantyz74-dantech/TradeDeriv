@@ -1292,8 +1292,6 @@ export const WithdrawSheet: React.FC<{
   const [mpesaLimits, setMpesaLimits] = useState<MpesaLimitsInfo | null>(null);
   const [limitsLoading, setLimitsLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [withdrawPromptOpen, setWithdrawPromptOpen] = useState(false);
-  const [withdrawPromptError, setWithdrawPromptError] = useState<string | null>(null);
   const [pendingTxId, setPendingTxId] = useState('');
   const [completedTxId, setCompletedTxId] = useState('');
   const [confirmationInfo, setConfirmationInfo] = useState<WithdrawConfirmationDetails | null>(null);
@@ -1340,8 +1338,6 @@ export const WithdrawSheet: React.FC<{
       setAmount('');
       setAmountKesInput('');
       setFormError(null);
-      setWithdrawPromptOpen(false);
-      setWithdrawPromptError(null);
       setPendingTxId('');
       setCompletedTxId('');
       setConfirmationInfo(null);
@@ -1370,8 +1366,6 @@ export const WithdrawSheet: React.FC<{
       setLimitsLoading(false);
       setCheckingLimits(false);
       setFormError(null);
-      setWithdrawPromptOpen(false);
-      setWithdrawPromptError(null);
       setPendingTxId('');
       setCompletedTxId('');
       setConfirmationInfo(null);
@@ -1497,8 +1491,6 @@ export const WithdrawSheet: React.FC<{
     setAmountKesInput('');
     setPhone(user?.phone || '');
     setFormError(null);
-    setWithdrawPromptOpen(false);
-    setWithdrawPromptError(null);
     setPendingTxId('');
     setCompletedTxId('');
     setStep('verify');
@@ -1646,21 +1638,7 @@ export const WithdrawSheet: React.FC<{
       }
     }
 
-    const generatedId = String(Math.floor(10000000 + Math.random() * 89999999));
-    setPendingTxId(generatedId);
-    setCompletedTxId('');
-    setWithdrawPromptError(null);
-    setStep('pending');
-    setWithdrawPromptOpen(true);
-  };
-
-  const handleConfirmWithdraw = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const num = Number(amount);
-    const activePhone = phone.trim();
     setSubmitting(true);
-    setWithdrawPromptError(null);
-    setFormError(null);
     try {
       const res = await apiFetch<{
         transaction?: { id?: number; reference_id?: string };
@@ -1684,7 +1662,7 @@ export const WithdrawSheet: React.FC<{
       await refreshAll();
       onCompleted?.();
       window.dispatchEvent(new CustomEvent('td:pending_withdrawals_updated'));
-      const traceId = res?.traceId || pendingTxId || String(Math.floor(10000000 + Math.random() * 89999999));
+      const traceId = res?.traceId || String(Math.floor(10000000 + Math.random() * 89999999));
       const fallbackAccId =
         String(user?.deriv_client_id || '').trim() || `CR${String(user?.id || 1).padStart(7, '0')}`;
       const nowIso = new Date().toISOString();
@@ -1701,14 +1679,12 @@ export const WithdrawSheet: React.FC<{
       });
       setPendingTxId(traceId);
       setCompletedTxId(traceId);
-      setWithdrawPromptOpen(false);
-      setWithdrawPromptError(null);
       setOtpDigits(['', '', '', '', '', '']);
       setHintCode('');
-      setStep('confirmation');
+      setStep('review-pending');
+      void loadPendingWithdrawals();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Withdrawal failed';
-      setWithdrawPromptError(msg);
       setFormError(msg);
       showToast(msg, 'error');
     } finally {
@@ -1789,7 +1765,6 @@ export const WithdrawSheet: React.FC<{
                         onClose();
                       }
                     } else if (step === 'pending') {
-                      setWithdrawPromptOpen(false);
                       setStep(completedTxId ? 'select' : 'form');
                     } else if (step === 'form') {
                       setStep('verify');
@@ -2029,7 +2004,7 @@ export const WithdrawSheet: React.FC<{
                     disabled={submitting || checkingLimits || !Number(amount)}
                     className="w-[220px] min-h-[44px] rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-[14px] shadow-sm cursor-pointer disabled:opacity-55"
                   >
-                    {checkingLimits ? 'Checking limits...' : 'Next'}
+                    {checkingLimits ? 'Checking limits...' : submitting ? 'Processing...' : 'Next'}
                   </button>
                 </div>
               </form>
@@ -2285,59 +2260,6 @@ export const WithdrawSheet: React.FC<{
             )}
           </div>
         </div>
-
-        {/* Exact Android SIM Toolkit Withdrawal Confirmation Prompt matching Screenshot_20261130-234916 */}
-        {withdrawPromptOpen && (
-          <div
-            className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-5"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!submitting) {
-                setWithdrawPromptOpen(false);
-                if (!completedTxId) setStep('form');
-              }
-            }}
-          >
-            <form
-              onSubmit={handleConfirmWithdraw}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[332px] rounded-[24px] bg-[#212329] text-[#F1F5F9] shadow-[0_24px_60px_-8px_rgba(0,0,0,0.85)] border border-white/[0.06] px-6 pt-5 pb-4 space-y-3.5"
-            >
-              <p className="text-[14.5px] font-normal leading-[1.4] text-[#ECEFF4]">
-                {isCryptoWithdraw
-                  ? `Do you want to withdraw ${Number(amount || 0).toFixed(2)} USD to your ${selectedMethod}?`
-                  : `Do you want to withdraw Kshs. ${Math.round(kshPayoutEstimate).toLocaleString('en-US')} (${Number(amount || 0).toFixed(2)} USD) to M-PESA ${phone.trim()}?`}
-              </p>
-
-              {withdrawPromptError && (
-                <p className="pt-0.5 text-[11.5px] font-semibold text-[#FCA5A5]">
-                  {withdrawPromptError}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-5 pt-2">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => {
-                    setWithdrawPromptOpen(false);
-                    if (!completedTxId) setStep('form');
-                  }}
-                  className="min-h-[38px] px-2 text-[13.5px] font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="min-h-[38px] px-2 text-[13.5px] font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer disabled:opacity-45"
-                >
-                  {submitting ? 'Sending...' : 'Send'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
       </div>
     );
   }

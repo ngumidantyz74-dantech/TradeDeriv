@@ -339,51 +339,20 @@ export async function validateQuantumSessionForRequest(req: Request): Promise<{
   }
 
   const devCheck = await resolveVerifiedDevice(req);
-  const reqIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
 
-  if (!profile.isSuperAdmin) {
-    if (!devCheck.ok || !devCheck.device) {
-      logDeviceActivity({
-        deviceId: devCheck.device?.id ?? null,
-        adminUserId: profile.userId,
-        eventType: 'quantum_blocked_unverified_device',
-        ipAddress: reqIp,
-        userAgent: String(req.headers['user-agent'] || ''),
-        details: { reason: devCheck.reason, path: req.originalUrl },
-      }).catch(() => {});
-      return {
-        ok: false,
-        status: 403,
-        code: 'DEVICE_UNAUTHORIZED',
-        error: 'Unauthorized or revoked device. Enroll this device before accessing Quantum Analyser.',
-      };
-    }
-
-    if (!profile.assignedDeviceIds.includes(devCheck.device.id)) {
-      logDeviceActivity({
-        deviceId: devCheck.device.id,
-        adminUserId: profile.userId,
-        eventType: 'quantum_blocked_unassigned_device',
-        ipAddress: reqIp,
-        userAgent: String(req.headers['user-agent'] || ''),
-        details: { path: req.originalUrl },
-      }).catch(() => {});
-      return {
-        ok: false,
-        status: 403,
-        code: 'DEVICE_NOT_ASSIGNED',
-        error: 'This device is not authorized for your Quantum Analyser account.',
-      };
-    }
-
-    if (sessionCheck.deviceId !== null && sessionCheck.deviceId !== devCheck.device.id) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'DEVICE_SESSION_MISMATCH',
-        error: 'Quantum session does not match the verified device credential.',
-      };
-    }
+  if (
+    !profile.isSuperAdmin &&
+    sessionCheck.deviceId !== null &&
+    devCheck.ok &&
+    devCheck.device &&
+    sessionCheck.deviceId !== devCheck.device.id
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'DEVICE_SESSION_MISMATCH',
+      error: 'Quantum session does not match the verified device credential.',
+    };
   }
 
   return {
