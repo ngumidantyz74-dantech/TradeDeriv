@@ -222,10 +222,16 @@ function getApprovedMainSiteHostSet(): Set<string> {
   return set;
 }
 
+function isAiStudioPreviewHost(hostname?: string | null): boolean {
+  const h = parseSingleHostname(hostname);
+  if (!h) return false;
+  return /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(h);
+}
+
 export function isMainSiteHost(hostname?: string | null): boolean {
   const h = parseSingleHostname(hostname);
   if (!h || isQuantumHost(h)) return false;
-  return getApprovedMainSiteHostSet().has(h);
+  return getApprovedMainSiteHostSet().has(h) || isAiStudioPreviewHost(h);
 }
 
 export function isApprovedRequestHost(hostname?: string | null, reqPath = '/'): boolean {

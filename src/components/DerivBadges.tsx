@@ -1,13 +1,44 @@
 import React from 'react';
 
-export const Mt5Badge: React.FC<{ variant: 'STD' | 'SWF' | 'GOLD' | 'FIN' | 'ZSP' | 'ZRS'; size?: 'sm' | 'md' | 'lg' }> = ({
-  variant,
-  size = 'md',
-}) => {
+export const Mt5Badge: React.FC<{
+  variant: 'STD' | 'SWF' | 'GOLD' | 'FIN' | 'ZSP' | 'ZRS';
+  size?: 'sm' | 'md' | 'lg';
+  slanted?: boolean;
+}> = ({ variant, size = 'md', slanted = false }) => {
   const dims =
-    size === 'sm' ? 'w-8 h-8 rounded-lg' : size === 'lg' ? 'w-14 h-14 rounded-2xl' : 'w-10 h-10 rounded-xl';
-  const mainText = size === 'sm' ? 'text-[10px]' : size === 'lg' ? 'text-[16px]' : 'text-[12px]';
-  const subText = size === 'sm' ? 'text-[6.5px]' : size === 'lg' ? 'text-[10px]' : 'text-[7.5px]';
+    size === 'sm'
+      ? slanted
+        ? 'w-[34px] h-[34px] rounded-[8px]'
+        : 'w-8 h-8 rounded-lg'
+      : size === 'lg'
+        ? 'w-14 h-14 rounded-2xl'
+        : slanted
+          ? 'w-[42px] h-[42px] rounded-[10px]'
+          : 'w-10 h-10 rounded-xl';
+  const mainText =
+    size === 'sm'
+      ? slanted
+        ? 'text-[10.5px] italic px-[2px]'
+        : 'text-[10px]'
+      : size === 'lg'
+        ? slanted
+          ? 'text-[17px] italic px-1'
+          : 'text-[16px]'
+        : slanted
+          ? 'text-[13px] italic px-[3px]'
+          : 'text-[12px]';
+  const subText =
+    size === 'sm'
+      ? slanted
+        ? 'text-[5.5px] py-[2px] tracking-[0.08em]'
+        : 'text-[6.5px] py-[2px] tracking-wider'
+      : size === 'lg'
+        ? slanted
+          ? 'text-[9px] py-[3.5px] tracking-[0.08em]'
+          : 'text-[10px] py-[2px] tracking-wider'
+        : slanted
+          ? 'text-[6.5px] py-[2.5px] tracking-[0.08em]'
+          : 'text-[7.5px] py-[2px] tracking-wider';
 
   const normalized = variant === 'ZSP' ? 'ZRS' : variant;
   const footerClass =
@@ -23,32 +54,56 @@ export const Mt5Badge: React.FC<{ variant: 'STD' | 'SWF' | 'GOLD' | 'FIN' | 'ZSP
 
   return (
     <div
-      className={`${dims} overflow-hidden flex flex-col shrink-0 shadow-xs border border-white/10 select-none`}
+      className={`${dims} ${slanted ? '-skew-x-[8deg]' : ''} overflow-hidden flex flex-col shrink-0 shadow-xs border border-white/10 select-none`}
       aria-hidden="true"
     >
       <div className="flex-1 bg-gradient-to-b from-[#3B76F6] to-[#1D4EBA] flex items-center justify-center">
         <span className={`font-display font-extrabold tracking-tight text-white leading-none ${mainText}`}>MT5</span>
       </div>
-      <div className={`py-[2px] flex items-center justify-center font-bold tracking-wider leading-none ${footerClass} ${subText}`}>
+      <div className={`flex items-center justify-center font-bold leading-none ${footerClass} ${subText}`}>
         {normalized}
       </div>
     </div>
   );
 };
 
-export const OptionsSquareBadge: React.FC<{ size?: 'sm' | 'md'; monochrome?: boolean }> = ({
+export const OptionsSquareBadge: React.FC<{ size?: 'sm' | 'md'; monochrome?: boolean; slanted?: boolean }> = ({
   size = 'md',
   monochrome = false,
+  slanted = false,
 }) => {
-  const dims = size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-10 h-10 rounded-xl';
+  const dims =
+    size === 'sm'
+      ? slanted
+        ? 'w-[34px] h-[34px] rounded-[8px]'
+        : 'w-8 h-8 rounded-lg'
+      : slanted
+        ? 'w-[42px] h-[42px] rounded-[10px]'
+        : 'w-10 h-10 rounded-xl';
+  const iconDims =
+    size === 'sm'
+      ? slanted
+        ? 'w-[18px] h-[18px]'
+        : 'w-5 h-5'
+      : slanted
+        ? 'w-[22px] h-[22px]'
+        : 'w-5 h-5';
   return (
     <div
-      className={`${dims} ${
+      className={`${dims} ${slanted ? '-skew-x-[8deg]' : ''} ${
         monochrome ? 'bg-[#353A47] text-white' : 'bg-[#FF444F] text-white'
       } flex items-center justify-center shrink-0 shadow-xs`}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <svg
+        viewBox="0 0 24 24"
+        className={iconDims}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={slanted ? '2.6' : '2.4'}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
         <path d="M7 17L17 7" />
         <path d="M11 7h6v6" />
         <path d="M13 17H7v-6" />
@@ -57,14 +112,23 @@ export const OptionsSquareBadge: React.FC<{ size?: 'sm' | 'md'; monochrome?: boo
   );
 };
 
-export const CTraderBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => {
-  const dims = size === 'sm' ? 'w-9 h-9 rounded-lg' : 'w-10 h-10 rounded-xl';
+export const CTraderBadge: React.FC<{ size?: 'sm' | 'md'; slanted?: boolean }> = ({ size = 'md', slanted = false }) => {
+  const dims =
+    size === 'sm'
+      ? slanted
+        ? 'w-[34px] h-[34px] rounded-[8px]'
+        : 'w-9 h-9 rounded-lg'
+      : slanted
+        ? 'w-[42px] h-[42px] rounded-[10px]'
+        : 'w-10 h-10 rounded-xl';
   return (
     <div
-      className={`${dims} bg-gradient-to-br from-[#FF4D58] to-[#D92D3A] text-white flex items-center justify-center shrink-0 shadow-sm`}
+      className={`${dims} ${slanted ? '-skew-x-[8deg]' : ''} bg-gradient-to-br from-[#FF4D58] to-[#D92D3A] text-white flex items-center justify-center shrink-0 shadow-sm`}
       aria-hidden="true"
     >
-      <span className="font-display font-extrabold italic text-[16px] tracking-tighter">cT</span>
+      <span className={`font-display font-extrabold italic tracking-tighter leading-none ${size === 'sm' && slanted ? 'text-[14px]' : 'text-[16px]'}`}>
+        cT
+      </span>
     </div>
   );
 };
@@ -185,23 +249,33 @@ export const MethodTileArtwork: React.FC<{ kind: 'dusupay' | 'payment_agent' | '
   );
 };
 
-export const TradingViewBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
+export const TradingViewBadge: React.FC<{ size?: 'sm' | 'md'; slanted?: boolean }> = ({ size = 'md', slanted = false }) => (
   <div
     className={`${
-      size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'
-    } bg-[#090B0E] border border-white/10 text-white flex flex-col items-center justify-center shrink-0`}
+      size === 'sm'
+        ? slanted
+          ? 'w-[34px] h-[34px] rounded-[8px] px-[2px] py-[2px]'
+          : 'w-8 h-8 rounded-lg'
+        : slanted
+          ? 'w-[40px] h-[40px] rounded-[10px] px-[3px] py-[3px]'
+          : 'w-9 h-9 rounded-xl'
+    } ${slanted ? '-skew-x-[8deg]' : ''} bg-[#090B0E] border border-white/10 text-white flex flex-col items-center justify-center shrink-0`}
     aria-hidden="true"
   >
-    <span className={`font-display font-black leading-none tracking-tighter ${size === 'sm' ? 'text-[10px]' : 'text-[11px]'}`}>
+    <span
+      className={`font-display font-black leading-none tracking-tighter ${
+        size === 'sm' ? (slanted ? 'text-[10.5px] italic' : 'text-[10px]') : slanted ? 'text-[12px] italic' : 'text-[11px]'
+      }`}
+    >
       TV
     </span>
-    <span className={`text-slate-300 leading-none mt-0.5 ${size === 'sm' ? 'text-[4.5px]' : 'text-[5px]'}`}>
+    <span className={`text-slate-300 leading-none mt-[2px] ${size === 'sm' ? (slanted ? 'text-[4px]' : 'text-[4.5px]') : 'text-[5px]'}`}>
       TradingView
     </span>
   </div>
 );
 
-export const MoreDotsBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => {
+export const MoreDotsBadge: React.FC<{ size?: 'sm' | 'md'; slanted?: boolean }> = ({ size = 'md', slanted = false }) => {
   const cells = [
     '#FF444F', '#FF444F', '#FFFFFF',
     '#FFFFFF', '#FF444F', '#FF444F',
@@ -210,8 +284,14 @@ export const MoreDotsBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' })
   return (
     <div
       className={`${
-        size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'
-      } bg-[#111318] flex items-center justify-center shrink-0`}
+        size === 'sm'
+          ? slanted
+            ? 'w-[34px] h-[34px] rounded-[8px] p-[5px]'
+            : 'w-8 h-8 rounded-lg'
+          : slanted
+            ? 'w-[40px] h-[40px] rounded-[10px] p-[6px]'
+            : 'w-9 h-9 rounded-xl'
+      } ${slanted ? '-skew-x-[8deg]' : ''} bg-[#111318] flex items-center justify-center shrink-0`}
       aria-hidden="true"
     >
       <div className={`grid grid-cols-3 ${size === 'sm' ? 'gap-[2.5px]' : 'gap-[3px]'}`}>
@@ -874,6 +954,7 @@ export const AiAnalysisGraphic: React.FC = () => {
 
   React.useEffect(() => {
     const id = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       stepRef.current += 1;
       const tick = stepRef.current;
       setCandles((prev) =>

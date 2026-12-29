@@ -154,7 +154,7 @@ export const PortfolioHub: React.FC = () => {
       } catch {
         // ignore transient poll failure
       }
-    }, 10000);
+    }, 20000);
     return () => clearInterval(timer);
   }, [pendingWithdrawals.length, loadPortfolioData, refreshAll]);
 

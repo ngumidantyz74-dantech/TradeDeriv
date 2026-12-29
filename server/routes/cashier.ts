@@ -824,7 +824,9 @@ router.post('/cashier/mpesa/preview', requireDb, requireAuth, async (req: AuthRe
     dailyLimitRemaining,
     currentDerivUsd,
     projectedDerivUsd,
-    pinRequired: Boolean(bridgeCfg.enabled && bridgeCfg.secret) || zuriPreview?.pinRequired !== false,
+    pinRequired: isWithdrawIntent
+      ? false
+      : Boolean(bridgeCfg.enabled && bridgeCfg.secret) || zuriPreview?.pinRequired !== false,
     bridgeReachable: limits.reachable,
   });
 });
@@ -1341,6 +1343,7 @@ function serializePendingWithdrawalRow(row: any) {
 }
 
 let pendingWithdrawalSweepRunning = false;
+let hasPendingWithdrawalsInDb = true;
 
 async function finalizeSinglePendingWithdrawal(txId: number): Promise<void> {
   if (!pool) return;
@@ -1690,7 +1693,7 @@ async function finalizeSinglePendingWithdrawal(txId: number): Promise<void> {
 
 export async function processDuePendingWithdrawals(onlyUserId?: number): Promise<void> {
   if (!pool) return;
-  if (!onlyUserId && pendingWithdrawalSweepRunning) return;
+  if (!onlyUserId && (!hasPendingWithdrawalsInDb || pendingWithdrawalSweepRunning)) return;
   if (!onlyUserId) pendingWithdrawalSweepRunning = true;
 
   try {
@@ -1718,6 +1721,18 @@ export async function processDuePendingWithdrawals(onlyUserId?: number): Promise
         console.error(`[PendingWithdrawal] Failed finalizing tx #${r.id}:`, err instanceof Error ? err.message : err);
       });
     }
+
+    if (!onlyUserId) {
+      const remaining = await queryOne<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM cashier_transactions
+           WHERE tx_type = 'withdrawal'
+             AND status IN ('pending', 'processing')
+             AND COALESCE((metadata_json::jsonb->>'pendingFlow')::boolean, FALSE) = TRUE
+         ) AS exists`
+      ).catch(() => ({ exists: true }));
+      hasPendingWithdrawalsInDb = Boolean(remaining?.exists);
+    }
   } finally {
     if (!onlyUserId) pendingWithdrawalSweepRunning = false;
   }
@@ -1728,7 +1743,7 @@ export function startPendingWithdrawalScheduler(): void {
   if (pendingWithdrawalSchedulerTimer) return;
   pendingWithdrawalSchedulerTimer = setInterval(() => {
     processDuePendingWithdrawals().catch(() => {});
-  }, 5000);
+  }, 15000);
   setTimeout(() => {
     processDuePendingWithdrawals().catch(() => {});
   }, 3000);
@@ -2136,6 +2151,7 @@ router.post('/cashier/withdraw', requireDb, requireAuth, async (req: AuthRequest
     client.release();
   }
 
+  hasPendingWithdrawalsInDb = true;
   invalidateAuthUserCache(req.user!.id);
   derivWs.emitUserEvent(req.user!.id, 'balance_updated', {
     mode,

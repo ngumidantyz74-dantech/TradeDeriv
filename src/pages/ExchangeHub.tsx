@@ -127,6 +127,7 @@ export const ExchangeHub: React.FC = () => {
   useEffect(() => {
     if (dxnPaused) return;
     const id = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       setDxnSlide((prev) => (prev + 1) % 3);
     }, 4200);
     return () => clearInterval(id);

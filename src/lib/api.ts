@@ -185,7 +185,15 @@ export function subscribeDerivTicksDirect(
 ): () => void {
   if (useMock) {
     let lastPrice = 1000;
+    let consecutiveFailures = 0;
+    let pausedUntil = 0;
     const timer = setInterval(async () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now < pausedUntil) {
+        onTick(lastPrice, Math.floor(now / 1000));
+        return;
+      }
       try {
         const res = await apiFetch<{ latestPrice: number }>(
           `/api/market/digit-analysis?symbol=${encodeURIComponent(symbol)}&count=20&mock=1`
@@ -193,11 +201,15 @@ export function subscribeDerivTicksDirect(
         if (res?.latestPrice) {
           lastPrice = Number(res.latestPrice);
         }
+        consecutiveFailures = 0;
       } catch {
+        consecutiveFailures += 1;
+        const backoffMs = Math.min(30000, 1500 * Math.pow(2, Math.min(4, consecutiveFailures)));
+        pausedUntil = Date.now() + backoffMs;
         lastPrice = Number((lastPrice + (Math.random() - 0.5) * 0.4).toFixed(2));
       }
       onTick(lastPrice, Math.floor(Date.now() / 1000));
-    }, 1400);
+    }, 1800);
     return () => clearInterval(timer);
   }
   let closed = false;
@@ -218,11 +230,18 @@ export function subscribeDerivTicksDirect(
           onTick(Number(msg.tick.quote), Number(msg.tick.epoch));
         }
       } catch {
+        // ignore malformed tick frames
+      }
+    };
+    ws.onerror = () => {
+      try {
+        ws?.close();
+      } catch {
         // ignore
       }
     };
   } catch {
-    // ignore
+    // ignore socket construction errors
   }
   return () => {
     closed = true;

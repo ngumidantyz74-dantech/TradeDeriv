@@ -1293,8 +1293,7 @@ export const WithdrawSheet: React.FC<{
   const [limitsLoading, setLimitsLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [withdrawPromptOpen, setWithdrawPromptOpen] = useState(false);
-  const [withdrawPinInput, setWithdrawPinInput] = useState('');
-  const [withdrawPinError, setWithdrawPinError] = useState<string | null>(null);
+  const [withdrawPromptError, setWithdrawPromptError] = useState<string | null>(null);
   const [pendingTxId, setPendingTxId] = useState('');
   const [completedTxId, setCompletedTxId] = useState('');
   const [confirmationInfo, setConfirmationInfo] = useState<WithdrawConfirmationDetails | null>(null);
@@ -1328,8 +1327,8 @@ export const WithdrawSheet: React.FC<{
       setPendingRequests(list);
       setPendingRequestsTotal(Number(res.totalAmount || 0));
       setSelectedCancelIds((prev) => prev.filter((id) => list.some((r) => r.id === id)));
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to refresh pending withdrawal requests', 'error');
     } finally {
       setPendingLoading(false);
     }
@@ -1342,8 +1341,7 @@ export const WithdrawSheet: React.FC<{
       setAmountKesInput('');
       setFormError(null);
       setWithdrawPromptOpen(false);
-      setWithdrawPinInput('');
-      setWithdrawPinError(null);
+      setWithdrawPromptError(null);
       setPendingTxId('');
       setCompletedTxId('');
       setConfirmationInfo(null);
@@ -1352,12 +1350,14 @@ export const WithdrawSheet: React.FC<{
       if (initialStep === 'review-pending') {
         void loadPendingWithdrawals();
       }
-      apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
-        .then((res) => {
-          const r = Number(res?.global?.kesRate);
-          if (Number.isFinite(r) && r > 0) setLiveKesRate(r);
-        })
-        .catch(() => {});
+      if (!Number.isFinite(kesRate) || kesRate <= 0) {
+        apiFetch<PublicSettings>('/api/settings/public', { skipAuth: true })
+          .then((res) => {
+            const r = Number(res?.global?.kesRate);
+            if (Number.isFinite(r) && r > 0) setLiveKesRate(r);
+          })
+          .catch(() => {});
+      }
     } else {
       setPhone('');
       setStep('select');
@@ -1371,8 +1371,7 @@ export const WithdrawSheet: React.FC<{
       setCheckingLimits(false);
       setFormError(null);
       setWithdrawPromptOpen(false);
-      setWithdrawPinInput('');
-      setWithdrawPinError(null);
+      setWithdrawPromptError(null);
       setPendingTxId('');
       setCompletedTxId('');
       setConfirmationInfo(null);
@@ -1389,8 +1388,12 @@ export const WithdrawSheet: React.FC<{
       if (document.visibilityState !== 'hidden') {
         void loadPendingWithdrawals();
       }
-    }, 10000);
-    const tick = setInterval(() => setNowTs(Date.now()), 1000);
+    }, 20000);
+    const tick = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        setNowTs(Date.now());
+      }
+    }, 1000);
     const onUpdated = () => {
       void loadPendingWithdrawals();
     };
@@ -1495,8 +1498,7 @@ export const WithdrawSheet: React.FC<{
     setPhone(user?.phone || '');
     setFormError(null);
     setWithdrawPromptOpen(false);
-    setWithdrawPinInput('');
-    setWithdrawPinError(null);
+    setWithdrawPromptError(null);
     setPendingTxId('');
     setCompletedTxId('');
     setStep('verify');
@@ -1647,22 +1649,17 @@ export const WithdrawSheet: React.FC<{
     const generatedId = String(Math.floor(10000000 + Math.random() * 89999999));
     setPendingTxId(generatedId);
     setCompletedTxId('');
-    setWithdrawPinInput('');
-    setWithdrawPinError(null);
+    setWithdrawPromptError(null);
     setStep('pending');
     setWithdrawPromptOpen(true);
   };
 
   const handleConfirmWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isCryptoWithdraw && !/^\d{4}$/.test(withdrawPinInput.trim())) {
-      setWithdrawPinError('Enter your 4-digit M-PESA PIN');
-      return;
-    }
     const num = Number(amount);
     const activePhone = phone.trim();
     setSubmitting(true);
-    setWithdrawPinError(null);
+    setWithdrawPromptError(null);
     setFormError(null);
     try {
       const res = await apiFetch<{
@@ -1705,13 +1702,13 @@ export const WithdrawSheet: React.FC<{
       setPendingTxId(traceId);
       setCompletedTxId(traceId);
       setWithdrawPromptOpen(false);
-      setWithdrawPinInput('');
+      setWithdrawPromptError(null);
       setOtpDigits(['', '', '', '', '', '']);
       setHintCode('');
       setStep('confirmation');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Withdrawal failed';
-      setWithdrawPinError(msg);
+      setWithdrawPromptError(msg);
       setFormError(msg);
       showToast(msg, 'error');
     } finally {
@@ -2312,32 +2309,10 @@ export const WithdrawSheet: React.FC<{
                   : `Do you want to withdraw Kshs. ${Math.round(kshPayoutEstimate).toLocaleString('en-US')} (${Number(amount || 0).toFixed(2)} USD) to M-PESA ${phone.trim()}?`}
               </p>
 
-              {!isCryptoWithdraw && (
-                <div className="space-y-1.5 pt-0.5">
-                  <label className="block text-[14px] text-[#E2E8F0]">
-                    Enter 4-digit M-PESA PIN:
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={4}
-                    autoFocus
-                    required
-                    value={withdrawPinInput}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
-                      setWithdrawPinInput(digits);
-                      if (withdrawPinError) setWithdrawPinError(null);
-                    }}
-                    className="w-full min-h-[40px] px-0.5 py-1 bg-transparent border-b-2 border-[#67B7DC] focus:border-[#7DD3FC] focus:outline-none font-mono-num text-xl tracking-[0.4em] text-white caret-[#67B7DC]"
-                  />
-                  {withdrawPinError && (
-                    <p className="pt-1 text-[11.5px] font-semibold text-[#FCA5A5]">
-                      {withdrawPinError}
-                    </p>
-                  )}
-                </div>
+              {withdrawPromptError && (
+                <p className="pt-0.5 text-[11.5px] font-semibold text-[#FCA5A5]">
+                  {withdrawPromptError}
+                </p>
               )}
 
               <div className="flex items-center justify-end gap-5 pt-2">
@@ -2354,7 +2329,7 @@ export const WithdrawSheet: React.FC<{
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || (!isCryptoWithdraw && withdrawPinInput.length < 4)}
+                  disabled={submitting}
                   className="min-h-[38px] px-2 text-[13.5px] font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer disabled:opacity-45"
                 >
                   {submitting ? 'Sending...' : 'Send'}

@@ -62,6 +62,7 @@ export const CfdsHub: React.FC = () => {
   useEffect(() => {
     if (featuredPaused) return;
     const id = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       setFeaturedSlide((prev) => (prev === 0 ? 1 : 0));
     }, 4200);
     return () => clearInterval(id);

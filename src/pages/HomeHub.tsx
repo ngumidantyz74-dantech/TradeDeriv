@@ -85,20 +85,28 @@ const PROMO_SLIDES: PromoSlide[] = [
   },
 ];
 
-const DxnSquareBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
+const DxnSquareBadge: React.FC<{ size?: 'sm' | 'md'; slanted?: boolean }> = ({ size = 'md', slanted = false }) => (
   <div
     className={`${
-      size === 'sm' ? 'w-8 h-8 rounded-lg text-[10px]' : 'w-10 h-10 rounded-xl text-[11px]'
-    } bg-[#FF444F] text-white font-display font-black tracking-tighter flex items-center justify-center shrink-0 shadow-xs`}
+      size === 'sm'
+        ? slanted
+          ? 'w-[34px] h-[34px] rounded-[8px] text-[10px] px-[2px]'
+          : 'w-8 h-8 rounded-lg text-[10px]'
+        : slanted
+          ? 'w-[42px] h-[42px] rounded-[10px] text-[11.5px] px-[3px]'
+          : 'w-10 h-10 rounded-xl text-[11px]'
+    } ${slanted ? '-skew-x-[8deg]' : ''} bg-[#FF444F] text-white font-display font-black italic tracking-tighter flex items-center justify-center shrink-0 shadow-xs`}
     aria-hidden="true"
   >
     DXN
   </div>
 );
 
-const P2PSquareBadge: React.FC = () => (
+const P2PSquareBadge: React.FC<{ slanted?: boolean }> = ({ slanted = false }) => (
   <div
-    className="w-8 h-8 rounded-lg bg-[#FF444F] text-white font-display font-black text-[9px] flex items-center justify-center shrink-0 shadow-xs"
+    className={`${
+      slanted ? 'w-[34px] h-[34px] rounded-[8px] text-[9.5px] px-[2px] -skew-x-[8deg]' : 'w-8 h-8 rounded-lg text-[9px]'
+    } bg-[#FF444F] text-white font-display font-black italic flex items-center justify-center shrink-0 shadow-xs`}
     aria-hidden="true"
   >
     P2P
@@ -209,6 +217,11 @@ export const HomeHub: React.FC = () => {
     let lastTs = performance.now();
 
     const step = (now: number) => {
+      if (document.visibilityState === 'hidden') {
+        lastTs = now;
+        rafId = requestAnimationFrame(step);
+        return;
+      }
       const delta = Math.max(0, now - lastTs);
       lastTs = now;
       promoElapsedRef.current += delta;
@@ -486,13 +499,13 @@ export const HomeHub: React.FC = () => {
             >
               <div className="mb-3">
                 {card.badgeType === 'DXN' ? (
-                  <DxnSquareBadge />
+                  <DxnSquareBadge slanted />
                 ) : card.badgeType === 'OPTIONS' ? (
-                  <OptionsSquareBadge />
+                  <OptionsSquareBadge slanted />
                 ) : card.badgeType === 'CT' ? (
-                  <CTraderBadge />
+                  <CTraderBadge slanted />
                 ) : (
-                  <Mt5Badge variant={card.variant} />
+                  <Mt5Badge variant={card.variant} slanted />
                 )}
               </div>
               <p className="text-[0.8125rem] font-medium text-[#374151] dark:text-[#E2E6ED] truncate">{card.title}</p>
@@ -736,32 +749,32 @@ export const HomeHub: React.FC = () => {
             {
               label: 'Exchange',
               isNew: true,
-              badge: <DxnSquareBadge size="sm" />,
+              badge: <DxnSquareBadge size="sm" slanted />,
               action: () => setActiveTab('exchange'),
             },
             {
               label: 'Options',
-              badge: <OptionsSquareBadge size="sm" />,
+              badge: <OptionsSquareBadge size="sm" slanted />,
               action: () => setActiveTab('options'),
             },
             {
               label: 'TradingView',
-              badge: <TradingViewBadge size="sm" />,
+              badge: <TradingViewBadge size="sm" slanted />,
               action: () => setActiveTab('mt5-tv'),
             },
             {
               label: 'Swap-Free',
-              badge: <Mt5Badge variant="SWF" size="sm" />,
+              badge: <Mt5Badge variant="SWF" size="sm" slanted />,
               action: () => setActiveTab('cfds'),
             },
             {
               label: 'P2P',
-              badge: <P2PSquareBadge />,
+              badge: <P2PSquareBadge slanted />,
               action: () => setDepositOpen(true),
             },
             {
               label: 'More',
-              badge: <MoreDotsBadge size="sm" />,
+              badge: <MoreDotsBadge size="sm" slanted />,
               action: () => setMoreOpen(true),
             },
           ].map((tile) => (
