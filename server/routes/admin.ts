@@ -5,6 +5,7 @@ import {
   execute,
   withTransaction,
   requireDb,
+  requireCoreDb,
   checkDatabaseHealth,
   getSetting,
   setSetting,
@@ -289,7 +290,7 @@ router.post('/admin/bootstrap', requireDb, async (req, res) => {
   });
 });
 
-router.post('/admin/login', requireDb, async (req, res) => {
+router.post('/admin/login', requireCoreDb, async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) {
     res.status(400).json({ error: 'Email and password are required' });
@@ -337,7 +338,7 @@ router.post('/admin/login', requireDb, async (req, res) => {
   }
 
   const user = await queryOne<any>(
-    "SELECT id, email, full_name, role, status, admin_role_id, password_hash FROM users WHERE email = $1 AND role IN ('admin', 'owner')",
+    "SELECT id, email, full_name, role, status, admin_role_id, password_hash FROM users WHERE LOWER(TRIM(email)) = $1 AND role IN ('admin', 'owner')",
     [cleanEmail]
   );
   if (!user) {

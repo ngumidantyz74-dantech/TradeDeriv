@@ -160,6 +160,11 @@ ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS redeemed_by_key_id TEXT;
 ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
 ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS revoke_reason TEXT;
 
+-- Safely backfill NULL/blank metat5_accounts.status without overriding existing values
+UPDATE metat5_accounts
+SET status = 'active'
+WHERE status IS NULL OR BTRIM(status) = '';
+
 -- Safely backfill metat5_sso_tickets.status from legacy timestamp columns when present
 DO $$
 BEGIN
@@ -167,33 +172,47 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'revoked_at'
   ) THEN
-    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''revoked'' WHERE status = ''issued'' AND revoked_at IS NOT NULL';
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''revoked'' WHERE (status IS NULL OR BTRIM(status) = '''' OR status = ''issued'') AND revoked_at IS NOT NULL';
   END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'redeemed_at'
   ) THEN
-    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE status = ''issued'' AND redeemed_at IS NOT NULL';
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE (status IS NULL OR BTRIM(status) = '''' OR status = ''issued'') AND redeemed_at IS NOT NULL';
   END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'consumed_at'
   ) THEN
-    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE status = ''issued'' AND consumed_at IS NOT NULL';
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE (status IS NULL OR BTRIM(status) = '''' OR status = ''issued'') AND consumed_at IS NOT NULL';
   END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'expires_at'
   ) THEN
-    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''expired'' WHERE status = ''issued'' AND expires_at IS NOT NULL AND expires_at < NOW()';
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''expired'' WHERE (status IS NULL OR BTRIM(status) = '''' OR status = ''issued'') AND expires_at IS NOT NULL AND expires_at < NOW()';
   END IF;
+  UPDATE metat5_sso_tickets
+  SET status = 'issued'
+  WHERE status IS NULL OR BTRIM(status) = '';
 END $$;
 
+ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS metat5_account_id INTEGER;
+ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS user_id INTEGER;
 ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
 ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS request_fingerprint TEXT;
-ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'matched';
+ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS metat5_account_id INTEGER;
+ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS status TEXT;
 ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS reference_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS details_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+UPDATE metat5_reconciliations
+SET status = CASE
+  WHEN COALESCE(drift_amount, 0) <> 0 OR COALESCE(ledger_drift_amount, 0) <> 0 THEN 'drift_detected'
+  ELSE 'matched'
+END
+WHERE status IS NULL OR BTRIM(status) = '';
+ALTER TABLE metat5_reconciliations ALTER COLUMN status SET DEFAULT 'matched';
+ALTER TABLE metat5_reconciliations ALTER COLUMN status SET NOT NULL;
 ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'legacy_event';
 ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS user_id INTEGER;
 ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;

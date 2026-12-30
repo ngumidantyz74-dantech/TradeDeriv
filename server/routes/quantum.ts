@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { query, queryOne, execute, requireDb, logAdminAction } from '../db.ts';
+import { query, queryOne, execute, requireDb, requireCoreDb, logAdminAction } from '../db.ts';
 import { config, resolveValidatedRequestHost } from '../config.ts';
 import { randomId } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
@@ -129,7 +129,7 @@ router.post('/quantum/devices/enroll', requireDb, async (req: AuthRequest, res) 
     }
     const cleanEmail = String(email).trim().toLowerCase();
     const acct = await queryOne<{ id: number; role: string; status: string; password_hash: string }>(
-      'SELECT id, role, status, password_hash FROM users WHERE email = $1',
+      'SELECT id, role, status, password_hash FROM users WHERE LOWER(TRIM(email)) = $1',
       [cleanEmail]
     );
     if (!acct || acct.status !== 'active') {
@@ -212,7 +212,7 @@ router.post('/quantum/devices/enroll', requireDb, async (req: AuthRequest, res) 
   res.json({ ok: true, device: updated });
 });
 
-router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
+router.post('/quantum/auth/login', requireCoreDb, async (req: AuthRequest, res) => {
   if (!passesCsrfOriginCheck(req)) {
     res.status(403).json({ error: 'Cross-site request validation failed.', code: 'CSRF_ORIGIN_MISMATCH' });
     return;
@@ -274,7 +274,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
             COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
             COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
             COALESCE(quantum_suspended, FALSE) AS quantum_suspended
-     FROM users WHERE email = $1`,
+     FROM users WHERE LOWER(TRIM(email)) = $1`,
     [cleanEmail]
   );
   if (!user) {

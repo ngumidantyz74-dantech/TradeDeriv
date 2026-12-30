@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
+import bcrypt from 'bcryptjs';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-schema-compat-'));
 process.env.DATABASE_URL = '';
@@ -36,18 +38,33 @@ async function main() {
   assert.ok(pool, 'Embedded PGlite pool must initialize');
 
   // Seed a legacy schema simulating an older production Neon DB missing `status` columns
-  // on both core tables and pre-existing metat5_* tables, with existing users/orders/tickets.
+  // on both core tables and pre-existing metat5_* tables, AND pre-poison schema_migrations
+  // with 004 & 005 already recorded to verify that startup never short-circuits on stale metadata.
+  // Intentionally omit fresh_start_wipe_2026_12_02_v1 to verify existing users are never wiped.
   const activePass = 'StrongPass#2026!';
+  const legacyBcryptPass = 'LegacyBcrypt#2026!';
+  const newResetPass = 'UpdatedReset#2026!';
+  const rawResetToken = 'reset_tok_compat_test_001';
+  const resetTokenHash = crypto.createHash('sha256').update(rawResetToken).digest('hex');
+
   const activeHash = await hashPasswordArgon2id(activePass);
+  const bcryptHash = await bcrypt.hash(legacyBcryptPass, 4);
 
   await pool.query(`
+    CREATE TABLE schema_migrations (
+      version TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    INSERT INTO schema_migrations (version) VALUES
+      ('004_metat5_integration.sql'),
+      ('005_metat5_broker_engine.sql');
+
     CREATE TABLE application_settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     INSERT INTO application_settings (key, value_json) VALUES
-      ('fresh_start_wipe_2026_12_02_v1', '{"completedAt":"2026-12-02T00:00:00.000Z","version":1}'),
       ('fresh_session_revoke_quantum_auth_v1', '{"completedAt":"2026-12-02T00:00:00.000Z","cutoffEpoch":1}');
 
     -- Legacy users table missing status column
@@ -64,6 +81,9 @@ async function main() {
       preferred_language TEXT NOT NULL DEFAULT 'EN',
       display_theme TEXT NOT NULL DEFAULT 'light',
       virtual_workspace_balance DOUBLE PRECISION NOT NULL DEFAULT 10000.00,
+      deactivated_at TIMESTAMPTZ,
+      quantum_suspended BOOLEAN NOT NULL DEFAULT FALSE,
+      reset_token TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -94,7 +114,29 @@ async function main() {
       stake DOUBLE PRECISION NOT NULL DEFAULT 10.00,
       entry_price DOUBLE PRECISION NOT NULL DEFAULT 100.00,
       current_price DOUBLE PRECISION NOT NULL DEFAULT 100.00,
-      opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      closed_at TIMESTAMPTZ
+    );
+
+    -- Legacy cashier_transactions missing status column
+    CREATE TABLE cashier_transactions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      amount DOUBLE PRECISION NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      method TEXT NOT NULL DEFAULT 'mpesa',
+      reference TEXT NOT NULL UNIQUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy email_logs missing status column
+    CREATE TABLE email_logs (
+      id SERIAL PRIMARY KEY,
+      recipient TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      template TEXT NOT NULL DEFAULT 'notification',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
     -- Legacy smart_alerts missing status column
@@ -103,6 +145,34 @@ async function main() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       symbol TEXT NOT NULL,
       message TEXT NOT NULL,
+      triggered_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy administrators missing status column
+    CREATE TABLE administrators (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy admin_sessions missing status column
+    CREATE TABLE admin_sessions (
+      id SERIAL PRIMARY KEY,
+      admin_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_jti TEXT NOT NULL UNIQUE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy quantum_sessions missing status column
+    CREATE TABLE quantum_sessions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_jti TEXT NOT NULL UNIQUE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
@@ -112,6 +182,7 @@ async function main() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       symbol TEXT NOT NULL,
       started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      stopped_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
@@ -121,6 +192,8 @@ async function main() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       symbol TEXT NOT NULL,
       max_trades INTEGER NOT NULL DEFAULT 3,
+      stop_reason TEXT,
+      completed_at TIMESTAMPTZ,
       started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -134,7 +207,7 @@ async function main() {
       allocated_balance NUMERIC(18, 2) NOT NULL DEFAULT 250.50
     );
 
-    -- Legacy metat5_sso_tickets missing status & issued_at columns (prime suspect for 004:129 error!)
+    -- Legacy metat5_sso_tickets missing status & issued_at columns
     CREATE TABLE metat5_sso_tickets (
       id SERIAL PRIMARY KEY,
       ticket_id TEXT NOT NULL UNIQUE,
@@ -145,12 +218,57 @@ async function main() {
       redeemed_at TIMESTAMPTZ,
       revoked_at TIMESTAMPTZ
     );
+
+    -- Legacy metat5_reconciliations missing status column
+    CREATE TABLE metat5_reconciliations (
+      id SERIAL PRIMARY KEY,
+      reconciliation_id TEXT NOT NULL UNIQUE,
+      drift_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+      ledger_drift_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy metat5_orders missing status column
+    CREATE TABLE metat5_orders (
+      id SERIAL PRIMARY KEY,
+      order_id TEXT NOT NULL UNIQUE,
+      metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL DEFAULT '1HZ100V',
+      volume NUMERIC(18, 4) NOT NULL DEFAULT 0.1000,
+      filled_at TIMESTAMPTZ,
+      cancelled_at TIMESTAMPTZ,
+      rejection_reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Legacy metat5_positions missing status column
+    CREATE TABLE metat5_positions (
+      id SERIAL PRIMARY KEY,
+      position_id TEXT NOT NULL UNIQUE,
+      metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL DEFAULT '1HZ100V',
+      open_volume NUMERIC(18, 4) NOT NULL DEFAULT 0.1000,
+      closed_at TIMESTAMPTZ,
+      opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 
   const activeUserRes = await pool.query<{ id: number }>(
+    `INSERT INTO users (email, password_hash, full_name, virtual_workspace_balance, reset_token)
+     VALUES ($1, $2, 'Legacy Active Trader', 12345.67, $3) RETURNING id`,
+    ['legacy.active@example.com', activeHash, resetTokenHash]
+  );
+  const bcryptUserRes = await pool.query<{ id: number }>(
     `INSERT INTO users (email, password_hash, full_name, virtual_workspace_balance)
-     VALUES ($1, $2, 'Legacy Active Trader', 12345.67) RETURNING id`,
-    ['legacy.active@example.com', activeHash]
+     VALUES ($1, $2, 'Legacy Bcrypt Trader', 5432.10) RETURNING id`,
+    ['legacy.bcrypt@example.com', bcryptHash]
+  );
+  const deactivatedUserRes = await pool.query<{ id: number }>(
+    `INSERT INTO users (email, password_hash, full_name, deactivated_at)
+     VALUES ($1, $2, 'Legacy Deactivated Trader', NOW() - INTERVAL '1 day') RETURNING id`,
+    ['legacy.deactivated@example.com', activeHash]
   );
   const suspendedUserRes = await pool.query<{ id: number }>(
     `INSERT INTO users (email, password_hash, full_name)
@@ -162,11 +280,54 @@ async function main() {
      VALUES ($1, $2, 'Legacy Closed Trader') RETURNING id`,
     ['legacy.closed@example.com', activeHash]
   );
-  const activeUserId = activeUserRes.rows[0].id;
 
+  const activeUserId = activeUserRes.rows[0].id;
+  const deactivatedUserId = deactivatedUserRes.rows[0].id;
+
+  await pool.query(`INSERT INTO administrators (user_id) VALUES ($1)`, [deactivatedUserId]);
   await pool.query(
-    `INSERT INTO virtual_orders (user_id, symbol, side, stake) VALUES ($1, '1HZ100V', 'BUY', 25.00)`,
+    `INSERT INTO admin_sessions (admin_user_id, session_jti, expires_at, revoked_at) VALUES
+      ($1, 'adm_jti_revoked', NOW() + INTERVAL '1 hour', NOW() - INTERVAL '1 minute'),
+      ($1, 'adm_jti_active', NOW() + INTERVAL '1 hour', NULL)`,
     [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO quantum_sessions (user_id, session_jti, expires_at, revoked_at) VALUES
+      ($1, 'q_jti_expired', NOW() - INTERVAL '1 hour', NULL),
+      ($1, 'q_jti_active', NOW() + INTERVAL '1 hour', NULL)`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO virtual_orders (user_id, symbol, side, stake, closed_at) VALUES
+      ($1, '1HZ100V', 'BUY', 25.00, NULL),
+      ($1, 'R_75', 'SELL', 15.00, NOW() - INTERVAL '10 minutes')`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO cashier_transactions (user_id, type, amount, reference)
+     VALUES ($1, 'deposit', 500.00, 'TX-LEGACY-001')`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO smart_alerts (user_id, symbol, message, triggered_at) VALUES
+      ($1, '1HZ100V', 'Active alert', NULL),
+      ($1, 'R_50', 'Triggered alert', NOW() - INTERVAL '5 minutes')`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO analysis_sessions (user_id, symbol, stopped_at) VALUES
+      ($1, '1HZ100V', NULL),
+      ($1, 'R_75', NOW() - INTERVAL '2 minutes')`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO bot_execution_runs (run_id, user_id, symbol, stop_reason, completed_at) VALUES
+      ('run_active', $1, '1HZ100V', NULL, NULL),
+      ('run_done', $1, 'R_75', 'completed', NOW() - INTERVAL '3 minutes')`,
+    [activeUserId]
+  );
+  await pool.query(
+    `INSERT INTO email_logs (recipient, subject) VALUES ('legacy.active@example.com', 'Welcome')`
   );
 
   const acctRes = await pool.query<{ id: number }>(
@@ -185,8 +346,49 @@ async function main() {
     [activeUserId, acctId]
   );
 
-  await test('ensureDatabaseSchema upgrades legacy tables missing status without errors or data loss', async () => {
+  await pool.query(
+    `INSERT INTO metat5_reconciliations (reconciliation_id, drift_amount, ledger_drift_amount) VALUES
+      ('rec_ok', 0, 0),
+      ('rec_drift', 12.50, 0)`
+  );
+
+  await pool.query(
+    `INSERT INTO metat5_orders (order_id, metat5_account_id, user_id, filled_at, cancelled_at) VALUES
+      ('ord_pending', $1, $2, NULL, NULL),
+      ('ord_filled', $1, $2, NOW() - INTERVAL '2 minutes', NULL),
+      ('ord_cancelled', $1, $2, NULL, NOW() - INTERVAL '1 minute')`,
+    [acctId, activeUserId]
+  );
+
+  await pool.query(
+    `INSERT INTO metat5_positions (position_id, metat5_account_id, user_id, open_volume, closed_at) VALUES
+      ('pos_open', $1, $2, 0.2500, NULL),
+      ('pos_closed', $1, $2, 0.0000, NOW() - INTERVAL '1 minute')`,
+    [acctId, activeUserId]
+  );
+
+  await test('server/db.ts contains no duplicate metat5MigrationPath or brokerEngineMigrationPath declarations', () => {
+    const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
+    assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
+    assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 6);
+  });
+
+  await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
+    // Confirm the pre-repair failure matches production error 42703: column "status" does not exist
+    let preRepairErr: any = null;
+    try {
+      await pool.query(`SELECT status FROM users LIMIT 1`);
+    } catch (err) {
+      preRepairErr = err;
+    }
+    assert.equal(preRepairErr?.code, '42703');
+    assert.match(String(preRepairErr?.message), /column "status" does not exist/i);
+
     await db.ensureDatabaseSchema();
+
+    const userCount = await db.queryOne<{ c: number }>(`SELECT COUNT(*)::int AS c FROM users`);
+    assert.equal(userCount?.c, 5, 'Startup must never wipe existing users');
 
     const userRow = await db.queryOne<any>(
       `SELECT id, status, virtual_workspace_balance FROM users WHERE id = $1`,
@@ -195,12 +397,48 @@ async function main() {
     assert.equal(userRow.status, 'active');
     assert.equal(Number(userRow.virtual_workspace_balance), 12345.67);
 
-    const orderRow = await db.queryOne<any>(
-      `SELECT status, stake FROM virtual_orders WHERE user_id = $1`,
-      [activeUserId]
+    const deactivatedRow = await db.queryOne<any>(`SELECT status FROM users WHERE id = $1`, [deactivatedUserId]);
+    assert.equal(deactivatedRow.status, 'deactivated', 'deactivated_at must backfill status=deactivated');
+
+    const adminRow = await db.queryOne<any>(`SELECT status FROM administrators WHERE user_id = $1`, [deactivatedUserId]);
+    assert.equal(adminRow.status, 'deactivated', 'administrators.status must derive from users.status');
+
+    const adminSessions = await db.query<any>(`SELECT session_jti, status FROM admin_sessions ORDER BY session_jti`);
+    assert.deepEqual(
+      Object.fromEntries(adminSessions.map((r: any) => [r.session_jti, r.status])),
+      { adm_jti_active: 'active', adm_jti_revoked: 'revoked' }
     );
-    assert.equal(orderRow.status, 'OPEN');
-    assert.equal(Number(orderRow.stake), 25);
+
+    const quantumSessions = await db.query<any>(`SELECT session_jti, status FROM quantum_sessions ORDER BY session_jti`);
+    assert.deepEqual(
+      Object.fromEntries(quantumSessions.map((r: any) => [r.session_jti, r.status])),
+      { q_jti_active: 'active', q_jti_expired: 'expired' }
+    );
+
+    const orders = await db.query<any>(`SELECT symbol, status, stake FROM virtual_orders WHERE user_id = $1 ORDER BY symbol`, [activeUserId]);
+    const ordersBySym = Object.fromEntries(orders.map((o: any) => [o.symbol, o.status]));
+    assert.equal(ordersBySym['1HZ100V'], 'OPEN');
+    assert.equal(ordersBySym['R_75'], 'CLOSED');
+
+    const txRow = await db.queryOne<any>(`SELECT amount, status FROM cashier_transactions WHERE reference = 'TX-LEGACY-001'`);
+    assert.equal(Number(txRow.amount), 500);
+    assert.ok(txRow.status);
+
+    const alerts = await db.query<any>(`SELECT symbol, status FROM smart_alerts ORDER BY symbol`);
+    assert.deepEqual(
+      Object.fromEntries(alerts.map((a: any) => [a.symbol, a.status])),
+      { '1HZ100V': 'active', R_50: 'triggered' }
+    );
+
+    const analysis = await db.query<any>(`SELECT symbol, status FROM analysis_sessions ORDER BY symbol`);
+    assert.deepEqual(
+      Object.fromEntries(analysis.map((a: any) => [a.symbol, a.status])),
+      { '1HZ100V': 'ACTIVE', R_75: 'STOPPED' }
+    );
+
+    const botRuns = await db.query<any>(`SELECT run_id, status FROM bot_execution_runs ORDER BY run_id`);
+    assert.equal(botRuns.find((r: any) => r.run_id === 'run_active')?.status, 'RUNNING');
+    assert.equal(botRuns.find((r: any) => r.run_id === 'run_done')?.status, 'COMPLETED');
 
     const acctRow = await db.queryOne<any>(
       `SELECT status, allocated_balance FROM metat5_accounts WHERE id = $1`,
@@ -212,25 +450,103 @@ async function main() {
     const tickets = await db.query<any>(
       `SELECT ticket_id, status FROM metat5_sso_tickets ORDER BY ticket_id ASC`
     );
-    const byId = Object.fromEntries(tickets.map((t: any) => [t.ticket_id, t.status]));
-    assert.equal(byId.t_issued, 'issued');
-    assert.equal(byId.t_redeemed, 'redeemed');
-    assert.equal(byId.t_revoked, 'revoked');
-    assert.equal(byId.t_expired, 'expired');
-
-    const migrationRow = await db.queryOne<any>(
-      `SELECT version FROM schema_migrations WHERE version = '004_metat5_integration.sql'`
+    assert.deepEqual(
+      Object.fromEntries(tickets.map((t: any) => [t.ticket_id, t.status])),
+      { t_expired: 'expired', t_issued: 'issued', t_redeemed: 'redeemed', t_revoked: 'revoked' }
     );
-    assert.equal(migrationRow?.version, '004_metat5_integration.sql');
+
+    const recs = await db.query<any>(`SELECT reconciliation_id, status FROM metat5_reconciliations ORDER BY reconciliation_id`);
+    assert.deepEqual(
+      Object.fromEntries(recs.map((r: any) => [r.reconciliation_id, r.status])),
+      { rec_drift: 'drift_detected', rec_ok: 'matched' }
+    );
+
+    const mt5Orders = await db.query<any>(`SELECT order_id, status FROM metat5_orders ORDER BY order_id`);
+    assert.equal(mt5Orders.find((o: any) => o.order_id === 'ord_filled')?.status, 'filled');
+    assert.equal(mt5Orders.find((o: any) => o.order_id === 'ord_cancelled')?.status, 'cancelled');
+    assert.ok(mt5Orders.find((o: any) => o.order_id === 'ord_pending')?.status);
+
+    const mt5Positions = await db.query<any>(`SELECT position_id, status FROM metat5_positions ORDER BY position_id`);
+    assert.equal(mt5Positions.find((p: any) => p.position_id === 'pos_open')?.status, 'open');
+    assert.equal(mt5Positions.find((p: any) => p.position_id === 'pos_closed')?.status, 'closed');
+
+    const migRows = await db.query<{ version: string; checksum: string }>(
+      `SELECT version, checksum FROM schema_migrations ORDER BY version ASC`
+    );
+    const versions = migRows.map((m) => m.version);
+    for (const def of db.ORDERED_MIGRATIONS) {
+      assert.ok(versions.includes(def.version), `Missing migration record ${def.version}`);
+    }
+    const mig006 = migRows.find((m) => m.version === '006_schema_compat_status_repair.sql');
+    assert.ok(mig006 && mig006.checksum.length > 0, 'Migration 006 checksum must be recorded');
   });
 
-  await test('004_metat5_integration.sql is idempotent when re-executed', async () => {
-    const sqlPath = path.resolve(process.cwd(), 'server', 'migrations', '004_metat5_integration.sql');
-    const sql = fs.readFileSync(sqlPath, 'utf8');
-    await pool.query(sql);
-
+  await test('004, 005, and 006 migrations are idempotent when re-executed', async () => {
+    for (const file of [
+      '004_metat5_integration.sql',
+      '005_metat5_broker_engine.sql',
+      '006_schema_compat_status_repair.sql',
+    ]) {
+      const sqlPath = path.resolve(process.cwd(), 'server', 'migrations', file);
+      const sql = fs.readFileSync(sqlPath, 'utf8');
+      await pool.query(sql);
+    }
     const countRow = await db.queryOne<any>(`SELECT COUNT(*)::int AS c FROM metat5_sso_tickets`);
     assert.equal(countRow.c, 4);
+    const orderCount = await db.queryOne<any>(`SELECT COUNT(*)::int AS c FROM metat5_orders`);
+    assert.equal(orderCount.c, 3);
+  });
+
+  await test('validateDatabaseSchema reports missing column, index, constraint, type mismatch, and table accurately', async () => {
+    const cleanReport = await db.validateDatabaseSchema(pool);
+    assert.equal(cleanReport.ok, true, `Expected clean schema, got: ${db.formatSchemaValidationReport(cleanReport)}`);
+    assert.equal(cleanReport.coreOk, true);
+    assert.equal(cleanReport.brokerOk, true);
+
+    await pool.query(`DROP INDEX IF EXISTS idx_users_status`);
+    const missingIdxReport = await db.validateDatabaseSchema(pool, 'core');
+    assert.equal(missingIdxReport.coreOk, false);
+    assert.ok(missingIdxReport.missingIndexes.some((idx) => idx.includes('idx_users_status')));
+    assert.match(db.formatSchemaValidationReport(missingIdxReport), /missingIndexes=\[.*idx_users_status/);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)`);
+
+    // Verify missing column detection using a temporary rename rolled back inside a transaction
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`ALTER TABLE users RENAME COLUMN status TO status_tmp_missing_check`);
+      const missingColReport = await db.validateDatabaseSchema(client, 'core');
+      assert.equal(missingColReport.coreOk, false);
+      assert.ok(missingColReport.missingColumns.includes('users.status'));
+      assert.match(db.formatSchemaValidationReport(missingColReport), /users\.status/);
+      await client.query('ROLLBACK');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    // Verify type mismatch detection via rolled-back transaction on a nullable optional column
+    const client2 = await pool.connect();
+    try {
+      await client2.query('BEGIN');
+      await client2.query(`ALTER TABLE users ALTER COLUMN status DROP DEFAULT`);
+      await client2.query(`ALTER TABLE users ALTER COLUMN status TYPE integer USING 1`);
+      const mismatchReport = await db.validateDatabaseSchema(client2, 'core');
+      assert.equal(mismatchReport.coreOk, false);
+      assert.ok(mismatchReport.typeMismatches.some((m) => m.table === 'users' && m.column === 'status'));
+      assert.match(db.formatSchemaValidationReport(mismatchReport), /typeMismatches=\[.*users\.status/);
+      await client2.query('ROLLBACK');
+    } catch (err) {
+      await client2.query('ROLLBACK');
+      throw err;
+    } finally {
+      client2.release();
+    }
+
+    // Verify ensureCoreDatabaseSchema stays healthy even when checked directly
+    await db.ensureCoreDatabaseSchema();
   });
 
   // Mark suspended & closed users using real DB status column
@@ -248,11 +564,13 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    await test('POST /api/auth/login succeeds for valid existing user and sets session cookie', async () => {
+    let sessionCookie = '';
+
+    await test('POST /api/auth/login succeeds for valid existing user (mixed case/spaces) and sets session cookie', async () => {
       const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: 'legacy.active@example.com', password: activePass }),
+        body: JSON.stringify({ email: '  Legacy.Active@EXAMPLE.com  ', password: activePass }),
       });
       assert.equal(res.status, 200);
       const body = (await res.json()) as any;
@@ -260,6 +578,32 @@ async function main() {
       assert.equal(body.user.email, 'legacy.active@example.com');
       const setCookie = res.headers.get('set-cookie') || '';
       assert.ok(setCookie.includes('td_user_session='), 'Expected session cookie');
+      sessionCookie = setCookie.split(';')[0];
+    });
+
+    await test('GET /api/auth/me loads authenticated account using session cookie', async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { cookie: sessionCookie },
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.equal(body.user.email, 'legacy.active@example.com');
+    });
+
+    await test('POST /api/auth/login verifies legacy bcrypt password and upgrades hash to Argon2id', async () => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'legacy.bcrypt@example.com', password: legacyBcryptPass }),
+      });
+      assert.equal(res.status, 200);
+      // Allow background fire-and-forget rehash update to finish
+      await new Promise((r) => setTimeout(r, 250));
+      const updated = await db.queryOne<{ password_hash: string }>(
+        `SELECT password_hash FROM users WHERE id = $1`,
+        [bcryptUserRes.rows[0].id]
+      );
+      assert.ok(updated?.password_hash.startsWith('$argon2id$'), 'Expected bcrypt hash upgrade to Argon2id');
     });
 
     await test('POST /api/auth/login rejects wrong password with 401', async () => {
@@ -273,26 +617,37 @@ async function main() {
       assert.equal(body.error, 'Invalid credentials');
     });
 
-    await test('POST /api/auth/login blocks suspended user with 403', async () => {
-      const res = await fetch(`${baseUrl}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: 'legacy.suspended@example.com', password: activePass }),
-      });
-      assert.equal(res.status, 403);
-      const body = (await res.json()) as any;
-      assert.match(String(body.error), /suspended/i);
+    await test('POST /api/auth/login blocks suspended, closed, and deactivated users with 403', async () => {
+      for (const [email, pattern] of [
+        ['legacy.suspended@example.com', /suspended/i],
+        ['legacy.closed@example.com', /closed/i],
+        ['legacy.deactivated@example.com', /deactivated/i],
+      ] as const) {
+        const res = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email, password: activePass }),
+        });
+        assert.equal(res.status, 403, `Expected 403 for ${email}`);
+        const body = (await res.json()) as any;
+        assert.match(String(body.error), pattern);
+      }
     });
 
-    await test('POST /api/auth/login blocks closed user with 403', async () => {
-      const res = await fetch(`${baseUrl}/api/auth/login`, {
+    await test('POST /api/auth/reset-password resets password and allows login with new password', async () => {
+      const resetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: 'legacy.closed@example.com', password: activePass }),
+        body: JSON.stringify({ token: rawResetToken, password: newResetPass }),
       });
-      assert.equal(res.status, 403);
-      const body = (await res.json()) as any;
-      assert.match(String(body.error), /closed/i);
+      assert.equal(resetRes.status, 200);
+
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'legacy.active@example.com', password: newResetPass }),
+      });
+      assert.equal(loginRes.status, 200);
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -312,6 +667,7 @@ async function main() {
     const summary = db.formatDatabaseErrorSummary(schemaErr);
     assert.match(summary, /kind=schema/);
     assert.match(summary, /code=42703/);
+    assert.match(summary, /column=status/);
     assert.match(summary, /position=104/);
 
     const connErr = Object.assign(new Error('Connection terminated unexpectedly'), {

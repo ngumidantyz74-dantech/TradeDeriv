@@ -191,6 +191,73 @@ CREATE TABLE IF NOT EXISTS metat5_broker_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Additive compatibility guards for pre-existing broker tables created by earlier deployments
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS order_uid TEXT;
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS symbol TEXT;
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS status TEXT;
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS rejection_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS filled_at TIMESTAMPTZ;
+ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+
+UPDATE metat5_orders
+SET order_uid = 'ord_legacy_' || id::text
+WHERE order_uid IS NULL OR BTRIM(order_uid) = '';
+
+UPDATE metat5_orders
+SET status = CASE
+  WHEN filled_at IS NOT NULL THEN 'filled'
+  WHEN cancelled_at IS NOT NULL THEN 'cancelled'
+  WHEN COALESCE(BTRIM(rejection_reason), '') <> '' THEN 'rejected'
+  ELSE 'pending'
+END
+WHERE status IS NULL OR BTRIM(status) = '';
+
+ALTER TABLE metat5_orders ALTER COLUMN status SET DEFAULT 'pending';
+ALTER TABLE metat5_orders ALTER COLUMN status SET NOT NULL;
+
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS position_uid TEXT;
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS user_id INTEGER;
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS symbol TEXT;
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS open_volume NUMERIC(12, 4) NOT NULL DEFAULT 0;
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS status TEXT;
+ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+
+UPDATE metat5_positions
+SET position_uid = 'pos_legacy_' || id::text
+WHERE position_uid IS NULL OR BTRIM(position_uid) = '';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+    JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey)
+    WHERE nsp.nspname = current_schema()
+      AND rel.relname = 'metat5_positions'
+      AND con.contype IN ('u', 'p')
+      AND array_length(con.conkey, 1) = 1
+      AND att.attname = 'position_uid'
+  ) THEN
+    ALTER TABLE metat5_positions
+      ADD CONSTRAINT uq_metat5_positions_position_uid UNIQUE (position_uid);
+  END IF;
+END $$;
+
+UPDATE metat5_positions
+SET status = CASE
+  WHEN closed_at IS NOT NULL OR COALESCE(open_volume, 0) = 0 THEN 'closed'
+  ELSE 'open'
+END
+WHERE status IS NULL OR BTRIM(status) = '';
+
+ALTER TABLE metat5_positions ALTER COLUMN status SET DEFAULT 'open';
+ALTER TABLE metat5_positions ALTER COLUMN status SET NOT NULL;
+
 -- 8. Daily swap rollover idempotency ledger
 CREATE TABLE IF NOT EXISTS metat5_swap_rollovers (
   position_uid TEXT NOT NULL REFERENCES metat5_positions(position_uid) ON DELETE CASCADE,
@@ -200,6 +267,13 @@ CREATE TABLE IF NOT EXISTS metat5_swap_rollovers (
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (position_uid, rollover_date)
 );
+
+ALTER TABLE metat5_deals ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_deals ADD COLUMN IF NOT EXISTS position_uid TEXT;
+ALTER TABLE metat5_deals ADD COLUMN IF NOT EXISTS user_id INTEGER;
+
+ALTER TABLE metat5_broker_events ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_broker_events ADD COLUMN IF NOT EXISTS account_seq BIGINT NOT NULL DEFAULT 1;
 
 -- Indexes for high-throughput order matching, risk monitoring, history & event catch-up
 CREATE INDEX IF NOT EXISTS idx_metat5_orders_account_status ON metat5_orders (metat5_account_ref, status, id DESC);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { Router } from 'express';
-import { query, queryOne, execute, requireDb, addNotification, logSecurityEvent, getSetting, classifyDatabaseError, formatDatabaseErrorSummary } from '../db.ts';
+import { query, queryOne, execute, requireDb, requireCoreDb, addNotification, logSecurityEvent, getSetting, classifyDatabaseError, formatDatabaseErrorSummary } from '../db.ts';
 import { config } from '../config.ts';
 import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
@@ -132,7 +132,7 @@ async function getPrimaryTokenForUser(userId: number): Promise<string | null> {
   }
 }
 
-router.post('/auth/send-verification-code', requireDb, async (req, res) => {
+router.post('/auth/send-verification-code', requireCoreDb, async (req, res) => {
   try {
     const rawEmail = String(req.body?.email || '').trim().toLowerCase();
     const purpose = req.body?.purpose === 'password_reset' ? 'password_reset' : 'signup';
@@ -148,13 +148,13 @@ router.post('/auth/send-verification-code', requireDb, async (req, res) => {
         res.status(403).json({ error: 'New registrations are currently paused' });
         return;
       }
-      const existing = await queryOne<{ id: number }>('SELECT id FROM users WHERE email = $1', [rawEmail]);
+      const existing = await queryOne<{ id: number }>('SELECT id FROM users WHERE LOWER(TRIM(email)) = $1', [rawEmail]);
       if (existing) {
         res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
         return;
       }
     } else {
-      const existing = await queryOne<{ id: number }>('SELECT id FROM users WHERE email = $1', [rawEmail]);
+      const existing = await queryOne<{ id: number }>('SELECT id FROM users WHERE LOWER(TRIM(email)) = $1', [rawEmail]);
       if (!existing) {
         res.json({
           ok: true,
@@ -249,7 +249,7 @@ router.post('/auth/send-verification-code', requireDb, async (req, res) => {
   }
 });
 
-router.post('/auth/verify-email-code', requireDb, async (req, res) => {
+router.post('/auth/verify-email-code', requireCoreDb, async (req, res) => {
   try {
     const rawEmail = String(req.body?.email || '').trim().toLowerCase();
     const code = String(req.body?.code || '').replace(/\s+/g, '');
@@ -305,7 +305,7 @@ router.post('/auth/verify-email-code', requireDb, async (req, res) => {
   }
 });
 
-router.post('/auth/register', requireDb, async (req, res) => {
+router.post('/auth/register', requireCoreDb, async (req, res) => {
   try {
     const globalSettings = await getSetting<{ allowRegistration?: boolean; defaultVirtualBalance?: number }>('global', {});
     if (globalSettings.allowRegistration === false) {
@@ -328,7 +328,7 @@ router.post('/auth/register', requireDb, async (req, res) => {
       return;
     }
 
-    const existing = await queryOne('SELECT id FROM users WHERE email = $1', [cleanEmail]);
+    const existing = await queryOne('SELECT id FROM users WHERE LOWER(TRIM(email)) = $1', [cleanEmail]);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists' });
       return;
@@ -463,7 +463,7 @@ router.post('/auth/register', requireDb, async (req, res) => {
   }
 });
 
-router.post('/auth/login', requireDb, async (req, res) => {
+router.post('/auth/login', requireCoreDb, async (req, res) => {
   try {
     const { email, password } = req.body || {};
     if (!email || !password) {
@@ -471,7 +471,7 @@ router.post('/auth/login', requireDb, async (req, res) => {
       return;
     }
     const cleanEmail = String(email).trim().toLowerCase();
-    const user = await queryOne<any>(`SELECT ${USER_AUTH_COLS} FROM users WHERE email = $1`, [cleanEmail]);
+    const user = await queryOne<any>(`SELECT ${USER_AUTH_COLS} FROM users WHERE LOWER(TRIM(email)) = $1`, [cleanEmail]);
     if (!user) {
       const loginIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
       const dispatchResult = await sendUnregisteredJoinEmail({
@@ -492,25 +492,30 @@ router.post('/auth/login', requireDb, async (req, res) => {
     }
     const { valid, needsRehash } = await verifyPasswordHash(String(password), user.password_hash);
     if (!valid) {
-      await logSecurityEvent(user.id, 'login_failed', req.ip);
+      await logSecurityEvent(user.id, 'login_failed', req.ip).catch(() => {});
       res.status(401).json({ error: 'Invalid credentials' });
       return;
     }
     if (needsRehash) {
       const upgraded = await hashPasswordArgon2id(String(password));
-      await execute('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]);
+      await execute('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]).catch(() => {});
     }
-    if (user.status === 'suspended') {
-      await sendSuspendedPaymentDemandEmail(user);
-      await logSecurityEvent(user.id, 'suspended_login_blocked', req.ip);
+    const accountStatus = String(user.status || 'active').trim().toLowerCase();
+    if (accountStatus === 'suspended') {
+      await sendSuspendedPaymentDemandEmail(user).catch(() => {});
+      await logSecurityEvent(user.id, 'suspended_login_blocked', req.ip).catch(() => {});
       res.status(403).json({
         error:
           'Account is suspended. A payment demand for 50 USD Monthly (or KSH equivalent) to DAN74TECH has been sent to your email.',
       });
       return;
     }
-    if (user.status === 'closed') {
+    if (accountStatus === 'closed') {
       res.status(403).json({ error: 'Account is closed' });
+      return;
+    }
+    if (accountStatus === 'deactivated') {
+      res.status(403).json({ error: 'Account is deactivated' });
       return;
     }
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
@@ -524,7 +529,7 @@ router.post('/auth/login', requireDb, async (req, res) => {
         [user.id]
       )) || user;
     const token = signUserToken({ id: loggedUser.id, email: loggedUser.email, role: loggedUser.role });
-    await logSecurityEvent(loggedUser.id, 'login_success', req.ip);
+    await logSecurityEvent(loggedUser.id, 'login_success', req.ip).catch(() => {});
     await bindClientToVerifiedRequestDevice(req, loggedUser.id, 'email_login').catch(() => {});
     res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
     res.json({ ok: true, user: formatPublicUser(loggedUser) });
@@ -551,7 +556,7 @@ router.post('/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-router.get('/auth/me', requireDb, requireAuth, async (req: AuthRequest, res) => {
+router.get('/auth/me', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
   const user = await queryOne<any>(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = $1`, [req.user!.id]);
   if (!user) {
     res.status(404).json({ error: 'User not found' });
@@ -569,7 +574,7 @@ router.get('/auth/me', requireDb, requireAuth, async (req: AuthRequest, res) => 
   res.json({ user: formatPublicUser(user), accounts });
 });
 
-router.get('/auth/verify-email', requireDb, async (req, res) => {
+router.get('/auth/verify-email', requireCoreDb, async (req, res) => {
   const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
   if (!token) {
     res.status(400).json({ error: 'Verification token is required' });
@@ -591,14 +596,14 @@ router.get('/auth/verify-email', requireDb, async (req, res) => {
   res.json({ ok: true, message: 'Email verified successfully' });
 });
 
-router.post('/auth/forgot-password', requireDb, async (req, res) => {
+router.post('/auth/forgot-password', requireCoreDb, async (req, res) => {
   const { email } = req.body || {};
   if (!email) {
     res.status(400).json({ error: 'Email is required' });
     return;
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const user = await queryOne<{ id: number; full_name: string }>('SELECT id, full_name FROM users WHERE email = $1', [
+  const user = await queryOne<{ id: number; full_name: string }>('SELECT id, full_name FROM users WHERE LOWER(TRIM(email)) = $1', [
     cleanEmail,
   ]);
   if (user) {
@@ -623,7 +628,7 @@ router.post('/auth/forgot-password', requireDb, async (req, res) => {
   res.json({ ok: true, message: 'If an account matches that email, a reset link has been sent.' });
 });
 
-router.post('/auth/reset-password', requireDb, async (req, res) => {
+router.post('/auth/reset-password', requireCoreDb, async (req, res) => {
   const { token, verificationToken, password } = req.body || {};
   if ((!token && !verificationToken) || !password) {
     res.status(400).json({ error: 'Verification and new password are required' });
@@ -648,14 +653,16 @@ router.post('/auth/reset-password', requireDb, async (req, res) => {
         return;
       }
       const verifiedCode = await queryOne<{ id: number }>(
-        'SELECT id FROM email_verification_codes WHERE id = $1 AND email = $2 AND verified_at IS NOT NULL',
-        [Number(decoded.codeId || 0), decoded.email]
+        'SELECT id FROM email_verification_codes WHERE id = $1 AND LOWER(TRIM(email)) = $2 AND verified_at IS NOT NULL',
+        [Number(decoded.codeId || 0), String(decoded.email).trim().toLowerCase()]
       );
       if (!verifiedCode) {
         res.status(400).json({ error: 'Reset code must be verified first' });
         return;
       }
-      user = await queryOne<{ id: number }>('SELECT id FROM users WHERE email = $1', [decoded.email]);
+      user = await queryOne<{ id: number }>('SELECT id FROM users WHERE LOWER(TRIM(email)) = $1', [
+        String(decoded.email).trim().toLowerCase(),
+      ]);
     } catch {
       res.status(400).json({ error: 'Reset session expired. Please request a new code.' });
       return;
@@ -677,11 +684,12 @@ router.post('/auth/reset-password', requireDb, async (req, res) => {
     hash,
     user.id,
   ]);
-  await logSecurityEvent(user.id, 'password_reset', req.ip);
+  invalidateAuthUserCache(user.id);
+  await logSecurityEvent(user.id, 'password_reset', req.ip).catch(() => {});
   res.json({ ok: true });
 });
 
-router.get('/account/profile-details', requireDb, requireAuth, async (req: AuthRequest, res) => {
+router.get('/account/profile-details', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
   const user = await queryOne<any>(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = $1`, [req.user!.id]);
   const derivToken = await getPrimaryTokenForUser(req.user!.id);
 
@@ -730,7 +738,7 @@ router.get('/account/profile-details', requireDb, requireAuth, async (req: AuthR
   });
 });
 
-router.put('/account/profile-details', requireDb, requireAuth, async (req: AuthRequest, res) => {
+router.put('/account/profile-details', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
   try {
     const {
       full_name,
@@ -753,7 +761,7 @@ router.put('/account/profile-details', requireDb, requireAuth, async (req: AuthR
         return;
       }
       const existing = await queryOne<{ id: number }>(
-        'SELECT id FROM users WHERE email = $1 AND id <> $2',
+        'SELECT id FROM users WHERE LOWER(TRIM(email)) = $1 AND id <> $2',
         [cleanEmail, req.user!.id]
       );
       if (existing) {
@@ -835,7 +843,7 @@ router.put('/account/profile-details', requireDb, requireAuth, async (req: AuthR
   }
 });
 
-router.post('/account/change-password', requireDb, requireAuth, async (req: AuthRequest, res) => {
+router.post('/account/change-password', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword) {

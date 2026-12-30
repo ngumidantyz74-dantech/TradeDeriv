@@ -74,13 +74,19 @@ import {
 import { getSessionRevokedBeforeEpoch, verifyActiveQuantumSession } from './server/rbac-device.ts';
 
 async function bootstrapServer() {
-  // Ensure database schema is ready, recover interrupted bot runs, and run initial 24h log retention pruning
+  // Ensure database schema is ready; run optional bot recovery & log pruning independently so they cannot mask schema status or block auth
   if (pool) {
     ensureDatabaseSchema()
-      .then(() => restoreBotRunsOnStartup())
-      .then(() => pruneStaleOperationalData(true).catch(() => {}))
       .catch((err) => {
-        console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', formatDatabaseErrorSummary(err));
+        console.error('[Startup] PostgreSQL schema initialization/validation error:', formatDatabaseErrorSummary(err));
+      })
+      .finally(() => {
+        restoreBotRunsOnStartup().catch((botErr) => {
+          console.warn('[Startup] Optional bot run recovery deferred:', formatDatabaseErrorSummary(botErr));
+        });
+        pruneStaleOperationalData(true).catch((pruneErr) => {
+          console.warn('[Startup] Optional log retention pruning deferred:', formatDatabaseErrorSummary(pruneErr));
+        });
       });
   } else {
     console.warn('DATABASE_URL is not configured. Database-backed routes will return 503 until set.');

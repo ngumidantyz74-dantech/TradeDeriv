@@ -1,6 +1,7 @@
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
@@ -198,6 +199,8 @@ const dbMetrics = {
   schemaSyncRuns: 0,
   schemaCheckShortCircuits: 0,
   lastSchemaError: null as string | null,
+  lastBrokerSchemaError: null as string | null,
+  appliedMigrationsCount: 0,
 };
 
 function trackDbQuery(durationMs: number, errored: boolean): void {
@@ -227,9 +230,25 @@ export function getDatabaseStats() {
     avgLatencyMs:
       dbMetrics.queryCount > 0 ? Number((dbMetrics.totalLatencyMs / dbMetrics.queryCount).toFixed(1)) : 0,
     schemaReady,
+    coreSchemaReady,
+    brokerSchemaReady,
+    appliedMigrationsCount: dbMetrics.appliedMigrationsCount,
     schemaSyncRuns: dbMetrics.schemaSyncRuns,
     schemaCheckShortCircuits: dbMetrics.schemaCheckShortCircuits,
     lastSchemaError: dbMetrics.lastSchemaError,
+    lastBrokerSchemaError: dbMetrics.lastBrokerSchemaError,
+    schemaValidation: lastSchemaValidationReport
+      ? {
+          ok: lastSchemaValidationReport.ok,
+          coreOk: lastSchemaValidationReport.coreOk,
+          brokerOk: lastSchemaValidationReport.brokerOk,
+          missingTables: lastSchemaValidationReport.missingTables,
+          missingColumns: lastSchemaValidationReport.missingColumns,
+          typeMismatches: lastSchemaValidationReport.typeMismatches,
+          missingConstraints: lastSchemaValidationReport.missingConstraints,
+          missingIndexes: lastSchemaValidationReport.missingIndexes,
+        }
+      : null,
   };
 }
 
@@ -244,10 +263,17 @@ if (pool && !usingEmbeddedPglite) {
 }
 
 let schemaPromise: Promise<void> | null = null;
+let coreSchemaPromise: Promise<void> | null = null;
 let schemaReady = false;
+let coreSchemaReady = false;
+let brokerSchemaReady = false;
 let schemaFailedAtMs = 0;
+let coreSchemaFailedAtMs = 0;
 let lastSchemaErrorObj: unknown = null;
-const SCHEMA_FAILURE_COOLDOWN_MS = 60_000;
+let lastCoreSchemaErrorObj: unknown = null;
+let lastBrokerSchemaErrorObj: unknown = null;
+let lastSchemaValidationReport: SchemaValidationReport | null = null;
+const SCHEMA_FAILURE_COOLDOWN_MS = 15_000;
 const SETTINGS_TTL_MS = 60_000;
 const settingsCache = new Map<string, unknown>();
 const settingsCacheAt = new Map<string, number>();
@@ -334,10 +360,433 @@ export interface ClassifiedDatabaseError {
   table?: string;
   column?: string;
   constraint?: string;
+  index?: string;
+  step?: string;
   detail?: string;
   hint?: string;
   position?: string;
   message: string;
+}
+
+export interface MigrationDefinition {
+  version: string;
+  group: 'core' | 'broker';
+  required: boolean;
+}
+
+export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
+  { version: '001_initial_schema.sql', group: 'core', required: true },
+  { version: '002_audit_and_trading_controls.sql', group: 'core', required: true },
+  { version: '003_quantum_dbot_multiuser.sql', group: 'core', required: true },
+  { version: '004_metat5_integration.sql', group: 'broker', required: true },
+  { version: '005_metat5_broker_engine.sql', group: 'broker', required: true },
+  { version: '006_schema_compat_status_repair.sql', group: 'core', required: true },
+] as const;
+
+export interface SchemaValidationReport {
+  ok: boolean;
+  coreOk: boolean;
+  brokerOk: boolean;
+  missingTables: string[];
+  missingColumns: string[];
+  typeMismatches: Array<{ table: string; column: string; expected: string[]; actual: string }>;
+  missingConstraints: string[];
+  missingIndexes: string[];
+}
+
+interface TableSchemaExpectation {
+  group: 'core' | 'broker';
+  table: string;
+  columns: Record<string, string[]>;
+  constraints?: string[];
+  indexes?: string[];
+}
+
+const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
+  {
+    group: 'core',
+    table: 'users',
+    columns: {
+      id: ['integer'],
+      email: ['text', 'character varying'],
+      password_hash: ['text', 'character varying'],
+      full_name: ['text', 'character varying'],
+      role: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+      trading_suspended: ['boolean'],
+      locked_until: ['timestamp with time zone', 'timestamp without time zone'],
+      email_verified: ['boolean'],
+      poi_status: ['text', 'character varying'],
+      poa_status: ['text', 'character varying'],
+      profile_verification_status: ['text', 'character varying'],
+      ownership_verification_status: ['text', 'character varying'],
+      quantum_status: ['text', 'character varying'],
+      quantum_suspended: ['boolean'],
+      subscription_fee_paid: ['double precision', 'numeric', 'real'],
+      virtual_workspace_balance: ['double precision', 'numeric', 'real'],
+      real_wallets_json: ['text', 'jsonb', 'json'],
+      demo_wallets_json: ['text', 'jsonb', 'json'],
+      exchange_balances_json: ['text', 'jsonb', 'json'],
+      real_exchange_balances_json: ['text', 'jsonb', 'json'],
+      last_login_at: ['timestamp with time zone', 'timestamp without time zone'],
+    },
+    indexes: ['idx_users_status'],
+  },
+  {
+    group: 'core',
+    table: 'connected_accounts',
+    columns: {
+      id: ['integer'],
+      user_id: ['integer'],
+      deriv_login_id: ['text', 'character varying'],
+      deriv_account_id: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+      balance: ['double precision', 'numeric', 'real'],
+      last_known_balance: ['double precision', 'numeric', 'real'],
+      balance_locked_by_admin: ['boolean'],
+      is_virtual: ['boolean'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'virtual_orders',
+    columns: {
+      id: ['integer'],
+      user_id: ['integer'],
+      symbol: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+      account_mode: ['text', 'character varying'],
+    },
+    indexes: ['idx_virtual_orders_user_status'],
+  },
+  {
+    group: 'core',
+    table: 'cashier_transactions',
+    columns: {
+      id: ['integer'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+      account_mode: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'email_logs',
+    columns: {
+      id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'smart_alerts',
+    columns: {
+      id: ['integer'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+    indexes: ['idx_smart_alerts_user_status'],
+  },
+  {
+    group: 'core',
+    table: 'administrators',
+    columns: {
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'admin_sessions',
+    columns: {
+      session_jti: ['text', 'character varying'],
+      admin_user_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'quantum_sessions',
+    columns: {
+      session_jti: ['text', 'character varying'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'core',
+    table: 'analysis_sessions',
+    columns: {
+      id: ['integer'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+    indexes: ['idx_analysis_sessions_user_status'],
+  },
+  {
+    group: 'core',
+    table: 'bot_execution_runs',
+    columns: {
+      run_id: ['text', 'character varying'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+      max_trades: ['integer'],
+    },
+    constraints: ['bot_execution_runs_max_trades_check'],
+    indexes: ['idx_bot_execution_runs_user_status'],
+  },
+  {
+    group: 'core',
+    table: 'user_dbot_settings',
+    columns: {
+      user_id: ['integer'],
+      max_trades: ['integer'],
+    },
+    constraints: ['user_dbot_settings_max_trades_check'],
+  },
+  {
+    group: 'core',
+    table: 'schema_migrations',
+    columns: {
+      version: ['text', 'character varying'],
+      applied_at: ['timestamp with time zone', 'timestamp without time zone'],
+      checksum: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_accounts',
+    columns: {
+      id: ['integer'],
+      metat5_account_ref: ['text', 'character varying'],
+      user_id: ['integer'],
+      status: ['text', 'character varying'],
+      allocated_balance: ['numeric'],
+      reserved_margin: ['numeric'],
+      account_event_seq: ['bigint'],
+      swap_free: ['boolean'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_sso_tickets',
+    columns: {
+      id: ['integer'],
+      ticket_id: ['text', 'character varying'],
+      ticket_hash: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+      issued_at: ['timestamp with time zone', 'timestamp without time zone'],
+      expires_at: ['timestamp with time zone', 'timestamp without time zone'],
+    },
+    indexes: ['idx_metat5_sso_tickets_active'],
+  },
+  {
+    group: 'broker',
+    table: 'metat5_ledger_entries',
+    columns: {
+      id: ['bigint', 'integer'],
+      entry_uid: ['text', 'character varying'],
+      metat5_account_id: ['integer'],
+      user_id: ['integer'],
+      entry_type: ['text', 'character varying'],
+    },
+    constraints: ['metat5_ledger_entries_entry_type_check'],
+  },
+  {
+    group: 'broker',
+    table: 'metat5_reconciliations',
+    columns: {
+      id: ['bigint', 'integer'],
+      metat5_account_id: ['integer'],
+      status: ['text', 'character varying'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_instruments',
+    columns: {
+      symbol: ['text', 'character varying'],
+      is_tradable: ['boolean'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_orders',
+    columns: {
+      id: ['bigint', 'integer'],
+      order_uid: ['text', 'character varying'],
+      metat5_account_ref: ['text', 'character varying'],
+      symbol: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+    },
+    indexes: ['idx_metat5_orders_account_status', 'idx_metat5_orders_pending_symbol'],
+  },
+  {
+    group: 'broker',
+    table: 'metat5_positions',
+    columns: {
+      id: ['bigint', 'integer'],
+      position_uid: ['text', 'character varying'],
+      metat5_account_ref: ['text', 'character varying'],
+      symbol: ['text', 'character varying'],
+      status: ['text', 'character varying'],
+    },
+    indexes: ['idx_metat5_positions_account_status', 'idx_metat5_positions_open_symbol'],
+  },
+  {
+    group: 'broker',
+    table: 'metat5_deals',
+    columns: {
+      id: ['bigint', 'integer'],
+      deal_uid: ['text', 'character varying'],
+      metat5_account_ref: ['text', 'character varying'],
+      user_id: ['integer'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_broker_events',
+    columns: {
+      event_seq: ['bigint', 'integer'],
+      metat5_account_ref: ['text', 'character varying'],
+      account_seq: ['bigint', 'integer'],
+    },
+  },
+  {
+    group: 'broker',
+    table: 'metat5_swap_rollovers',
+    columns: {
+      position_uid: ['text', 'character varying'],
+      rollover_date: ['text', 'character varying'],
+    },
+  },
+];
+
+export function formatSchemaValidationReport(report: SchemaValidationReport): string {
+  const parts: string[] = [];
+  if (report.missingTables.length > 0) parts.push(`missingTables=[${report.missingTables.join(', ')}]`);
+  if (report.missingColumns.length > 0) parts.push(`missingColumns=[${report.missingColumns.join(', ')}]`);
+  if (report.typeMismatches.length > 0) {
+    parts.push(
+      `typeMismatches=[${report.typeMismatches
+        .map((m) => `${m.table}.${m.column}(expected=${m.expected.join('|')},actual=${m.actual})`)
+        .join(', ')}]`
+    );
+  }
+  if (report.missingConstraints.length > 0) parts.push(`missingConstraints=[${report.missingConstraints.join(', ')}]`);
+  if (report.missingIndexes.length > 0) parts.push(`missingIndexes=[${report.missingIndexes.join(', ')}]`);
+  return parts.length > 0 ? parts.join(' ') : 'ok';
+}
+
+export async function validateDatabaseSchema(
+  target?: Pool | PoolClient,
+  groupFilter?: 'core' | 'broker'
+): Promise<SchemaValidationReport> {
+  const executor = target || pool;
+  if (!executor) {
+    throw new Error('DATABASE_URL is not configured');
+  }
+  const expectations = groupFilter
+    ? REQUIRED_SCHEMA_EXPECTATIONS.filter((e) => e.group === groupFilter)
+    : REQUIRED_SCHEMA_EXPECTATIONS;
+  const tableNames = Array.from(new Set(expectations.map((e) => e.table)));
+
+  const [tablesRes, colsRes, constraintsRes, indexesRes] = await Promise.all([
+    executor.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+      [tableNames]
+    ),
+    executor.query<{ table_name: string; column_name: string; data_type: string }>(
+      `SELECT table_name, column_name, data_type FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+      [tableNames]
+    ),
+    executor.query<{ table_name: string; conname: string }>(
+      `SELECT rel.relname AS table_name, con.conname
+       FROM pg_constraint con
+       JOIN pg_class rel ON rel.oid = con.conrelid
+       JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+       WHERE nsp.nspname = current_schema() AND rel.relname = ANY($1::text[])`,
+      [tableNames]
+    ),
+    executor.query<{ tablename: string; indexname: string }>(
+      `SELECT tablename, indexname FROM pg_indexes
+       WHERE schemaname = current_schema() AND tablename = ANY($1::text[])`,
+      [tableNames]
+    ),
+  ]);
+
+  const presentTables = new Set(tablesRes.rows.map((r) => r.table_name));
+  const columnTypeMap = new Map<string, string>();
+  for (const r of colsRes.rows) {
+    columnTypeMap.set(`${r.table_name}.${r.column_name}`, String(r.data_type || '').toLowerCase());
+  }
+  const presentConstraints = new Set(constraintsRes.rows.map((r) => `${r.table_name}.${r.conname}`));
+  const presentIndexes = new Set(indexesRes.rows.map((r) => `${r.tablename}.${r.indexname}`));
+
+  const missingTables: string[] = [];
+  const missingColumns: string[] = [];
+  const typeMismatches: Array<{ table: string; column: string; expected: string[]; actual: string }> = [];
+  const missingConstraints: string[] = [];
+  const missingIndexes: string[] = [];
+  let coreOk = true;
+  let brokerOk = true;
+
+  for (const exp of expectations) {
+    let tableOk = true;
+    if (!presentTables.has(exp.table)) {
+      missingTables.push(exp.table);
+      tableOk = false;
+    } else {
+      for (const [colName, expectedTypes] of Object.entries(exp.columns)) {
+        const key = `${exp.table}.${colName}`;
+        const actual = columnTypeMap.get(key);
+        if (!actual) {
+          missingColumns.push(key);
+          tableOk = false;
+        } else if (!expectedTypes.includes(actual)) {
+          typeMismatches.push({ table: exp.table, column: colName, expected: expectedTypes, actual });
+          tableOk = false;
+        }
+      }
+      for (const conName of exp.constraints || []) {
+        if (!presentConstraints.has(`${exp.table}.${conName}`)) {
+          missingConstraints.push(`${exp.table}.${conName}`);
+          tableOk = false;
+        }
+      }
+      for (const idxName of exp.indexes || []) {
+        if (!presentIndexes.has(`${exp.table}.${idxName}`)) {
+          missingIndexes.push(`${exp.table}.${idxName}`);
+          tableOk = false;
+        }
+      }
+    }
+    if (!tableOk) {
+      if (exp.group === 'core') coreOk = false;
+      else brokerOk = false;
+    }
+  }
+
+  const report: SchemaValidationReport = {
+    ok: coreOk && brokerOk,
+    coreOk,
+    brokerOk,
+    missingTables,
+    missingColumns,
+    typeMismatches,
+    missingConstraints,
+    missingIndexes,
+  };
+  if (!groupFilter) {
+    lastSchemaValidationReport = report;
+  }
+  return report;
+}
+
+export function getLastSchemaValidationReport(): SchemaValidationReport | null {
+  return lastSchemaValidationReport;
 }
 
 const TRANSIENT_PG_CODES = new Set([
@@ -380,27 +829,43 @@ export function classifyDatabaseError(err: unknown): ClassifiedDatabaseError {
   const message =
     err instanceof Error ? err.message : typeof e.message === 'string' ? e.message : String(err ?? 'Unknown database error');
   const table = typeof e.table === 'string' ? e.table : undefined;
-  const column = typeof e.column === 'string' ? e.column : undefined;
+  const inferredColMatch = message.match(/column\s+"([^"]+)"\s+(?:of\s+relation\s+"([^"]+)"\s+)?does not exist/i);
+  const column = typeof e.column === 'string' ? e.column : inferredColMatch?.[1];
+  const inferredTable = table || inferredColMatch?.[2];
   const constraint = typeof e.constraint === 'string' ? e.constraint : undefined;
+  const index = typeof e.index === 'string' ? e.index : undefined;
+  const step = typeof e.migrationStep === 'string' ? e.migrationStep : undefined;
   const detail = typeof e.detail === 'string' ? e.detail : undefined;
   const hint = typeof e.hint === 'string' ? e.hint : undefined;
   const position = typeof e.position === 'string' ? e.position : undefined;
 
   const isSchemaCode = Boolean(pgCode && (SCHEMA_PG_CODES.has(pgCode) || pgCode.startsWith('42')));
-  const isSchemaMsg = /\bcolumn\b.+\bdoes not exist\b|\brelation\b.+\bdoes not exist\b|\bfunction\b.+\bdoes not exist\b/i.test(
+  const isSchemaMsg = /\bcolumn\b.+\bdoes not exist\b|\brelation\b.+\bdoes not exist\b|\bfunction\b.+\bdoes not exist\b|schema validation failed/i.test(
     message
   );
 
   if (isSchemaCode || isSchemaMsg) {
+    const publicTarget =
+      inferredTable && column
+        ? `missing column ${inferredTable}.${column}`
+        : column
+          ? `missing column "${column}"`
+          : inferredTable
+            ? `table "${inferredTable}"`
+            : '';
     return {
       kind: 'schema',
       httpStatus: 500,
       errorCode: 'DATABASE_SCHEMA_ERROR',
-      publicMessage: 'Database schema incompatibility detected. Please contact support or review server logs.',
+      publicMessage: publicTarget
+        ? `Database schema incompatibility detected (${publicTarget}). Please contact support or review server logs.`
+        : 'Database schema incompatibility detected. Please contact support or review server logs.',
       pgCode,
-      table,
+      table: inferredTable,
       column,
       constraint,
+      index,
+      step,
       detail,
       hint,
       position,
@@ -421,9 +886,11 @@ export function classifyDatabaseError(err: unknown): ClassifiedDatabaseError {
       errorCode: 'DATABASE_UNAVAILABLE',
       publicMessage: 'Database temporarily unavailable (Neon wakeup or connection error). Please retry.',
       pgCode,
-      table,
+      table: inferredTable,
       column,
       constraint,
+      index,
+      step,
       detail,
       hint,
       position,
@@ -437,9 +904,11 @@ export function classifyDatabaseError(err: unknown): ClassifiedDatabaseError {
     errorCode: 'DATABASE_ERROR',
     publicMessage: 'Database error occurred. Please retry or contact support.',
     pgCode,
-    table,
+    table: inferredTable,
     column,
     constraint,
+    index,
+    step,
     detail,
     hint,
     position,
@@ -450,10 +919,12 @@ export function classifyDatabaseError(err: unknown): ClassifiedDatabaseError {
 export function formatDatabaseErrorSummary(err: unknown): string {
   const info = classifyDatabaseError(err);
   const parts: string[] = [`kind=${info.kind}`];
+  if (info.step) parts.push(`step=${info.step}`);
   if (info.pgCode) parts.push(`code=${info.pgCode}`);
   if (info.table) parts.push(`table=${info.table}`);
   if (info.column) parts.push(`column=${info.column}`);
   if (info.constraint) parts.push(`constraint=${info.constraint}`);
+  if (info.index) parts.push(`index=${info.index}`);
   if (info.position) parts.push(`position=${info.position}`);
   parts.push(`message="${info.message}"`);
   if (info.detail) parts.push(`detail="${info.detail}"`);
@@ -1039,15 +1510,72 @@ async function runSchemaAndSeed(): Promise<void> {
     // Idempotent column migrations for pre-existing tables
     currentStep = 'core_column_migrations';
     await client.query(`
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
-      ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
-      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'OPEN';
-      ALTER TABLE cashier_transactions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed';
-      ALTER TABLE email_logs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'sent';
-      ALTER TABLE smart_alerts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
-      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
-      ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
-      ALTER TABLE quantum_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS deactivated_at TIMESTAMPTZ;
+      ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+      ALTER TABLE cashier_transactions ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE email_logs ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE smart_alerts ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE smart_alerts ADD COLUMN IF NOT EXISTS triggered_at TIMESTAMPTZ;
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+      ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+      ALTER TABLE quantum_sessions ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE quantum_sessions ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+      ALTER TABLE quantum_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
+      -- Safely backfill NULL/blank statuses from existing authoritative records without overwriting restrictions
+      UPDATE users SET status = CASE WHEN deactivated_at IS NOT NULL THEN 'deactivated' ELSE 'active' END
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE connected_accounts SET status = 'active'
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE virtual_orders SET status = CASE WHEN closed_at IS NOT NULL THEN 'CLOSED' ELSE 'OPEN' END
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE cashier_transactions SET status = 'completed'
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE email_logs SET status = 'sent'
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE smart_alerts SET status = CASE WHEN triggered_at IS NOT NULL THEN 'triggered' ELSE 'active' END
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE administrators a
+        SET status = COALESCE(NULLIF(BTRIM(u.status), ''), 'active')
+        FROM users u
+        WHERE a.user_id = u.id
+          AND (a.status IS NULL OR BTRIM(a.status) = '');
+      UPDATE administrators SET status = 'active'
+        WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE admin_sessions SET status = CASE
+        WHEN revoked_at IS NOT NULL THEN 'revoked'
+        WHEN expires_at IS NOT NULL AND expires_at < NOW() THEN 'expired'
+        ELSE 'active'
+      END WHERE status IS NULL OR BTRIM(status) = '';
+      UPDATE quantum_sessions SET status = CASE
+        WHEN revoked_at IS NOT NULL THEN 'revoked'
+        WHEN expires_at IS NOT NULL AND expires_at < NOW() THEN 'expired'
+        ELSE 'active'
+      END WHERE status IS NULL OR BTRIM(status) = '';
+
+      ALTER TABLE users ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE users ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE connected_accounts ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE connected_accounts ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE virtual_orders ALTER COLUMN status SET DEFAULT 'OPEN';
+      ALTER TABLE virtual_orders ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE cashier_transactions ALTER COLUMN status SET DEFAULT 'completed';
+      ALTER TABLE cashier_transactions ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE email_logs ALTER COLUMN status SET DEFAULT 'sent';
+      ALTER TABLE email_logs ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE smart_alerts ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE smart_alerts ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE administrators ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE administrators ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE admin_sessions ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE admin_sessions ALTER COLUMN status SET NOT NULL;
+      ALTER TABLE quantum_sessions ALTER COLUMN status SET DEFAULT 'active';
+      ALTER TABLE quantum_sessions ALTER COLUMN status SET NOT NULL;
 
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_login_id TEXT;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_account_id TEXT;
@@ -1133,7 +1661,12 @@ async function runSchemaAndSeed(): Promise<void> {
         stopped_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE';
+      ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS stopped_at TIMESTAMPTZ;
+      UPDATE analysis_sessions SET status = CASE WHEN stopped_at IS NOT NULL THEN 'STOPPED' ELSE 'ACTIVE' END
+        WHERE status IS NULL OR BTRIM(status) = '';
+      ALTER TABLE analysis_sessions ALTER COLUMN status SET DEFAULT 'ACTIVE';
+      ALTER TABLE analysis_sessions ALTER COLUMN status SET NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_analysis_sessions_user_status
         ON analysis_sessions (user_id, status, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_analysis_sessions_active_only
@@ -1206,7 +1739,16 @@ async function runSchemaAndSeed(): Promise<void> {
         completed_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      ALTER TABLE bot_execution_runs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'RUNNING';
+      ALTER TABLE bot_execution_runs ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE bot_execution_runs ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+      ALTER TABLE bot_execution_runs ADD COLUMN IF NOT EXISTS stop_reason TEXT NOT NULL DEFAULT '';
+      UPDATE bot_execution_runs SET status = CASE
+        WHEN completed_at IS NOT NULL THEN 'COMPLETED'
+        WHEN COALESCE(BTRIM(stop_reason), '') <> '' THEN 'STOPPED'
+        ELSE 'RUNNING'
+      END WHERE status IS NULL OR BTRIM(status) = '';
+      ALTER TABLE bot_execution_runs ALTER COLUMN status SET DEFAULT 'RUNNING';
+      ALTER TABLE bot_execution_runs ALTER COLUMN status SET NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_bot_execution_runs_user_status
         ON bot_execution_runs (user_id, status, started_at DESC);
 
@@ -1367,7 +1909,7 @@ async function runSchemaAndSeed(): Promise<void> {
         AND max_consecutive_losses = 4;
     `);
 
-    // One-time durable fresh-start wipe: runs strictly ONCE across all deployments via persistent marker in application_settings.
+    // One-time durable fresh-start wipe: runs strictly ONCE and NEVER wipes a database with existing users.
     const FRESH_WIPE_FLAG_KEY = 'fresh_start_wipe_2026_12_02_v1';
     const wipeCheck = await client.query<{ key: string }>(
       'SELECT key FROM application_settings WHERE key = $1 LIMIT 1',
@@ -1376,6 +1918,8 @@ async function runSchemaAndSeed(): Promise<void> {
     if (wipeCheck.rows.length === 0) {
       await client.query('BEGIN');
       try {
+        const existingUsersRes = await client.query<{ c: number }>('SELECT COUNT(*)::int AS c FROM users');
+        const hasExistingUsers = Number(existingUsersRes.rows[0]?.c || 0) > 0;
         const claim = await client.query<{ key: string }>(
           `INSERT INTO application_settings (key, value_json, updated_at)
            VALUES ($1, $2, NOW())
@@ -1386,11 +1930,11 @@ async function runSchemaAndSeed(): Promise<void> {
             JSON.stringify({
               completedAt: new Date().toISOString(),
               version: 1,
-              mode: 'one_time_deploy_wipe',
+              mode: hasExistingUsers ? 'skipped_existing_users_preserved' : 'one_time_deploy_wipe',
             }),
           ]
         );
-        if (claim.rows.length > 0) {
+        if (claim.rows.length > 0 && !hasExistingUsers) {
           await executeFreshStartDataWipe(client);
         }
         await client.query('COMMIT');
@@ -1577,6 +2121,14 @@ async function runSchemaAndSeed(): Promise<void> {
     // Backward-compatible admin synchronization (never auto-assign historical trader clients to arbitrary delegated admins)
     currentStep = 'admin_role_sync';
     await client.query(`
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS admin_role_id INTEGER REFERENCES admin_roles(id) ON DELETE SET NULL;
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT '';
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS client_scope_mode TEXT NOT NULL DEFAULT 'device_and_direct';
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS created_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
       UPDATE users
       SET admin_role_id = (SELECT id FROM admin_roles WHERE slug = 'super_admin' LIMIT 1)
       WHERE role = 'owner' AND admin_role_id IS NULL;
@@ -1881,48 +2433,104 @@ async function runSchemaAndSeed(): Promise<void> {
       }
     }
 
-    // Track applied SQL migrations safely while still enforcing idempotent 004_metat5_integration.sql guards
+    // Track applied SQL migrations deterministically inside per-migration transactions
     currentStep = 'schema_migrations_table';
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        checksum TEXT NOT NULL DEFAULT ''
       );
+      ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT NOT NULL DEFAULT '';
     `);
 
-    // Apply additive METAT5 broker integration schema & append-only ledger triggers
-    currentStep = '004_metat5_integration.sql';
-    const metat5MigrationPath = path.resolve(process.cwd(), 'server', 'migrations', '004_metat5_integration.sql');
-    if (fs.existsSync(metat5MigrationPath)) {
-      const metat5Sql = fs.readFileSync(metat5MigrationPath, 'utf8');
-      if (metat5Sql.trim()) {
-        await client.query(metat5Sql);
-        await client.query(
-          `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
-          ['004_metat5_integration.sql']
-        );
+    const applyOrderedMigrations = async (groupFilter?: 'core' | 'broker'): Promise<void> => {
+      const migrationsDir = path.resolve(process.cwd(), 'server', 'migrations');
+      const entries = groupFilter
+        ? ORDERED_MIGRATIONS.filter((m) => m.group === groupFilter)
+        : ORDERED_MIGRATIONS;
+      for (const entry of entries) {
+        currentStep = entry.version;
+        const migrationFilePath = path.join(migrationsDir, entry.version);
+        if (!fs.existsSync(migrationFilePath)) {
+          if (entry.required) {
+            throw Object.assign(new Error(`Required migration file missing: ${entry.version}`), {
+              migrationStep: entry.version,
+            });
+          }
+          continue;
+        }
+        const sqlText = fs.readFileSync(migrationFilePath, 'utf8');
+        if (!sqlText.trim()) continue;
+        const checksum = crypto.createHash('sha256').update(sqlText, 'utf8').digest('hex').slice(0, 16);
+
+        await client.query('BEGIN');
+        try {
+          await client.query(sqlText);
+          await client.query(
+            `INSERT INTO schema_migrations (version, checksum, applied_at)
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (version) DO UPDATE SET checksum = EXCLUDED.checksum`,
+            [entry.version, checksum]
+          );
+          await client.query('COMMIT');
+        } catch (migErr) {
+          await client.query('ROLLBACK').catch(() => {});
+          if (migErr && typeof migErr === 'object') {
+            (migErr as Record<string, unknown>).migrationStep = entry.version;
+          }
+          throw migErr;
+        }
       }
+    };
+
+    // Phase 1: Core migrations (001..003 + 006 compatibility repair)
+    await applyOrderedMigrations('core');
+
+    // Verify core authentication & account schema right away so broker issues cannot mask/block core auth
+    const coreCheck = await validateDatabaseSchema(client, 'core');
+    coreSchemaReady = coreCheck.coreOk;
+    if (!coreCheck.coreOk) {
+      const msg = `Core schema validation failed: ${formatSchemaValidationReport(coreCheck)}`;
+      const err = Object.assign(new Error(msg), { migrationStep: 'validate_core_schema' });
+      lastCoreSchemaErrorObj = err;
+      throw err;
+    }
+    lastCoreSchemaErrorObj = null;
+
+    // Phase 2: Authoritative METAT5 broker migrations (004..005) — isolated so broker errors never block core auth
+    let brokerErrToThrow: unknown = null;
+    try {
+      await applyOrderedMigrations('broker');
+      const fullReport = await validateDatabaseSchema(client);
+      brokerSchemaReady = fullReport.brokerOk;
+      if (!fullReport.brokerOk) {
+        const msg = `Broker schema validation failed: ${formatSchemaValidationReport(fullReport)}`;
+        brokerErrToThrow = Object.assign(new Error(msg), { migrationStep: 'validate_broker_schema' });
+      } else {
+        lastBrokerSchemaErrorObj = null;
+        dbMetrics.lastBrokerSchemaError = null;
+      }
+    } catch (brokerErr) {
+      brokerSchemaReady = false;
+      brokerErrToThrow = brokerErr;
+      lastBrokerSchemaErrorObj = brokerErr;
+      dbMetrics.lastBrokerSchemaError = formatDatabaseErrorSummary(brokerErr);
+      console.error(
+        `[DB] Broker migration/validation failed (core auth remains available): ${dbMetrics.lastBrokerSchemaError}`
+      );
     }
 
-    // Apply additive METAT5 CFD brokerage execution engine schema (instruments, orders, positions, deals, event outbox)
-    currentStep = '005_metat5_broker_engine.sql';
-    const brokerEngineMigrationPath = path.resolve(
-      process.cwd(),
-      'server',
-      'migrations',
-      '005_metat5_broker_engine.sql'
-    );
-    if (fs.existsSync(brokerEngineMigrationPath)) {
-      const brokerEngineSql = fs.readFileSync(brokerEngineMigrationPath, 'utf8');
-      if (brokerEngineSql.trim()) {
-        await client.query(brokerEngineSql);
-        await client.query(
-          `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
-          ['005_metat5_broker_engine.sql']
-        );
-      }
+    const appliedCountRes = await client.query<{ c: number }>('SELECT COUNT(*)::int AS c FROM schema_migrations');
+    dbMetrics.appliedMigrationsCount = Number(appliedCountRes.rows[0]?.c || 0);
+
+    if (brokerErrToThrow) {
+      throw brokerErrToThrow;
     }
   } catch (err) {
+    if (err && typeof err === 'object' && !(err as Record<string, unknown>).migrationStep) {
+      (err as Record<string, unknown>).migrationStep = currentStep;
+    }
     console.error(`[DB] Schema initialization failed at step "${currentStep}": ${formatDatabaseErrorSummary(err)}`);
     throw err;
   } finally {
@@ -1933,22 +2541,79 @@ async function runSchemaAndSeed(): Promise<void> {
   }
 }
 
-const REQUIRED_MIGRATION_VERSIONS = ['004_metat5_integration.sql', '005_metat5_broker_engine.sql'];
+const REQUIRED_MIGRATION_VERSIONS = ORDERED_MIGRATIONS.map((m) => m.version);
 
-async function checkMigrationsAlreadyApplied(): Promise<boolean> {
+async function checkMigrationsAlreadyApplied(groupFilter?: 'core' | 'broker'): Promise<boolean> {
   if (!pool || String(process.env.FORCE_SCHEMA_SYNC || '').toLowerCase() === 'true') {
     return false;
   }
   try {
+    const requiredVersions = groupFilter
+      ? ORDERED_MIGRATIONS.filter((m) => m.group === groupFilter).map((m) => m.version)
+      : REQUIRED_MIGRATION_VERSIONS;
     const res = await pool.query<{ version: string }>(
       'SELECT version FROM schema_migrations WHERE version = ANY($1::text[])',
-      [REQUIRED_MIGRATION_VERSIONS]
+      [requiredVersions]
     );
     const applied = new Set(res.rows.map((r) => r.version));
-    return REQUIRED_MIGRATION_VERSIONS.every((v) => applied.has(v));
+    dbMetrics.appliedMigrationsCount = Math.max(dbMetrics.appliedMigrationsCount, res.rows.length);
+    if (!requiredVersions.every((v) => applied.has(v))) {
+      return false;
+    }
+
+    // Never trust schema_migrations blindly: verify live tables, columns, types, constraints, and indexes exist
+    const report = await validateDatabaseSchema(pool, groupFilter);
+    if (groupFilter === 'core') {
+      return report.coreOk;
+    }
+    if (!report.ok) {
+      console.warn(
+        `[DB] schema_migrations marked complete, but live schema validation detected drift: ${formatSchemaValidationReport(report)}. Re-running additive compatibility sync.`
+      );
+    }
+    return report.ok;
   } catch {
     return false;
   }
+}
+
+export async function ensureCoreDatabaseSchema(): Promise<void> {
+  if (!pool) {
+    throw new Error('DATABASE_URL is not configured');
+  }
+  if (coreSchemaReady) {
+    return;
+  }
+  if (lastCoreSchemaErrorObj && Date.now() - coreSchemaFailedAtMs < SCHEMA_FAILURE_COOLDOWN_MS) {
+    throw lastCoreSchemaErrorObj;
+  }
+  if (!coreSchemaPromise) {
+    coreSchemaPromise = (async () => {
+      const coreOk = await checkMigrationsAlreadyApplied('core');
+      if (coreOk) {
+        dbMetrics.schemaCheckShortCircuits += 1;
+        coreSchemaReady = true;
+        lastCoreSchemaErrorObj = null;
+        return;
+      }
+      try {
+        await ensureDatabaseSchema();
+      } catch (err) {
+        // If full sync failed ONLY in broker phase while core auth schema validated cleanly, allow core auth to proceed
+        if (coreSchemaReady) {
+          lastCoreSchemaErrorObj = null;
+          return;
+        }
+        throw err;
+      }
+    })().catch((err) => {
+      coreSchemaFailedAtMs = Date.now();
+      lastCoreSchemaErrorObj = err;
+      coreSchemaPromise = null;
+      throw err;
+    });
+  }
+  return coreSchemaPromise;
 }
 
 export async function ensureDatabaseSchema(): Promise<void> {
@@ -1967,15 +2632,25 @@ export async function ensureDatabaseSchema(): Promise<void> {
       if (alreadyApplied) {
         dbMetrics.schemaCheckShortCircuits += 1;
         schemaReady = true;
+        coreSchemaReady = true;
+        brokerSchemaReady = true;
         dbMetrics.lastSchemaError = null;
+        dbMetrics.lastBrokerSchemaError = null;
         lastSchemaErrorObj = null;
+        lastCoreSchemaErrorObj = null;
+        lastBrokerSchemaErrorObj = null;
         return;
       }
       dbMetrics.schemaSyncRuns += 1;
       await runSchemaAndSeed();
       schemaReady = true;
+      coreSchemaReady = true;
+      brokerSchemaReady = true;
       dbMetrics.lastSchemaError = null;
+      dbMetrics.lastBrokerSchemaError = null;
       lastSchemaErrorObj = null;
+      lastCoreSchemaErrorObj = null;
+      lastBrokerSchemaErrorObj = null;
     })().catch((err) => {
       schemaFailedAtMs = Date.now();
       lastSchemaErrorObj = err;
@@ -1985,6 +2660,27 @@ export async function ensureDatabaseSchema(): Promise<void> {
     });
   }
   return schemaPromise;
+}
+
+export async function requireCoreDb(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (!pool) {
+    res.status(503).json({
+      error: 'PostgreSQL DATABASE_URL is not configured on the server.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
+    return;
+  }
+  try {
+    await ensureCoreDatabaseSchema();
+    next();
+  } catch (err) {
+    const info = classifyDatabaseError(err);
+    console.error(`Core database availability check failed: ${formatDatabaseErrorSummary(err)}`);
+    res.status(info.httpStatus).json({
+      error: info.publicMessage,
+      code: info.errorCode,
+    });
+  }
 }
 
 export async function requireDb(_req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -2014,6 +2710,8 @@ let lastHealthCheckResult: {
   connected: boolean;
   latencyMs: number;
   schemaReady?: boolean;
+  coreSchemaReady?: boolean;
+  brokerSchemaReady?: boolean;
   isNeon?: boolean;
   isPooled?: boolean;
   errorCode?: string;
@@ -2030,6 +2728,8 @@ export async function checkDatabaseHealth(force = false): Promise<{
   connected: boolean;
   latencyMs: number;
   schemaReady?: boolean;
+  coreSchemaReady?: boolean;
+  brokerSchemaReady?: boolean;
   isNeon?: boolean;
   isPooled?: boolean;
   errorCode?: string;
@@ -2045,14 +2745,20 @@ export async function checkDatabaseHealth(force = false): Promise<{
     // Cheap connectivity check only — NEVER trigger multi-second schema migrations from /api/health
     await pool.query('SELECT 1');
     const info = {
-      ok: schemaReady || !lastSchemaErrorObj,
+      ok: schemaReady || (!lastSchemaErrorObj && !lastCoreSchemaErrorObj),
       configured: true,
       connected: true,
       latencyMs: Date.now() - t0,
       schemaReady,
+      coreSchemaReady,
+      brokerSchemaReady,
       isNeon: isNeonDb,
       isPooled: isPooledEndpoint,
-      ...(lastSchemaErrorObj && !schemaReady ? { errorCode: classifyDatabaseError(lastSchemaErrorObj).errorCode } : {}),
+      ...(lastSchemaErrorObj && !schemaReady
+        ? { errorCode: classifyDatabaseError(lastSchemaErrorObj).errorCode }
+        : lastBrokerSchemaErrorObj && !brokerSchemaReady
+          ? { errorCode: classifyDatabaseError(lastBrokerSchemaErrorObj).errorCode }
+          : {}),
     };
     lastHealthCheckResult = info;
     lastHealthCheckAt = Date.now();
@@ -2065,6 +2771,8 @@ export async function checkDatabaseHealth(force = false): Promise<{
       connected: info.kind === 'schema',
       latencyMs: Date.now() - t0,
       schemaReady,
+      coreSchemaReady,
+      brokerSchemaReady,
       isNeon: isNeonDb,
       isPooled: isPooledEndpoint,
       errorCode: info.errorCode,
