@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { Router } from 'express';
-import { query, queryOne, execute, requireDb, addNotification, logSecurityEvent, getSetting } from '../db.ts';
+import { query, queryOne, execute, requireDb, addNotification, logSecurityEvent, getSetting, classifyDatabaseError, formatDatabaseErrorSummary } from '../db.ts';
 import { config } from '../config.ts';
 import { randomId, decryptToken } from '../crypto.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
@@ -529,6 +529,12 @@ router.post('/auth/login', requireDb, async (req, res) => {
     res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
     res.json({ ok: true, user: formatPublicUser(loggedUser) });
   } catch (err) {
+    const info = classifyDatabaseError(err);
+    if (info.kind === 'connection' || info.kind === 'schema') {
+      console.error(`Login database error: ${formatDatabaseErrorSummary(err)}`);
+      res.status(info.httpStatus).json({ error: info.publicMessage, code: info.errorCode });
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
   }
 });

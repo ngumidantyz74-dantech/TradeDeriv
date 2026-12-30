@@ -124,6 +124,84 @@ CREATE TABLE IF NOT EXISTS metat5_audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Safe additive compatibility guards for pre-existing tables created by earlier deployments.
+-- CREATE TABLE IF NOT EXISTS does not add missing columns on existing tables; ensure every
+-- column referenced by indexes or queries exists without dropping or wiping existing data.
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS connected_account_id INTEGER;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS external_login_id TEXT;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS account_type TEXT NOT NULL DEFAULT 'CFDs | Standard';
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS wallet_bucket TEXT NOT NULL DEFAULT 'mt5_standard';
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'USD';
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS leverage INTEGER NOT NULL DEFAULT 1000;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS allocated_balance NUMERIC(18, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS reserved_margin NUMERIC(18, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS unrealized_pnl NUMERIC(18, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS equity NUMERIC(18, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS sync_sequence BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS last_reconciled_at TIMESTAMPTZ;
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS ticket_id TEXT;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS ticket_hash TEXT;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS metat5_account_id INTEGER;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'issued';
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS origin_ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS redeemed_at TIMESTAMPTZ;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS redeemed_by_key_id TEXT;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS revoke_reason TEXT;
+
+-- Safely backfill metat5_sso_tickets.status from legacy timestamp columns when present
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'revoked_at'
+  ) THEN
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''revoked'' WHERE status = ''issued'' AND revoked_at IS NOT NULL';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'redeemed_at'
+  ) THEN
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE status = ''issued'' AND redeemed_at IS NOT NULL';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'consumed_at'
+  ) THEN
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''redeemed'' WHERE status = ''issued'' AND consumed_at IS NOT NULL';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'expires_at'
+  ) THEN
+    EXECUTE 'UPDATE metat5_sso_tickets SET status = ''expired'' WHERE status = ''issued'' AND expires_at IS NOT NULL AND expires_at < NOW()';
+  END IF;
+END $$;
+
+ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS request_fingerprint TEXT;
+ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'matched';
+ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS reference_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS details_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'legacy_event';
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS user_id INTEGER;
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS ip_address TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT 'success';
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE metat5_audit_logs ADD COLUMN IF NOT EXISTS details_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_metat5_accounts_user ON metat5_accounts (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_metat5_sso_tickets_user ON metat5_sso_tickets (user_id, issued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_metat5_sso_tickets_active ON metat5_sso_tickets (ticket_hash) WHERE status = 'issued';

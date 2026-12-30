@@ -253,13 +253,174 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
   return runBody();
 }
 
+export type DatabaseErrorKind = 'connection' | 'schema' | 'other';
+
+export interface ClassifiedDatabaseError {
+  kind: DatabaseErrorKind;
+  httpStatus: number;
+  errorCode: 'DATABASE_UNAVAILABLE' | 'DATABASE_SCHEMA_ERROR' | 'DATABASE_ERROR';
+  publicMessage: string;
+  pgCode?: string;
+  table?: string;
+  column?: string;
+  constraint?: string;
+  detail?: string;
+  hint?: string;
+  position?: string;
+  message: string;
+}
+
+const TRANSIENT_PG_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+  '57P01', // admin_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now (Neon wakeup)
+  '08000', // connection_exception
+  '08001', // sqlclient_unable_to_establish_sqlconnection
+  '08003', // connection_does_not_exist
+  '08004', // sqlserver_rejected_establishment_of_sqlconnection
+  '08006', // connection_failure
+  '08P01', // protocol_violation
+  '53300', // too_many_connections
+  '53400', // configuration_limit_exceeded
+]);
+
+const SCHEMA_PG_CODES = new Set([
+  '42703', // undefined_column
+  '42P01', // undefined_table
+  '42701', // duplicate_column
+  '42601', // syntax_error
+  '42804', // datatype_mismatch
+  '42883', // undefined_function
+  '42P07', // duplicate_table
+  '42P10', // invalid_column_reference
+  '42809', // wrong_object_type
+  '42501', // insufficient_privilege
+  '22P02', // invalid_text_representation
+]);
+
+export function classifyDatabaseError(err: unknown): ClassifiedDatabaseError {
+  const e = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
+  const pgCode = typeof e.code === 'string' ? e.code : undefined;
+  const message =
+    err instanceof Error ? err.message : typeof e.message === 'string' ? e.message : String(err ?? 'Unknown database error');
+  const table = typeof e.table === 'string' ? e.table : undefined;
+  const column = typeof e.column === 'string' ? e.column : undefined;
+  const constraint = typeof e.constraint === 'string' ? e.constraint : undefined;
+  const detail = typeof e.detail === 'string' ? e.detail : undefined;
+  const hint = typeof e.hint === 'string' ? e.hint : undefined;
+  const position = typeof e.position === 'string' ? e.position : undefined;
+
+  const isSchemaCode = Boolean(pgCode && (SCHEMA_PG_CODES.has(pgCode) || pgCode.startsWith('42')));
+  const isSchemaMsg = /\bcolumn\b.+\bdoes not exist\b|\brelation\b.+\bdoes not exist\b|\bfunction\b.+\bdoes not exist\b/i.test(
+    message
+  );
+
+  if (isSchemaCode || isSchemaMsg) {
+    return {
+      kind: 'schema',
+      httpStatus: 500,
+      errorCode: 'DATABASE_SCHEMA_ERROR',
+      publicMessage: 'Database schema incompatibility detected. Please contact support or review server logs.',
+      pgCode,
+      table,
+      column,
+      constraint,
+      detail,
+      hint,
+      position,
+      message,
+    };
+  }
+
+  const isConnCode = Boolean(pgCode && TRANSIENT_PG_CODES.has(pgCode));
+  const isConnMsg =
+    /connection terminated|connection refused|timeout expired|timed out|econnreset|etimedout|socket hang up|neon|endpoint is disabled|cannot connect now|server closed the connection|too many clients|database_url is not configured/i.test(
+      message
+    );
+
+  if (isConnCode || isConnMsg) {
+    return {
+      kind: 'connection',
+      httpStatus: 503,
+      errorCode: 'DATABASE_UNAVAILABLE',
+      publicMessage: 'Database temporarily unavailable (Neon wakeup or connection error). Please retry.',
+      pgCode,
+      table,
+      column,
+      constraint,
+      detail,
+      hint,
+      position,
+      message,
+    };
+  }
+
+  return {
+    kind: 'other',
+    httpStatus: 500,
+    errorCode: 'DATABASE_ERROR',
+    publicMessage: 'Database error occurred. Please retry or contact support.',
+    pgCode,
+    table,
+    column,
+    constraint,
+    detail,
+    hint,
+    position,
+    message,
+  };
+}
+
+export function formatDatabaseErrorSummary(err: unknown): string {
+  const info = classifyDatabaseError(err);
+  const parts: string[] = [`kind=${info.kind}`];
+  if (info.pgCode) parts.push(`code=${info.pgCode}`);
+  if (info.table) parts.push(`table=${info.table}`);
+  if (info.column) parts.push(`column=${info.column}`);
+  if (info.constraint) parts.push(`constraint=${info.constraint}`);
+  if (info.position) parts.push(`position=${info.position}`);
+  parts.push(`message="${info.message}"`);
+  if (info.detail) parts.push(`detail="${info.detail}"`);
+  if (info.hint) parts.push(`hint="${info.hint}"`);
+  return parts.join(' ');
+}
+
+async function connectWithWakeupRetry(targetPool: Pool, maxAttempts = 3): Promise<PoolClient> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await targetPool.connect();
+    } catch (err) {
+      lastErr = err;
+      const info = classifyDatabaseError(err);
+      if (info.kind !== 'connection' || attempt === maxAttempts) {
+        throw err;
+      }
+      const delayMs = attempt * 750;
+      console.warn(
+        `[DB] Transient connection error during startup (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${formatDatabaseErrorSummary(err)}`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 async function runSchemaAndSeed(): Promise<void> {
   if (!pool) {
     throw new Error('DATABASE_URL is not configured');
   }
 
-  const client = await pool.connect();
+  let currentStep = 'connect';
+  const client = await connectWithWakeupRetry(pool);
   try {
+    currentStep = 'core_tables';
     await client.query(`
       CREATE TABLE IF NOT EXISTS roles (
         id SERIAL PRIMARY KEY,
@@ -795,7 +956,18 @@ async function runSchemaAndSeed(): Promise<void> {
     `);
 
     // Idempotent column migrations for pre-existing tables
+    currentStep = 'core_column_migrations';
     await client.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE virtual_orders ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'OPEN';
+      ALTER TABLE cashier_transactions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed';
+      ALTER TABLE email_logs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'sent';
+      ALTER TABLE smart_alerts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE administrators ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE quantum_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_login_id TEXT;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS deriv_account_id TEXT;
       ALTER TABLE connected_accounts ADD COLUMN IF NOT EXISTS external_deriv_login_id TEXT DEFAULT '';
@@ -880,6 +1052,7 @@ async function runSchemaAndSeed(): Promise<void> {
         stopped_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE';
       CREATE INDEX IF NOT EXISTS idx_analysis_sessions_user_status
         ON analysis_sessions (user_id, status, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_analysis_sessions_active_only
@@ -952,6 +1125,7 @@ async function runSchemaAndSeed(): Promise<void> {
         completed_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE bot_execution_runs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'RUNNING';
       CREATE INDEX IF NOT EXISTS idx_bot_execution_runs_user_status
         ON bot_execution_runs (user_id, status, started_at DESC);
 
@@ -1049,6 +1223,7 @@ async function runSchemaAndSeed(): Promise<void> {
 
     await backfillAllClientAndAccountIds(client);
 
+    currentStep = 'indexes_and_risk_defaults';
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_connected_accounts_user_login
       ON connected_accounts (user_id, deriv_login_id);
@@ -1145,6 +1320,7 @@ async function runSchemaAndSeed(): Promise<void> {
     }
 
     // One-time durable session revocation so all existing user/admin/quantum sessions start afresh
+    currentStep = 'session_revocation_flag';
     const SESSION_REVOKE_FLAG_KEY = 'fresh_session_revoke_quantum_auth_v1';
     const revokeFlagCheck = await client.query<{ key: string }>(
       'SELECT key FROM application_settings WHERE key = $1 LIMIT 1',
@@ -1318,6 +1494,7 @@ async function runSchemaAndSeed(): Promise<void> {
     }
 
     // Backward-compatible admin synchronization (never auto-assign historical trader clients to arbitrary delegated admins)
+    currentStep = 'admin_role_sync';
     await client.query(`
       UPDATE users
       SET admin_role_id = (SELECT id FROM admin_roles WHERE slug = 'super_admin' LIMIT 1)
@@ -1623,14 +1800,31 @@ async function runSchemaAndSeed(): Promise<void> {
       }
     }
 
+    // Track applied SQL migrations safely while still enforcing idempotent 004_metat5_integration.sql guards
+    currentStep = 'schema_migrations_table';
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
     // Apply additive METAT5 broker integration schema & append-only ledger triggers
+    currentStep = '004_metat5_integration.sql';
     const metat5MigrationPath = path.resolve(process.cwd(), 'server', 'migrations', '004_metat5_integration.sql');
     if (fs.existsSync(metat5MigrationPath)) {
       const metat5Sql = fs.readFileSync(metat5MigrationPath, 'utf8');
       if (metat5Sql.trim()) {
         await client.query(metat5Sql);
+        await client.query(
+          `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+          ['004_metat5_integration.sql']
+        );
       }
     }
+  } catch (err) {
+    console.error(`[DB] Schema initialization failed at step "${currentStep}": ${formatDatabaseErrorSummary(err)}`);
+    throw err;
   } finally {
     client.release();
   }
@@ -1651,16 +1845,21 @@ export async function ensureDatabaseSchema(): Promise<void> {
 
 export async function requireDb(_req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!pool) {
-    res.status(503).json({ error: 'PostgreSQL DATABASE_URL is not configured on the server.' });
+    res.status(503).json({
+      error: 'PostgreSQL DATABASE_URL is not configured on the server.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
     return;
   }
   try {
     await ensureDatabaseSchema();
     next();
   } catch (err) {
-    console.error('Database availability check failed:', err);
-    res.status(503).json({
-      error: 'Database temporarily unavailable (Neon wakeup or connection error). Please retry.',
+    const info = classifyDatabaseError(err);
+    console.error(`Database availability check failed: ${formatDatabaseErrorSummary(err)}`);
+    res.status(info.httpStatus).json({
+      error: info.publicMessage,
+      code: info.errorCode,
     });
   }
 }
@@ -1670,6 +1869,7 @@ let lastHealthCheckResult: {
   configured: boolean;
   connected: boolean;
   latencyMs: number;
+  errorCode?: string;
 } | null = null;
 let lastHealthCheckAt = 0;
 
@@ -1678,9 +1878,10 @@ export async function checkDatabaseHealth(force = false): Promise<{
   configured: boolean;
   connected: boolean;
   latencyMs: number;
+  errorCode?: string;
 }> {
   if (!pool) {
-    return { ok: false, configured: false, connected: false, latencyMs: 0 };
+    return { ok: false, configured: false, connected: false, latencyMs: 0, errorCode: 'DATABASE_UNAVAILABLE' };
   }
   if (!force && lastHealthCheckResult && Date.now() - lastHealthCheckAt < 30_000) {
     return lastHealthCheckResult;
@@ -1692,8 +1893,15 @@ export async function checkDatabaseHealth(force = false): Promise<{
     lastHealthCheckResult = { ok: true, configured: true, connected: true, latencyMs: Date.now() - t0 };
     lastHealthCheckAt = Date.now();
     return lastHealthCheckResult;
-  } catch {
-    lastHealthCheckResult = { ok: false, configured: true, connected: false, latencyMs: Date.now() - t0 };
+  } catch (err) {
+    const info = classifyDatabaseError(err);
+    lastHealthCheckResult = {
+      ok: false,
+      configured: true,
+      connected: info.kind === 'schema',
+      latencyMs: Date.now() - t0,
+      errorCode: info.errorCode,
+    };
     lastHealthCheckAt = Date.now();
     return lastHealthCheckResult;
   }

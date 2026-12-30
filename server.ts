@@ -29,6 +29,7 @@ import {
   logSystemError,
   pruneStaleOperationalData,
   startLogRetentionScheduler,
+  formatDatabaseErrorSummary,
 } from './server/db.ts';
 import { derivWs } from './server/deriv-client.ts';
 import { startMtmPositionMonitor } from './server/trade-execution.ts';
@@ -68,7 +69,7 @@ async function bootstrapServer() {
       .then(() => restoreBotRunsOnStartup())
       .then(() => pruneStaleOperationalData(true).catch(() => {}))
       .catch((err) => {
-        console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', err.message);
+        console.error('Initial PostgreSQL schema wakeup / bot recovery deferred:', formatDatabaseErrorSummary(err));
       });
   } else {
     console.warn('DATABASE_URL is not configured. Database-backed routes will return 503 until set.');
