@@ -360,11 +360,36 @@ export async function seedBrokerInstruments(client?: PoolClient): Promise<number
   return count;
 }
 
+const INSTRUMENT_CACHE_TTL_MS = 60_000;
+let allInstrumentsCache: { at: number; items: BrokerInstrumentSpec[] } | null = null;
+const instrumentBySymbolCache = new Map<string, { at: number; spec: BrokerInstrumentSpec }>();
+
+export function invalidateBrokerInstrumentCache(): void {
+  allInstrumentsCache = null;
+  instrumentBySymbolCache.clear();
+}
+
 export async function listBrokerInstruments(opts?: {
   category?: string;
   search?: string;
   tradableOnly?: boolean;
 }): Promise<BrokerInstrumentSpec[]> {
+  const isUnfiltered = !opts?.search && (!opts?.category || opts.category === 'All') && opts?.tradableOnly !== false;
+  if (isUnfiltered && allInstrumentsCache && Date.now() - allInstrumentsCache.at < INSTRUMENT_CACHE_TTL_MS) {
+    return allInstrumentsCache.items;
+  }
+
+  // If unfiltered cache is warm, filter in-memory with zero DB queries
+  if (allInstrumentsCache && Date.now() - allInstrumentsCache.at < INSTRUMENT_CACHE_TTL_MS && opts?.tradableOnly !== false) {
+    const q = opts?.search ? String(opts.search).trim().toLowerCase() : '';
+    const cat = opts?.category && opts.category !== 'All' ? String(opts.category).toLowerCase() : '';
+    return allInstrumentsCache.items.filter((spec) => {
+      if (cat && spec.category.toLowerCase() !== cat) return false;
+      if (q && !spec.symbol.toLowerCase().includes(q) && !spec.displayName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
   const conds: string[] = [];
   const vals: unknown[] = [];
   if (opts?.category && opts.category !== 'All') {
@@ -380,25 +405,36 @@ export async function listBrokerInstruments(opts?: {
     conds.push(`(LOWER(symbol) LIKE $${vals.length} OR LOWER(display_name) LIKE $${vals.length})`);
   }
   const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-  const rows = await query<any>(
+  let rows = await query<any>(
     `SELECT * FROM metat5_instruments ${where} ORDER BY category ASC, symbol ASC`,
     vals
   );
   if (rows.length === 0 && !opts?.search) {
     await seedBrokerInstruments();
-    const seeded = await query<any>(
+    invalidateBrokerInstrumentCache();
+    rows = await query<any>(
       `SELECT * FROM metat5_instruments ${where} ORDER BY category ASC, symbol ASC`,
       vals
     );
-    return seeded.map(rowToSpec);
   }
-  return rows.map(rowToSpec);
+  const items = rows.map(rowToSpec);
+  if (isUnfiltered) {
+    allInstrumentsCache = { at: Date.now(), items };
+  }
+  return items;
 }
 
 export async function getBrokerInstrument(symbol: string, client?: PoolClient): Promise<BrokerInstrumentSpec> {
   const clean = String(symbol || '').trim();
   if (!clean || clean.length > 40) {
     throw new MetaT5Error(400, 'INVALID_SYMBOL', 'A valid instrument symbol is required.');
+  }
+  const cacheKey = clean.toUpperCase();
+  if (!client) {
+    const cached = instrumentBySymbolCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < INSTRUMENT_CACHE_TTL_MS) {
+      return cached.spec;
+    }
   }
   const sql = 'SELECT * FROM metat5_instruments WHERE symbol = $1 LIMIT 1';
   let row = client
@@ -418,6 +454,7 @@ export async function getBrokerInstrument(symbol: string, client?: PoolClient): 
     );
     if (seedMatch) {
       await seedBrokerInstruments(client);
+      invalidateBrokerInstrumentCache();
       row = client
         ? (await client.query<any>(sql, [seedMatch.symbol])).rows[0]
         : await queryOne<any>(sql, [seedMatch.symbol]);
@@ -426,7 +463,15 @@ export async function getBrokerInstrument(symbol: string, client?: PoolClient): 
   if (!row) {
     throw new MetaT5Error(404, 'SYMBOL_NOT_FOUND', `Instrument "${clean}" is not offered by the broker.`);
   }
-  return rowToSpec(row);
+  const spec = rowToSpec(row);
+  if (!client) {
+    if (instrumentBySymbolCache.size >= 250) {
+      instrumentBySymbolCache.clear();
+    }
+    instrumentBySymbolCache.set(cacheKey, { at: Date.now(), spec });
+    instrumentBySymbolCache.set(spec.symbol.toUpperCase(), { at: Date.now(), spec });
+  }
+  return spec;
 }
 
 export function roundPrice(price: number, digits: number): number {

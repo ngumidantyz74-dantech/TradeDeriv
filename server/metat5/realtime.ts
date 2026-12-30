@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { config } from '../config.ts';
 import { queryOne } from '../db.ts';
 import { derivWs, type TickData } from '../deriv-client.ts';
+import { bandwidthMonitor } from '../bandwidth-monitor.ts';
 import {
   brokerEventEmitter,
   listBrokerEvents,
@@ -120,7 +121,9 @@ function removeSocketFromRooms(ws: AuthenticatedSocket): void {
 function safeSend(ws: WebSocket, frame: Record<string, unknown>): void {
   if (ws.readyState === WebSocket.OPEN) {
     try {
-      ws.send(JSON.stringify(frame));
+      const payload = JSON.stringify(frame);
+      ws.send(payload);
+      bandwidthMonitor.recordWsOutbound(`metat5:${String(frame.type || 'event')}`, Buffer.byteLength(payload));
     } catch {
       // ignore send errors on closing sockets
     }
@@ -320,6 +323,7 @@ export function createMetaT5BrokerWebSocketServer(): WebSocketServer {
             symbolRooms.set(sym, set);
           }
           set.add(ws);
+          derivWs.ensureSymbolSubscribed(sym).catch(() => {});
           // Send immediate snapshot if available
           const snap = derivWs.getLatestTick(sym);
           if (snap) {
@@ -425,6 +429,18 @@ export function createMetaT5BrokerWebSocketServer(): WebSocketServer {
   heartbeatTimer.unref?.();
 
   return wss;
+}
+
+export function getActiveMetaT5SubscribedSymbols(): string[] {
+  return Array.from(symbolRooms.keys());
+}
+
+export function getMetaT5RealtimeStats() {
+  return {
+    activeConnections: activeBrokerWss ? activeBrokerWss.clients.size : 0,
+    activeAccountRooms: accountRooms.size,
+    subscribedSymbolRooms: symbolRooms.size,
+  };
 }
 
 export function shutdownMetaT5BrokerWebSocketServer(): void {

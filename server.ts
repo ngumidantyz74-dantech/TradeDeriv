@@ -30,6 +30,7 @@ import {
   pruneStaleOperationalData,
   startLogRetentionScheduler,
   formatDatabaseErrorSummary,
+  getDatabaseStats,
 } from './server/db.ts';
 import { derivWs } from './server/deriv-client.ts';
 import { startMtmPositionMonitor } from './server/trade-execution.ts';
@@ -45,8 +46,16 @@ import adminRoutes from './server/routes/admin.ts';
 import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/intelligence.ts';
 import quantumRoutes from './server/routes/quantum.ts';
 import metat5Routes from './server/routes/metat5.ts';
-import { startMetaT5BrokerMonitor } from './server/metat5/broker-engine.ts';
-import { createMetaT5BrokerWebSocketServer } from './server/metat5/realtime.ts';
+import {
+  getActiveExposureSymbols,
+  getBrokerEngineStats,
+  startMetaT5BrokerMonitor,
+} from './server/metat5/broker-engine.ts';
+import {
+  createMetaT5BrokerWebSocketServer,
+  getActiveMetaT5SubscribedSymbols,
+  getMetaT5RealtimeStats,
+} from './server/metat5/realtime.ts';
 import {
   compressionAndBandwidthMiddleware,
   bandwidthMonitor,
@@ -516,6 +525,7 @@ async function bootstrapServer() {
 
   // Health & Public Settings
   app.get('/api/health', async (req, res) => {
+    const verbose = req.query.verbose === '1';
     const database = await checkDatabaseHealth();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -523,7 +533,16 @@ async function bootstrapServer() {
       status: 'ok',
       service: 'DERIV',
       database,
-      deriv: derivWs.getDiagnostics(req.query.verbose === '1'),
+      deriv: derivWs.getDiagnostics(verbose),
+      ...(verbose
+        ? {
+            resources: {
+              dbStats: getDatabaseStats(),
+              broker: getBrokerEngineStats(),
+              realtime: getMetaT5RealtimeStats(),
+            },
+          }
+        : {}),
       timestamp: new Date().toISOString(),
     });
   });
@@ -743,6 +762,8 @@ async function bootstrapServer() {
       if (st.hidden) continue;
       for (const s of st.symbols) demanded.add(s);
     }
+    for (const s of getActiveMetaT5SubscribedSymbols()) demanded.add(s);
+    for (const s of getActiveExposureSymbols()) demanded.add(s);
     return demanded;
   });
   derivWs.setHasExchangeListenersProvider(() => {

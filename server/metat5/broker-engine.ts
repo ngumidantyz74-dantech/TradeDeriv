@@ -1017,6 +1017,9 @@ export async function submitBrokerOrder(params: {
     return { status: 201, body };
   });
 
+  if (result.status === 201 && !result.body.idempotentReplay) {
+    markBrokerExposureActive(spec.symbol);
+  }
   emitPostCommitEvents(eventsToEmit);
   return result;
 }
@@ -1163,6 +1166,9 @@ export async function modifyBrokerOrder(params: {
     return { order };
   });
 
+  if (result.order?.symbol) {
+    markBrokerExposureActive(result.order.symbol);
+  }
   emitPostCommitEvents(eventsToEmit);
   return result;
 }
@@ -2276,28 +2282,91 @@ export async function listBrokerEvents(params: {
 let brokerMonitorTimer: ReturnType<typeof setInterval> | null = null;
 let brokerSwapTimer: ReturnType<typeof setInterval> | null = null;
 let monitorRunning = false;
+let hasActiveExposureHint = false;
+const activeExposureSymbols = new Set<string>();
+const brokerStats = {
+  riskSweepsExecuted: 0,
+  riskSweepsSkippedIdle: 0,
+  swapChecksSkippedIdle: 0,
+  lastRiskSweepAt: null as string | null,
+  lastExposureRefreshAt: 0,
+};
+
+export function markBrokerExposureActive(symbol?: string): void {
+  hasActiveExposureHint = true;
+  if (symbol) activeExposureSymbols.add(symbol);
+}
+
+export function getActiveExposureSymbols(): string[] {
+  return Array.from(activeExposureSymbols);
+}
+
+export function getBrokerEngineStats() {
+  return {
+    hasActiveExposure: hasActiveExposureHint,
+    activeExposureSymbolsCount: activeExposureSymbols.size,
+    riskSweepsExecuted: brokerStats.riskSweepsExecuted,
+    riskSweepsSkippedIdle: brokerStats.riskSweepsSkippedIdle,
+    swapChecksSkippedIdle: brokerStats.swapChecksSkippedIdle,
+    lastRiskSweepAt: brokerStats.lastRiskSweepAt,
+  };
+}
+
+async function refreshExposureHintFromDb(): Promise<void> {
+  try {
+    const rows = await query<{ symbol: string }>(
+      `SELECT DISTINCT symbol FROM metat5_positions WHERE status = 'open'
+       UNION
+       SELECT DISTINCT symbol FROM metat5_orders WHERE status = 'pending'`
+    );
+    activeExposureSymbols.clear();
+    for (const r of rows) {
+      if (r.symbol) activeExposureSymbols.add(String(r.symbol));
+    }
+    hasActiveExposureHint = activeExposureSymbols.size > 0;
+    brokerStats.lastExposureRefreshAt = Date.now();
+  } catch {
+    // Keep existing hint if DB is temporarily waking up
+  }
+}
 
 export function startMetaT5BrokerMonitor(): void {
   if (brokerMonitorTimer) return;
-  // Seed authoritative instrument catalog once at startup
-  seedBrokerInstruments().catch((err) => {
-    console.warn('[BrokerEngine] Instrument seed deferred:', (err as Error)?.message || err);
-  });
 
-  // Periodic risk/SL/TP/pending-order sweep every 1500ms
+  // Single non-blocking startup check for active open exposure (never runs a repeating idle loop)
+  setTimeout(() => {
+    refreshExposureHintFromDb().catch(() => {});
+  }, 5000).unref?.();
+
+  // Demand-driven risk/SL/TP/pending-order sweep every 5s ONLY when active exposure exists
   brokerMonitorTimer = setInterval(() => {
+    if (!hasActiveExposureHint) {
+      brokerStats.riskSweepsSkippedIdle += 1;
+      return;
+    }
     if (monitorRunning) return;
     monitorRunning = true;
+    brokerStats.riskSweepsExecuted += 1;
+    brokerStats.lastRiskSweepAt = new Date().toISOString();
     evaluateBrokerRiskAndTriggers()
+      .then(async () => {
+        if (Date.now() - brokerStats.lastExposureRefreshAt >= 60_000) {
+          await refreshExposureHintFromDb();
+        }
+      })
       .catch(() => {})
       .finally(() => {
         monitorRunning = false;
       });
-  }, 1500);
+  }, 5000);
   brokerMonitorTimer.unref?.();
 
-  // Check daily UTC swap rollover every 15 minutes (idempotent per position & UTC date)
+  // Daily UTC swap rollover check ONLY when active open exposure exists (idempotent per position & date)
   brokerSwapTimer = setInterval(() => {
+    if (!hasActiveExposureHint) {
+      brokerStats.swapChecksSkippedIdle += 1;
+      return;
+    }
     const now = new Date();
     if (now.getUTCHours() === 22 || now.getUTCHours() === 23) {
       applyDailySwapRollover().catch(() => {});

@@ -128,13 +128,12 @@ export const config = {
   derivApiBase: 'https://api.derivws.com',
   derivOAuthRedirectUri: (process.env.DERIV_OAUTH_REDIRECT_URI || '').trim().replace(/\/+$/, ''),
   derivOAuthScopes: (process.env.DERIV_OAUTH_SCOPES || 'trade account_manage').trim(),
-  derivWsUrl: (process.env.DERIV_WS_URL || 'wss://red.derivws.com/websockets/v3').trim(),
+  derivWsUrl: (process.env.DERIV_WS_URL || 'wss://ws.derivws.com/websockets/v3').trim(),
   derivWsClusters: [
-    'wss://red.derivws.com/websockets/v3',
     'wss://ws.derivws.com/websockets/v3',
+    'wss://ws.binaryws.com/websockets/v3',
     'wss://green.derivws.com/websockets/v3',
     'wss://blue.derivws.com/websockets/v3',
-    'wss://ws.binaryws.com/websockets/v3',
   ],
 
   brevoApiKey: process.env.BREVO_API_KEY || '',

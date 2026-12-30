@@ -42,12 +42,17 @@
 | `METAT5_SLIPPAGE_DEFAULT_PIPS` | Optional | `20` | Default max allowed slippage in points when `requestedPrice` is provided. |
 | `METAT5_SWAP_ENABLED` | Optional | `true` | Enables idempotent daily UTC swap rollover. |
 | `METAT5_STRICT_DERIV_QUOTES` | Optional | `false` | When `true`, rejects non-`deriv_ws` quotes (`live_pulse`/`cached`) for order execution. |
+| `DERIV_WS_URL` | Optional | `wss://ws.derivws.com/websockets/v3` | Official Deriv public market-data WebSocket endpoint (sequentially falls back to `ws.binaryws.com`, `green.derivws.com`, `blue.derivws.com`). |
+| `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`004`/`005`). |
+| `PG_POOL_MAX` | Optional | `4` (remote) / `10` (local) | Bounded runtime pool size (`2..10`). Lower values minimize Neon idle compute-hours and connections. |
+| `FORCE_SCHEMA_SYNC` | Optional | `false` | Set `true` only once to bypass the `schema_migrations` fast-path check and force DDL re-verification. |
 
 ### METAT5 (Separate Render Service)
 | Variable | Required | Description |
 | --- | --- | --- |
 | `TRADEDERIV_BASE_URL` | Yes | Base HTTPS URL of TRADE DERIV (`https://app.dqianalyser.site`). |
 | `TRADEDERIV_WS_URL` | Yes | WebSocket URL (`wss://app.dqianalyser.site/ws/metat5`). |
+| `TRADE_DERIV_AUTH_LOGIN_PATH` | Yes | Exact direct-login verification path: **`/api/integrations/metat5/auth/verify-credentials`** (`POST`, HMAC-SHA256 signed). |
 | `METAT5_HMAC_SECRET` | Yes | Exact same shared secret as TRADE DERIV `METAT5_HMAC_SECRET`. |
 | `METAT5_SERVICE_KEY_ID` | Optional | Must match TRADE DERIV `METAT5_SERVICE_KEY_ID` (defaults to `metat5-primary`). |
 
@@ -96,6 +101,11 @@ Canonical string to sign (UTF-8, `\n`-joined):
 
 ## 5. Endpoint Catalog (v1 Compatible + v2 Brokerage)
 
+### A0. Public Zero-DB Readiness Endpoint (No Auth, No DB Queries)
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/metat5/status` (alias: `/api/integrations/metat5/status`) | Returns `contractVersion: "v2"`, `enabled`, `authLoginPath`, `ssoRedeemPath`, `wsPath`, `brokerRiskPolicy`, `deriv` diagnostics, cached `database` health, `dbStats`, `broker` monitor stats, `realtime` WS counts, and compact `bandwidth` totals. Never exposes secrets and never triggers DB queries or migrations. |
+
 ### A. User-Authenticated Endpoints (TRADE DERIV session cookie)
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -108,15 +118,17 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | `POST` | `/api/integrations/metat5/withdrawals` | Atomic, idempotent CFD → wallet withdrawal. |
 | `GET` | `/api/integrations/metat5/ledger` | Paginated append-only ledger entries for caller. |
 
-### B. Service-to-Service Endpoints (HMAC-SHA256 required)
+### B. Service-to-Service Endpoints (HMAC-SHA256 required — verified before DB access)
+> Unauthenticated or invalid-signature requests return `401` immediately in pure CPU with **0 DB queries**. Only validly signed requests trigger `ensureDatabaseSchema()` (fast-path cached) and atomic nonce persistence.
+
 | Method | Path | Version | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/api/integrations/metat5/sso/redeem` | v1 | Atomically redeems single-use SSO ticket. |
 | `POST` | `/api/integrations/metat5/sso/revoke` | v1 | Revokes unredeemed ticket. |
-| `POST` | `/api/integrations/metat5/auth/verify-credentials` | **v2** | Direct-login credential verification + accounts + stream token. |
+| `POST` | `/api/integrations/metat5/auth/verify-credentials` | **v2** | Direct-login credential verification + accounts + stream token (`TRADE_DERIV_AUTH_LOGIN_PATH`). |
 | `POST` | `/api/integrations/metat5/stream/token` | **v2** | Mints short-lived `/ws/metat5` stream token bound to `(userId, accountRef)`. |
-| `GET` | `/api/integrations/metat5/instruments` | **v2** | Authoritative CFD instrument specs (`?category=&search=&includeDisabled=`). |
-| `GET` | `/api/integrations/metat5/instruments/:symbol` | **v2** | Single instrument specification. |
+| `GET` | `/api/integrations/metat5/instruments` | **v2** | Authoritative CFD instrument specs (`?category=&search=&includeDisabled=`). Supports weak `ETag` / `304 Not Modified` + `Cache-Control: private, max-age=60`. |
+| `GET` | `/api/integrations/metat5/instruments/:symbol` | **v2** | Single instrument specification (supports weak `ETag` / `304 Not Modified`). |
 | `GET` | `/api/integrations/metat5/quotes?symbols=A,B` | **v2** | Validated live bid/ask/spread quotes (reports per-symbol staleness/closure errors). |
 | `GET` | `/api/integrations/metat5/candles?symbol=&granularity=&count=` | **v2** | Historical candles from Official Deriv public feed. |
 | `GET` | `/api/integrations/metat5/accounts/:accountRef` | v1 | Account identity mapping & balance snapshot. |
@@ -186,4 +198,80 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | `404` | `ACCOUNT_NOT_FOUND`, `SYMBOL_NOT_FOUND`, `ORDER_NOT_FOUND`, `POSITION_NOT_FOUND` | Resource does not exist. |
 | `409` | `INSUFFICIENT_MARGIN`, `STALE_PRICE`, `MARKET_CLOSED`, `SLIPPAGE_EXCEEDED`, `IDEMPOTENCY_KEY_CONFLICT`, `POSITION_ALREADY_CLOSED`, `ORDER_NOT_PENDING` | Business state / execution conflict. |
 | `429` | `RATE_LIMITED` | Too many direct-login or order requests. |
-| `503` | `METAT5_NOT_CONFIGURED`, `QUOTE_UNAVAILABLE` | Integration or live quote feed unavailable. |
+| `503` | `METAT5_NOT_CONFIGURED`, `QUOTE_UNAVAILABLE`, `DATABASE_UNAVAILABLE` | Integration, live quote feed, or database temporarily unavailable. |
+| `500` | `DATABASE_SCHEMA_ERROR` | Required PostgreSQL migration/column missing (cooled down 60s to protect Neon compute). |
+
+---
+
+## 9. Exact Key JSON Request / Response Schemas
+
+### `POST /api/integrations/metat5/auth/verify-credentials` (`TRADE_DERIV_AUTH_LOGIN_PATH`)
+```json
+// Request
+{ "email": "trader@example.com", "password": "••••••", "accountRef": "MT5A_optional", "isVirtual": false }
+
+// Response 200
+{
+  "ok": true,
+  "user": { "userId": 42, "email": "trader@example.com", "fullName": "Jane Doe", "role": "user", "status": "active", "emailVerified": true },
+  "accounts": [{ "metat5AccountRef": "MT5A_...", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500 }],
+  "primaryAccount": { "metat5AccountRef": "MT5A_...", "allocatedBalance": 500, "equity": 500 },
+  "stream": { "token": "<hs256-jwt>", "expiresAt": "2026-12-30T14:30:00.000Z", "expiresInSeconds": 300 }
+}
+```
+
+### `POST /api/integrations/metat5/accounts/:accountRef/orders` (`Idempotency-Key` required)
+```json
+// Request (MARKET or BUY_LIMIT / SELL_LIMIT / BUY_STOP / SELL_STOP)
+{
+  "externalUserId": 42,
+  "symbol": "frxEURUSD",
+  "orderType": "MARKET",
+  "side": "BUY",
+  "volume": 0.5,
+  "requestedPrice": 1.1001,
+  "slippageMaxPoints": 20,
+  "sl": 1.095,
+  "tp": 1.11,
+  "comment": "terminal order"
+}
+
+// Response 201
+{
+  "ok": true,
+  "idempotentReplay": false,
+  "order": { "orderUid": "m5ord_...", "status": "filled", "orderType": "MARKET", "side": "BUY", "volume": 0.5, "executedPrice": 1.1001 },
+  "position": { "positionUid": "m5pos_...", "status": "open", "openVolume": 0.5, "openPrice": 1.1001, "marginRequired": 55.01, "sl": 1.095, "tp": 1.11 },
+  "deal": { "dealUid": "m5deal_...", "dealType": "open", "commission": 1.75, "grossPnl": 0, "netPnl": -1.75, "balanceAfter": 498.25 },
+  "account": { "metat5AccountRef": "MT5A_...", "allocatedBalance": 498.25, "reservedMargin": 55.01, "freeMargin": 443.24, "equity": 498.25 },
+  "quote": { "symbol": "frxEURUSD", "bid": 1.1, "ask": 1.1001, "spread": 0.0001, "epoch": 1798640000, "source": "deriv_ws" }
+}
+```
+
+### `POST /api/integrations/metat5/accounts/:accountRef/positions/:positionId/close`
+```json
+// Request (omit volume for full close; provide volume < openVolume for partial close)
+{ "externalUserId": 42, "volume": 0.25 }
+```
+
+### `GET /api/integrations/metat5/accounts/:accountRef/snapshot`
+Returns `{ ok, account, openPositions, pendingOrders, recentDeals, latestEventSeq, serverTime }`.
+
+### `GET /api/integrations/metat5/accounts/:accountRef/events?sinceSeq=<n>`
+Returns `{ ok, accountRef, sinceSeq, events: [{ eventSeq, accountSeq, eventUid, eventType, payload, createdAt }] }`.
+
+---
+
+## 10. Render Free & Neon Scale-to-Zero Operational Limitations (Important)
+
+- **Demand-Driven Background Design (No Fake Keep-Alive Pings):** TRADE DERIV intentionally uses **zero** fake keep-alive pings, self-generated WebSocket traffic, or idle DB polling.
+  - Deriv public WebSocket opens lazily **only** when a TRADE DERIV user, METAT5 terminal subscriber, or open/pending CFD position requires live quotes.
+  - The broker risk/SL/TP/pending-order/swap monitor executes **zero database queries** when no open positions or pending orders exist (`hasActiveExposure === false`).
+- **What Is Safe During METAT5 Terminal Disconnect or Browser Close:**
+  - All balances, positions, pending orders, deals, ledger entries, and event outbox rows are persisted transactionally in PostgreSQL.
+  - While the TRADE DERIV server process is running, SL/TP triggers, pending orders, margin calls, stop-out liquidations, and swap rollovers continue server-side even if METAT5 closes or loses connectivity. On reconnect, METAT5 catches up gaplessly via `sinceSeq`.
+- **Honest Limitation on Sleeping Render Free / Process Restarts:**
+  - If TRADE DERIV runs on a **Render Free** web service that spins down due to inactivity (or during a deploy/restart), **no in-process monitor can guarantee uninterrupted 24/7 SL/TP execution, stop-out liquidation, or UTC swap rollover while the container is asleep or stopped.**
+  - Upon wakeup, the server checks once for active exposure, re-engages the monitor, and executes idempotent swap/risk evaluation using current live quotes (gap slippage may occur relative to prices missed during sleep).
+  - **Production requirement for live real-money CFD protection:** Deploy TRADE DERIV on an **always-on Render plan** (e.g., Starter or higher, matching `render.yaml`) with Neon pooled runtime URL (`DATABASE_URL`) and optional direct migration URL (`DATABASE_URL_DIRECT`).
+

@@ -91,6 +91,13 @@ export class DerivWebSocketClient {
   private lastDerivTickAt: number | null = null;
   private lastError = '';
   private reconnectAttempts = 0;
+  private totalReconnects = 0;
+  private consecutiveClusterFailures = 0;
+  private circuitOpenUntilMs = 0;
+  private readonly circuitFailureThreshold = 5;
+  private readonly circuitOpenDurationMs = 3 * 60_000;
+  private readonly maxBackoffMs = 5 * 60_000;
+  private endpointCooldownUntil = new Map<string, number>();
 
   private tickListeners = new Set<TickListener>();
   private exchangeTickListeners = new Set<ExchangeTickListener>();
@@ -123,27 +130,8 @@ export class DerivWebSocketClient {
     }
   }
   private userEventListeners = new Set<UserEventListener>();
-  private subscribedSymbols = new Set<string>([
-    '1HZ100V',
-    '1HZ15V',
-    '1HZ10V',
-    '1HZ25V',
-    '1HZ50V',
-    '1HZ75V',
-    'R_100',
-    'R_75',
-    'R_50',
-    'R_25',
-    'R_10',
-    'BOOM1000',
-    'CRASH1000',
-    'frxEURUSD',
-    'frxGBPUSD',
-    'frxXAUUSD',
-    'cryBTCUSD',
-    'cryETHUSD',
-    'OTC_NDX',
-  ]);
+  // Demand-driven: start empty so zero idle upstream subscriptions run when nobody watches markets
+  private subscribedSymbols = new Set<string>();
   private activeStreamSymbols = new Set<string>();
   private marketClosedSymbols = new Map<string, string>();
   private quoteKeepaliveTimer: NodeJS.Timeout | null = null;
@@ -232,16 +220,21 @@ export class DerivWebSocketClient {
   }
 
   public getDiagnostics(verbose = false) {
+    const circuitOpen = this.circuitOpenUntilMs > Date.now();
     return {
       connected: this.isConnected,
       endpoint: this.lastWorkingEndpoint || config.derivWsUrl,
       subscribedSymbols: this.subscribedSymbols.size,
       subscribedSymbolsCount: this.subscribedSymbols.size,
+      activeStreamSymbolsCount: this.activeStreamSymbols.size,
       ...(verbose ? { subscribedSymbolList: Array.from(this.subscribedSymbols) } : {}),
       trackedPrices: this.latestTicks.size,
       marketClosedCount: this.marketClosedSymbols.size,
       lastDerivTickAt: this.lastDerivTickAt,
       reconnectAttempts: this.reconnectAttempts,
+      totalReconnects: this.totalReconnects,
+      circuitState: circuitOpen ? 'open' : 'closed',
+      circuitRetryAt: circuitOpen ? new Date(this.circuitOpenUntilMs).toISOString() : null,
       lastError: this.lastError || null,
     };
   }
@@ -367,6 +360,8 @@ export class DerivWebSocketClient {
     const nowMs = Date.now();
     const nowEpoch = Math.floor(nowMs / 1000);
     const demandSymbols = this.getDemandSymbols();
+    const hasExchange = this.hasActiveExchangeListeners();
+    if ((!demandSymbols || demandSymbols.size === 0) && !hasExchange) return;
 
     // Only pulse symbols actively demanded by visible WS clients or open orders (prevents blasting 105 idle symbols at 1Hz)
     for (const inst of CURATED_DERIV_INSTRUMENTS) {
@@ -440,18 +435,40 @@ export class DerivWebSocketClient {
     }
   }
 
+  private hasActiveDemand(): boolean {
+    const demand = this.getDemandSymbols();
+    if (demand !== null) {
+      return demand.size > 0 || this.hasActiveExchangeListeners();
+    }
+    return this.subscribedSymbols.size > 0 || this.tickListeners.size > 0;
+  }
+
   private scheduleReconnect(): void {
     if (this.reconnectTimer) return;
+    if (!this.hasActiveDemand()) {
+      return;
+    }
+    const now = Date.now();
+    let delayMs: number;
+    if (this.circuitOpenUntilMs > now) {
+      delayMs = Math.max(5000, this.circuitOpenUntilMs - now);
+    } else {
+      const exp = Math.min(8, this.reconnectAttempts);
+      const baseDelay = Math.min(this.maxBackoffMs, 3000 * Math.pow(2, exp));
+      const jitter = Math.round(Math.random() * Math.min(10_000, baseDelay * 0.25));
+      delayMs = baseDelay + jitter;
+    }
     bandwidthMonitor.recordWsReconnect();
-    const baseDelay = Math.min(30000, 2000 * Math.pow(1.5, Math.min(6, this.reconnectAttempts)));
-    const jitter = Math.round(Math.random() * Math.min(2000, baseDelay * 0.25));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+      if (!this.hasActiveDemand()) return;
       this.reconnectAttempts += 1;
+      this.totalReconnects += 1;
       this.connectCluster().catch(() => {
         this.scheduleReconnect();
       });
-    }, baseDelay + jitter);
+    }, delayMs);
+    this.reconnectTimer.unref?.();
   }
 
   public isMarketClosed(symbol: string): string | null {
@@ -562,26 +579,39 @@ export class DerivWebSocketClient {
   }
 
   public startMarketFeed(): void {
-    this.connectCluster()
-      .then(() => {
-        this.syncOpenOrderSymbols().catch(() => {});
-      })
-      .catch((err) => {
-        this.lastError = err instanceof Error ? err.message : 'Deriv WS initial connect failed';
-        this.scheduleReconnect();
-      });
+    // Demand-driven startup: only open upstream Deriv WS when active demand already exists
+    if (this.hasActiveDemand()) {
+      this.connectCluster()
+        .then(() => {
+          this.syncOpenOrderSymbols().catch(() => {});
+        })
+        .catch((err) => {
+          this.lastError = err instanceof Error ? err.message : 'Deriv WS initial connect failed';
+          this.scheduleReconnect();
+        });
+    }
 
     if (this.microTickTimer) clearInterval(this.microTickTimer);
     this.microTickTimer = setInterval(() => {
       this.runLiveMicroTickPulse();
     }, 1000);
+    this.microTickTimer.unref?.();
 
     if (this.quoteKeepaliveTimer) clearInterval(this.quoteKeepaliveTimer);
     this.quoteKeepaliveTimer = setInterval(async () => {
       try {
-        if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         const demand = this.getDemandSymbols();
         if (demand && demand.size === 0) return;
+
+        // Lazily establish Deriv WS connection when demand appears
+        if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          if (this.hasActiveDemand() && Date.now() >= this.circuitOpenUntilMs) {
+            this.connectCluster().catch(() => {
+              this.scheduleReconnect();
+            });
+          }
+          return;
+        }
 
         const nowEpoch = Math.floor(Date.now() / 1000);
         const staleSymbols: string[] = [];
@@ -589,7 +619,7 @@ export class DerivWebSocketClient {
           if (demand && !demand.has(sym)) continue;
           if (this.marketClosedSymbols.has(sym)) continue;
           const t = this.latestTicks.get(sym);
-          if (!t || t.source !== 'deriv_ws' || nowEpoch - t.epoch >= 12) {
+          if (!t || t.source !== 'deriv_ws' || nowEpoch - t.epoch >= 15) {
             staleSymbols.push(sym);
           }
         }
@@ -604,7 +634,8 @@ export class DerivWebSocketClient {
       } catch {
         // ignore keepalive failure
       }
-    }, 12000);
+    }, 15000);
+    this.quoteKeepaliveTimer.unref?.();
   }
 
   public async ensureSymbolSubscribed(symbol: string): Promise<void> {
@@ -655,44 +686,76 @@ export class DerivWebSocketClient {
     if (this.connectingPromise) {
       return this.connectingPromise;
     }
+    const now = Date.now();
+    if (this.circuitOpenUntilMs > now) {
+      throw new Error(`Deriv WS circuit breaker open until ${new Date(this.circuitOpenUntilMs).toISOString()}`);
+    }
 
     const appId = getWsFeedAppId();
-    const endpoints = this.lastWorkingEndpoint
-      ? [this.lastWorkingEndpoint, ...config.derivWsClusters.filter((e) => e !== this.lastWorkingEndpoint)]
-      : config.derivWsClusters;
+    const candidates = Array.from(
+      new Set([
+        ...(this.lastWorkingEndpoint ? [this.lastWorkingEndpoint] : []),
+        config.derivWsUrl,
+        ...config.derivWsClusters,
+      ])
+    ).filter(Boolean);
+
+    // Filter out endpoints still in cooldown; fall back to full list if all cooling down
+    const eligible = candidates.filter((ep) => (this.endpointCooldownUntil.get(ep) || 0) <= now);
+    const endpoints = eligible.length > 0 ? eligible : [candidates[0]];
 
     this.connectingPromise = (async () => {
-      const attempts = endpoints.map(
-        (base) =>
-          new Promise<{ ws: WebSocket; url: string }>((resolve, reject) => {
-            const url = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
-            const socket = new WebSocket(url);
-            const timeout = setTimeout(() => {
-              try {
-                socket.terminate();
-              } catch {
-                // ignore
-              }
-              reject(new Error(`Timeout connecting to ${base}`));
-            }, 5000);
-
-            socket.once('open', () => {
-              clearTimeout(timeout);
-              resolve({ ws: socket, url: base });
-            });
-            socket.once('error', (err) => {
-              clearTimeout(timeout);
-              reject(err);
-            });
-          })
-      );
-
       try {
-        const winner = await Promise.any(attempts);
+        let winner: { ws: WebSocket; url: string } | null = null;
+        let lastErr: Error | null = null;
+
+        // Probe endpoints sequentially instead of blasting 4-5 parallel sockets
+        for (const base of endpoints) {
+          try {
+            const ws = await new Promise<WebSocket>((resolve, reject) => {
+              const url = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
+              const socket = new WebSocket(url);
+              let done = false;
+              const finish = (err: Error | null, okWs?: WebSocket) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timeout);
+                if (err || !okWs) {
+                  try {
+                    socket.terminate();
+                  } catch {
+                    // ignore
+                  }
+                  reject(err || new Error(`Failed connecting to ${base}`));
+                } else {
+                  resolve(okWs);
+                }
+              };
+              const timeout = setTimeout(() => {
+                finish(new Error(`Timeout connecting to ${base}`));
+              }, 5000);
+              socket.once('open', () => finish(null, socket));
+              socket.once('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+            });
+            winner = { ws, url: base };
+            break;
+          } catch (err) {
+            lastErr = err instanceof Error ? err : new Error(`Failed connecting to ${base}`);
+            this.endpointCooldownUntil.set(base, Date.now() + 2 * 60_000);
+          }
+        }
+
+        if (!winner) {
+          throw lastErr || new Error('Unable to reach Deriv WebSocket endpoint');
+        }
+
         this.lastWorkingEndpoint = winner.url;
         this.ws = winner.ws;
         this.isConnected = true;
         this.reconnectAttempts = 0;
+        this.consecutiveClusterFailures = 0;
+        this.circuitOpenUntilMs = 0;
+        this.endpointCooldownUntil.delete(winner.url);
         this.lastError = '';
 
         winner.ws.on('message', (raw) => {
@@ -767,12 +830,14 @@ export class DerivWebSocketClient {
           this.lastError = err instanceof Error ? err.message : 'Deriv WS error';
         });
 
+        // Deriv closes idle WS after 2 minutes: ping every 60s ONLY while active demand exists
         if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
         this.keepAliveTimer = setInterval(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN && this.hasActiveDemand()) {
             this.ws.send(JSON.stringify({ ping: 1 }));
           }
-        }, 30000);
+        }, 60_000);
+        this.keepAliveTimer.unref?.();
 
         this.activeStreamSymbols.clear();
         this.marketClosedSymbols.clear();
@@ -783,6 +848,10 @@ export class DerivWebSocketClient {
 
         return winner.ws;
       } catch (err) {
+        this.consecutiveClusterFailures += 1;
+        if (this.consecutiveClusterFailures >= this.circuitFailureThreshold) {
+          this.circuitOpenUntilMs = Date.now() + this.circuitOpenDurationMs;
+        }
         this.lastError = err instanceof Error ? err.message : 'Unable to reach Deriv WebSocket cluster';
         throw err;
       } finally {

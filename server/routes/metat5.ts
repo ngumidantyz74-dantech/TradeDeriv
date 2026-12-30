@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { config } from '../config.ts';
-import { requireDb } from '../db.ts';
+import { classifyDatabaseError, ensureDatabaseSchema, getCachedDatabaseHealth, getDatabaseStats, requireDb } from '../db.ts';
 import { derivWs } from '../deriv-client.ts';
+import { bandwidthMonitor, checkNotModified, computeWeakEtag, getActiveWsClientCount, getWsTopologyStats } from '../bandwidth-monitor.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { ACCOUNT_REF_RE, verifyMetaT5Signature } from '../metat5/crypto.ts';
 import {
@@ -11,6 +12,7 @@ import {
   closeBrokerPosition,
   evaluateBrokerRiskAndTriggers,
   getBrokerAccountSnapshot,
+  getBrokerEngineStats,
   listBrokerDeals,
   listBrokerEvents,
   listBrokerOrders,
@@ -24,7 +26,7 @@ import {
   getValidatedBrokerQuote,
   listBrokerInstruments,
 } from '../metat5/instruments.ts';
-import { mintBrokerStreamToken } from '../metat5/realtime.ts';
+import { getMetaT5RealtimeStats, mintBrokerStreamToken } from '../metat5/realtime.ts';
 import {
   allocateFundsToMetaT5Account,
   appendMetaT5AuditLog,
@@ -119,6 +121,47 @@ router.use('/integrations/metat5', (_req, res, next) => {
   next();
 });
 
+function buildPublicMetaT5Status() {
+  const bw = bandwidthMonitor.getSnapshot(getActiveWsClientCount(), getWsTopologyStats());
+  return {
+    ok: true,
+    service: 'TRADE DERIV',
+    contractVersion: 'v2',
+    enabled: config.metat5.enabled,
+    authLoginPath: '/api/integrations/metat5/auth/verify-credentials',
+    ssoRedeemPath: '/api/integrations/metat5/sso/redeem',
+    wsPath: '/ws/metat5',
+    brokerRiskPolicy: {
+      maxQuoteAgeMs: config.metat5.maxQuoteAgeMs,
+      commissionPerLot: config.metat5.commissionPerLot,
+      marginCallPct: config.metat5.marginCallPct,
+      stopOutPct: config.metat5.stopOutPct,
+      defaultSlippagePoints: config.metat5.defaultSlippagePoints,
+      swapEnabled: config.metat5.swapEnabled,
+      strictDerivQuotes: config.metat5.strictDerivQuotes,
+    },
+    deriv: derivWs.getDiagnostics(false),
+    database: getCachedDatabaseHealth(),
+    dbStats: getDatabaseStats(),
+    broker: getBrokerEngineStats(),
+    realtime: getMetaT5RealtimeStats(),
+    bandwidth: {
+      httpRequests: bw.totals.httpRequests,
+      httpWireBytes: bw.totals.httpWireBytes,
+      wsBytesOut: bw.totals.wsBytesOut,
+      wsReconnects: bw.totals.wsReconnects,
+      cacheHitRatePct: bw.totals.cacheHitRatePct,
+    },
+    timestamp: new Date().toISOString(),
+  };
+}
+
+// Public zero-DB readiness & integration contract status endpoints (no secrets, no DB queries)
+router.get(['/metat5/status', '/integrations/metat5/status'], (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(buildPublicMetaT5Status());
+});
+
 async function requireMetaT5ServiceAuth(
   req: MetaT5ServiceRequest,
   res: Response,
@@ -139,16 +182,9 @@ async function requireMetaT5ServiceAuth(
   const signature = String(req.get('x-metat5-signature') || '').trim();
   const ipAddress = getClientIp(req);
 
+  // Pure CPU validation FIRST — never wake or query Neon for unauthenticated / invalid-HMAC traffic
   if (!keyId || !timingSafeStringEqual(keyId, config.metat5.serviceKeyId)) {
-    await appendMetaT5AuditLog(null, {
-      eventType: 'service_auth',
-      actorType: 'service',
-      actorId: keyId || 'missing',
-      ipAddress,
-      outcome: 'rejected',
-      reason: 'INVALID_KEY_ID',
-      details: { path: req.originalUrl, method: req.method },
-    });
+    console.warn(`[METAT5] Rejected service auth (INVALID_KEY_ID) ${req.method} ${req.originalUrl} from ${ipAddress}`);
     res.status(401).json({
       ok: false,
       error: 'Invalid or missing X-MetaT5-Key-Id header.',
@@ -169,19 +205,24 @@ async function requireMetaT5ServiceAuth(
   });
 
   if (!verification.ok) {
-    await appendMetaT5AuditLog(null, {
-      eventType: 'service_auth',
-      actorType: 'service',
-      actorId: keyId,
-      ipAddress,
-      outcome: 'rejected',
-      reason: verification.code,
-      details: { path: req.originalUrl, method: req.method },
-    });
+    console.warn(`[METAT5] Rejected service auth (${verification.code}) ${req.method} ${req.originalUrl} from ${ipAddress}`);
     res.status(401).json({
       ok: false,
       error: verification.error,
       code: verification.code,
+    });
+    return;
+  }
+
+  // Only AFTER cryptographic signature verification succeeds do we ensure DB readiness & consume nonce
+  try {
+    await ensureDatabaseSchema();
+  } catch (err) {
+    const info = classifyDatabaseError(err);
+    res.status(info.httpStatus).json({
+      ok: false,
+      error: info.publicMessage,
+      code: info.errorCode,
     });
     return;
   }
@@ -206,6 +247,15 @@ async function requireMetaT5ServiceAuth(
       return;
     }
   } catch (err) {
+    const info = classifyDatabaseError(err);
+    if (info.kind === 'connection' || info.kind === 'schema') {
+      res.status(info.httpStatus).json({
+        ok: false,
+        error: info.publicMessage,
+        code: info.errorCode,
+      });
+      return;
+    }
     sendMetaT5Error(res, err);
     return;
   }
@@ -382,7 +432,6 @@ router.get('/integrations/metat5/ledger', requireDb, requireAuth, async (req: Au
 
 router.post(
   '/integrations/metat5/sso/redeem',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -401,7 +450,6 @@ router.post(
 
 router.post(
   '/integrations/metat5/sso/revoke',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -423,7 +471,6 @@ router.post(
 // NOTE: Must be registered before /integrations/metat5/accounts/:accountRef
 router.get(
   '/integrations/metat5/accounts/by-user/:externalUserId',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -441,7 +488,6 @@ router.get(
 
 router.get(
   '/integrations/metat5/accounts/:accountRef',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -456,7 +502,6 @@ router.get(
 
 router.post(
   '/integrations/metat5/accounts/:accountRef/allocations',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -486,7 +531,6 @@ router.post(
 
 router.post(
   '/integrations/metat5/accounts/:accountRef/withdrawals',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -516,7 +560,6 @@ router.post(
 
 router.post(
   '/integrations/metat5/accounts/:accountRef/margin-sync',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -540,7 +583,6 @@ router.post(
 
 router.post(
   '/integrations/metat5/accounts/:accountRef/reconcile',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -564,7 +606,6 @@ router.post(
 
 router.post(
   '/integrations/metat5/accounts/:accountRef/status',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -586,7 +627,6 @@ router.post(
 
 router.get(
   '/integrations/metat5/accounts/:accountRef/ledger',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -606,7 +646,6 @@ router.get(
 
 router.get(
   '/integrations/metat5/reconciliation/reports',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -673,7 +712,6 @@ const orderSubmitRateLimiter = createSlidingRateLimiter(
 // 1. Server-to-server direct login credential verification (Argon2id/bcrypt on TRADE DERIV only)
 router.post(
   '/integrations/metat5/auth/verify-credentials',
-  requireDb,
   requireMetaT5ServiceAuth,
   directLoginRateLimiter,
   async (req: MetaT5ServiceRequest, res: Response) => {
@@ -717,7 +755,6 @@ router.post(
 // 2. Mint short-lived /ws/metat5 stream token (service-to-service)
 router.post(
   '/integrations/metat5/stream/token',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -761,10 +798,9 @@ router.post(
   }
 );
 
-// 4. Authoritative instrument specifications
+// 4. Authoritative instrument specifications (ETag + 60s private cache to minimize bandwidth & DB load)
 router.get(
   '/integrations/metat5/instruments',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -772,7 +808,13 @@ router.get(
       const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
       const tradableOnly = req.query.includeDisabled === 'true' ? false : true;
       const instruments = await listBrokerInstruments({ category, search, tradableOnly });
-      res.json({ ok: true, count: instruments.length, instruments });
+      const bodyStr = JSON.stringify({ ok: true, count: instruments.length, instruments });
+      const etag = computeWeakEtag(bodyStr);
+      res.removeHeader('Pragma');
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.setHeader('ETag', etag);
+      if (checkNotModified(req, res, etag)) return;
+      res.type('application/json').send(bodyStr);
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -781,12 +823,17 @@ router.get(
 
 router.get(
   '/integrations/metat5/instruments/:symbol',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
       const instrument = await getBrokerInstrument(req.params.symbol);
-      res.json({ ok: true, instrument });
+      const bodyStr = JSON.stringify({ ok: true, instrument });
+      const etag = computeWeakEtag(bodyStr);
+      res.removeHeader('Pragma');
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.setHeader('ETag', etag);
+      if (checkNotModified(req, res, etag)) return;
+      res.type('application/json').send(bodyStr);
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -796,7 +843,6 @@ router.get(
 // 5. Validated live broker quotes (Official Deriv public market-data feed)
 router.get(
   '/integrations/metat5/quotes',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -835,7 +881,6 @@ router.get(
 // 6. Historical candles synced from Official Deriv public market data
 router.get(
   '/integrations/metat5/candles',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -865,7 +910,6 @@ router.get(
 // 7. Authoritative broker account snapshot (balance, equity, margin, open positions, pending orders, recent deals, seq)
 router.get(
   '/integrations/metat5/accounts/:accountRef/snapshot',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -884,7 +928,6 @@ router.get(
 // 8. List open / closed / all positions
 router.get(
   '/integrations/metat5/accounts/:accountRef/positions',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -908,7 +951,6 @@ router.get(
 // 9. List pending / historical orders
 router.get(
   '/integrations/metat5/accounts/:accountRef/orders',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -938,7 +980,6 @@ router.get(
 // 10. Submit MARKET or pending order (BUY_LIMIT, SELL_LIMIT, BUY_STOP, SELL_STOP)
 router.post(
   '/integrations/metat5/accounts/:accountRef/orders',
-  requireDb,
   requireMetaT5ServiceAuth,
   orderSubmitRateLimiter,
   async (req: MetaT5ServiceRequest, res: Response) => {
@@ -973,7 +1014,6 @@ router.post(
 // 11. Modify pending order trigger/SL/TP
 router.patch(
   '/integrations/metat5/accounts/:accountRef/orders/:orderId',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -999,7 +1039,6 @@ router.patch(
 // 12. Cancel pending order
 router.post(
   '/integrations/metat5/accounts/:accountRef/orders/:orderId/cancel',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1022,7 +1061,6 @@ router.post(
 // 13. Modify open position SL/TP
 router.patch(
   '/integrations/metat5/accounts/:accountRef/positions/:positionId',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1047,7 +1085,6 @@ router.patch(
 // 14. Partial or full close position
 router.post(
   '/integrations/metat5/accounts/:accountRef/positions/:positionId/close',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1073,7 +1110,6 @@ router.post(
 // 15. Immutable execution / deal history
 router.get(
   '/integrations/metat5/accounts/:accountRef/deals',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1095,7 +1131,6 @@ router.get(
 // 16. Persisted broker events catch-up (?sinceSeq=...)
 router.get(
   '/integrations/metat5/accounts/:accountRef/events',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1118,7 +1153,6 @@ router.get(
 // 17. Controlled risk/SL/TP/pending-order sweep
 router.post(
   '/integrations/metat5/accounts/:accountRef/risk-check',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
@@ -1135,7 +1169,6 @@ router.post(
 // 18. Idempotent daily swap rollover trigger
 router.post(
   '/integrations/metat5/rollover/swap',
-  requireDb,
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {

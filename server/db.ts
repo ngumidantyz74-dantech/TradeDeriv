@@ -141,21 +141,29 @@ function createEmbeddedPglitePool(dataDir: string): Pool {
 
 const pgConfigured = Boolean(config.databaseUrl);
 const nonLocalDb = isNonLocalDatabase(config.databaseUrl);
+const isNeonDb = nonLocalDb && /\.neon\.tech/i.test(config.databaseUrl);
+const isPooledEndpoint = nonLocalDb && /-pooler\./i.test(config.databaseUrl);
+const directMigrationUrl = (process.env.DATABASE_URL_DIRECT || '').trim();
 let usingEmbeddedPglite = false;
+
+const defaultPoolMax = nonLocalDb ? 4 : 10;
+const configuredMax = Number(process.env.PG_POOL_MAX || defaultPoolMax);
+const resolvedPoolMax = Math.min(
+  10,
+  Math.max(2, Number.isFinite(configuredMax) ? Math.floor(configuredMax) : defaultPoolMax)
+);
+const resolvedIdleTimeoutMs = nonLocalDb ? 8000 : 15000;
 
 let initializedPool: Pool | null = null;
 if (pgConfigured) {
   try {
-    const defaultPoolMax = nonLocalDb ? 5 : 10;
-    const configuredMax = Number(process.env.PG_POOL_MAX || defaultPoolMax);
-    const poolMax = Math.min(10, Math.max(2, Number.isFinite(configuredMax) ? Math.floor(configuredMax) : defaultPoolMax));
     initializedPool = new Pool({
       connectionString: nonLocalDb ? sanitizeConnectionStringForPg(config.databaseUrl) : config.databaseUrl,
       ssl: nonLocalDb ? { rejectUnauthorized: false } : undefined,
       connectionTimeoutMillis: 15000,
-      idleTimeoutMillis: nonLocalDb ? 10000 : 15000,
+      idleTimeoutMillis: resolvedIdleTimeoutMs,
       allowExitOnIdle: true,
-      max: poolMax,
+      max: resolvedPoolMax,
       ...(nonLocalDb ? { statement_timeout: 15000 } : {}),
     });
   } catch (err) {
@@ -181,6 +189,50 @@ if (!initializedPool) {
 export const databaseConfigured = Boolean(initializedPool);
 export const pool: Pool | null = initializedPool;
 
+// Bounded in-memory database resource metrics (zero DB writes)
+const dbMetrics = {
+  queryCount: 0,
+  errorCount: 0,
+  slowQueryCount: 0,
+  totalLatencyMs: 0,
+  schemaSyncRuns: 0,
+  schemaCheckShortCircuits: 0,
+  lastSchemaError: null as string | null,
+};
+
+function trackDbQuery(durationMs: number, errored: boolean): void {
+  dbMetrics.queryCount += 1;
+  dbMetrics.totalLatencyMs += durationMs;
+  if (durationMs >= 500) dbMetrics.slowQueryCount += 1;
+  if (errored) dbMetrics.errorCount += 1;
+}
+
+export function getDatabaseStats() {
+  const p = pool as (Pool & { totalCount?: number; idleCount?: number; waitingCount?: number }) | null;
+  return {
+    engine: usingEmbeddedPglite ? 'pglite' : pgConfigured ? 'postgresql' : 'none',
+    isNeon: isNeonDb,
+    isPooled: isPooledEndpoint,
+    directMigrationConfigured: Boolean(directMigrationUrl),
+    poolMax: usingEmbeddedPglite ? 1 : resolvedPoolMax,
+    idleTimeoutMs: resolvedIdleTimeoutMs,
+    pool: {
+      totalCount: Number(p?.totalCount ?? 0),
+      idleCount: Number(p?.idleCount ?? 0),
+      waitingCount: Number(p?.waitingCount ?? 0),
+    },
+    queryCount: dbMetrics.queryCount,
+    errorCount: dbMetrics.errorCount,
+    slowQueryCount: dbMetrics.slowQueryCount,
+    avgLatencyMs:
+      dbMetrics.queryCount > 0 ? Number((dbMetrics.totalLatencyMs / dbMetrics.queryCount).toFixed(1)) : 0,
+    schemaReady,
+    schemaSyncRuns: dbMetrics.schemaSyncRuns,
+    schemaCheckShortCircuits: dbMetrics.schemaCheckShortCircuits,
+    lastSchemaError: dbMetrics.lastSchemaError,
+  };
+}
+
 export function isDatabaseReady(): boolean {
   return Boolean(pool);
 }
@@ -192,6 +244,10 @@ if (pool && !usingEmbeddedPglite) {
 }
 
 let schemaPromise: Promise<void> | null = null;
+let schemaReady = false;
+let schemaFailedAtMs = 0;
+let lastSchemaErrorObj: unknown = null;
+const SCHEMA_FAILURE_COOLDOWN_MS = 60_000;
 const SETTINGS_TTL_MS = 60_000;
 const settingsCache = new Map<string, unknown>();
 const settingsCacheAt = new Map<string, number>();
@@ -207,8 +263,15 @@ export async function query<T extends QueryResultRow = any>(sql: string, params:
   if (!pool) {
     throw new Error('DATABASE_URL is not configured');
   }
-  const res = await pool.query<T>(sql, params);
-  return res.rows;
+  const t0 = Date.now();
+  try {
+    const res = await pool.query<T>(sql, params);
+    trackDbQuery(Date.now() - t0, false);
+    return res.rows;
+  } catch (err) {
+    trackDbQuery(Date.now() - t0, true);
+    throw err;
+  }
 }
 
 export async function queryOne<T extends QueryResultRow = any>(sql: string, params: unknown[] = []): Promise<T | null> {
@@ -220,8 +283,15 @@ export async function execute(sql: string, params: unknown[] = []): Promise<{ ro
   if (!pool) {
     throw new Error('DATABASE_URL is not configured');
   }
-  const res = await pool.query(sql, params);
-  return { rowCount: res.rowCount ?? 0 };
+  const t0 = Date.now();
+  try {
+    const res = await pool.query(sql, params);
+    trackDbQuery(Date.now() - t0, false);
+    return { rowCount: res.rowCount ?? 0 };
+  } catch (err) {
+    trackDbQuery(Date.now() - t0, true);
+    throw err;
+  }
 }
 
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -418,7 +488,18 @@ async function runSchemaAndSeed(): Promise<void> {
   }
 
   let currentStep = 'connect';
-  const client = await connectWithWakeupRetry(pool);
+  let directPool: Pool | null = null;
+  if (!usingEmbeddedPglite && directMigrationUrl && isNonLocalDatabase(directMigrationUrl)) {
+    directPool = new Pool({
+      connectionString: sanitizeConnectionStringForPg(directMigrationUrl),
+      ssl: { rejectUnauthorized: false },
+      connectionTimeoutMillis: 15000,
+      idleTimeoutMillis: 5000,
+      max: 1,
+    });
+  }
+  const migrationPool = directPool || pool;
+  const client = await connectWithWakeupRetry(migrationPool);
   try {
     currentStep = 'core_tables';
     await client.query(`
@@ -1846,6 +1927,27 @@ async function runSchemaAndSeed(): Promise<void> {
     throw err;
   } finally {
     client.release();
+    if (directPool) {
+      await directPool.end().catch(() => {});
+    }
+  }
+}
+
+const REQUIRED_MIGRATION_VERSIONS = ['004_metat5_integration.sql', '005_metat5_broker_engine.sql'];
+
+async function checkMigrationsAlreadyApplied(): Promise<boolean> {
+  if (!pool || String(process.env.FORCE_SCHEMA_SYNC || '').toLowerCase() === 'true') {
+    return false;
+  }
+  try {
+    const res = await pool.query<{ version: string }>(
+      'SELECT version FROM schema_migrations WHERE version = ANY($1::text[])',
+      [REQUIRED_MIGRATION_VERSIONS]
+    );
+    const applied = new Set(res.rows.map((r) => r.version));
+    return REQUIRED_MIGRATION_VERSIONS.every((v) => applied.has(v));
+  } catch {
+    return false;
   }
 }
 
@@ -1853,8 +1955,31 @@ export async function ensureDatabaseSchema(): Promise<void> {
   if (!pool) {
     throw new Error('DATABASE_URL is not configured');
   }
+  if (schemaReady) {
+    return;
+  }
+  if (lastSchemaErrorObj && Date.now() - schemaFailedAtMs < SCHEMA_FAILURE_COOLDOWN_MS) {
+    throw lastSchemaErrorObj;
+  }
   if (!schemaPromise) {
-    schemaPromise = runSchemaAndSeed().catch((err) => {
+    schemaPromise = (async () => {
+      const alreadyApplied = await checkMigrationsAlreadyApplied();
+      if (alreadyApplied) {
+        dbMetrics.schemaCheckShortCircuits += 1;
+        schemaReady = true;
+        dbMetrics.lastSchemaError = null;
+        lastSchemaErrorObj = null;
+        return;
+      }
+      dbMetrics.schemaSyncRuns += 1;
+      await runSchemaAndSeed();
+      schemaReady = true;
+      dbMetrics.lastSchemaError = null;
+      lastSchemaErrorObj = null;
+    })().catch((err) => {
+      schemaFailedAtMs = Date.now();
+      lastSchemaErrorObj = err;
+      dbMetrics.lastSchemaError = formatDatabaseErrorSummary(err);
       schemaPromise = null;
       throw err;
     });
@@ -1888,30 +2013,50 @@ let lastHealthCheckResult: {
   configured: boolean;
   connected: boolean;
   latencyMs: number;
+  schemaReady?: boolean;
+  isNeon?: boolean;
+  isPooled?: boolean;
   errorCode?: string;
 } | null = null;
 let lastHealthCheckAt = 0;
+
+export function getCachedDatabaseHealth() {
+  return lastHealthCheckResult;
+}
 
 export async function checkDatabaseHealth(force = false): Promise<{
   ok: boolean;
   configured: boolean;
   connected: boolean;
   latencyMs: number;
+  schemaReady?: boolean;
+  isNeon?: boolean;
+  isPooled?: boolean;
   errorCode?: string;
 }> {
   if (!pool) {
     return { ok: false, configured: false, connected: false, latencyMs: 0, errorCode: 'DATABASE_UNAVAILABLE' };
   }
-  if (!force && lastHealthCheckResult && Date.now() - lastHealthCheckAt < 30_000) {
+  if (!force && lastHealthCheckResult && Date.now() - lastHealthCheckAt < 60_000) {
     return lastHealthCheckResult;
   }
   const t0 = Date.now();
   try {
-    await ensureDatabaseSchema();
+    // Cheap connectivity check only — NEVER trigger multi-second schema migrations from /api/health
     await pool.query('SELECT 1');
-    lastHealthCheckResult = { ok: true, configured: true, connected: true, latencyMs: Date.now() - t0 };
+    const info = {
+      ok: schemaReady || !lastSchemaErrorObj,
+      configured: true,
+      connected: true,
+      latencyMs: Date.now() - t0,
+      schemaReady,
+      isNeon: isNeonDb,
+      isPooled: isPooledEndpoint,
+      ...(lastSchemaErrorObj && !schemaReady ? { errorCode: classifyDatabaseError(lastSchemaErrorObj).errorCode } : {}),
+    };
+    lastHealthCheckResult = info;
     lastHealthCheckAt = Date.now();
-    return lastHealthCheckResult;
+    return info;
   } catch (err) {
     const info = classifyDatabaseError(err);
     lastHealthCheckResult = {
@@ -1919,6 +2064,9 @@ export async function checkDatabaseHealth(force = false): Promise<{
       configured: true,
       connected: info.kind === 'schema',
       latencyMs: Date.now() - t0,
+      schemaReady,
+      isNeon: isNeonDb,
+      isPooled: isPooledEndpoint,
       errorCode: info.errorCode,
     };
     lastHealthCheckAt = Date.now();

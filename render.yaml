@@ -30,7 +30,7 @@ services:
       - key: DERIV_OAUTH_SCOPES
         value: trade account_manage
       - key: DERIV_WS_URL
-        value: wss://red.derivws.com/websockets/v3
+        value: wss://ws.derivws.com/websockets/v3
       - key: FRONTEND_URL
         value: https://app.dqianalyser.site
       - key: APP_URL

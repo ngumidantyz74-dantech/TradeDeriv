@@ -251,7 +251,7 @@ async function main() {
       assert.equal(crossUser.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
     });
 
-    await test('6. Instrument specs seeded & queryable', async () => {
+    await test('6. Instrument specs seeded, queryable & ETag/304 cacheable', async () => {
       const list = await signedFetch('GET', '/api/integrations/metat5/instruments?category=Forex');
       assert.equal(list.status, 200);
       assert.ok(list.json.count >= 10);
@@ -259,6 +259,36 @@ async function main() {
       assert.equal(eur.status, 200);
       assert.equal(eur.json.instrument.contractSize, 100000);
       assert.equal(eur.json.instrument.commissionPerLot, 3.5);
+
+      const pathWithQuery = '/api/integrations/metat5/instruments?category=Forex';
+      const ts1 = String(Math.floor(Date.now() / 1000));
+      const nonce1 = crypto.randomBytes(16).toString('hex');
+      const sig1 = signMetaT5Request({ secret, method: 'GET', pathWithQuery, timestamp: ts1, nonce: nonce1, rawBody: '' });
+      const r1 = await fetch(`${baseUrl}${pathWithQuery}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-MetaT5-Timestamp': ts1,
+          'X-MetaT5-Nonce': nonce1,
+          'X-MetaT5-Signature': sig1,
+        },
+      });
+      assert.equal(r1.status, 200);
+      const etag = r1.headers.get('etag');
+      assert.ok(etag && etag.startsWith('W/'), 'Expected weak ETag header on /instruments');
+
+      const ts2 = String(Math.floor(Date.now() / 1000));
+      const nonce2 = crypto.randomBytes(16).toString('hex');
+      const sig2 = signMetaT5Request({ secret, method: 'GET', pathWithQuery, timestamp: ts2, nonce: nonce2, rawBody: '' });
+      const r2 = await fetch(`${baseUrl}${pathWithQuery}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-MetaT5-Timestamp': ts2,
+          'X-MetaT5-Nonce': nonce2,
+          'X-MetaT5-Signature': sig2,
+          'If-None-Match': etag!,
+        },
+      });
+      assert.equal(r2.status, 304, 'Expected 304 Not Modified when If-None-Match matches');
     });
 
     await test('7. Real wallet allocation funds Alice CFD account ($5000)', async () => {
@@ -654,6 +684,39 @@ async function main() {
       );
       assert.equal(catchup.status, 200);
       assert.equal(catchup.json.events.length, replayed.length);
+    });
+
+    await test('18. Zero-DB /api/metat5/status, auth-before-DB 401 & demand-driven exposure hint', async () => {
+      const statusRes = await fetch(`${baseUrl}/api/metat5/status`);
+      assert.equal(statusRes.status, 200);
+      const statusJson = (await statusRes.json()) as any;
+      assert.equal(statusJson.ok, true);
+      assert.equal(statusJson.contractVersion, 'v2');
+      assert.equal(statusJson.authLoginPath, '/api/integrations/metat5/auth/verify-credentials');
+      assert.equal(statusJson.broker?.hasActiveExposure, true);
+      assert.ok(statusJson.broker?.activeExposureSymbolsCount >= 1);
+      assert.equal(statusJson.dbStats?.schemaReady, true);
+
+      const aliasRes = await fetch(`${baseUrl}/api/integrations/metat5/status`);
+      assert.equal(aliasRes.status, 200);
+
+      // Unauthenticated probe must return 401 immediately without increasing dbStats.queryCount
+      const queriesBefore = Number(statusJson.dbStats?.queryCount || 0);
+      const unauthRes = await fetch(`${baseUrl}/api/integrations/metat5/auth/verify-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(unauthRes.status, 401);
+      const unauthJson = (await unauthRes.json()) as any;
+      assert.equal(unauthJson.code, 'INVALID_KEY_ID');
+
+      const statusAfter = (await (await fetch(`${baseUrl}/api/metat5/status`)).json()) as any;
+      assert.equal(
+        Number(statusAfter.dbStats?.queryCount || 0),
+        queriesBefore,
+        'Unauthenticated HMAC probe must not execute any database queries'
+      );
     });
 
     // Print concise summary of table row counts for confidence

@@ -14,6 +14,8 @@ export type BandwidthSection =
   | 'websocket_ticks'
   | 'websocket_exchange'
   | 'websocket_events'
+  | 'metat5_broker_api'
+  | 'websocket_metat5'
   | 'other';
 
 interface SectionStats {
@@ -64,6 +66,7 @@ class BandwidthMonitor {
   public classifyHttpSection(rawPath: string): BandwidthSection {
     const p = rawPath.split('?')[0].toLowerCase();
     if (p === '/api/health' || p === '/robots.txt' || p === '/sitemap.xml') return 'health_seo';
+    if (p.startsWith('/api/integrations/metat5') || p.startsWith('/api/metat5')) return 'metat5_broker_api';
     if (p.startsWith('/api/admin')) return 'admin_mis_api';
     if (p.startsWith('/api/quantum')) return 'quantum_analyser_api';
     if (p.startsWith('/api/cashier')) return 'cashier_mpesa_api';
@@ -161,8 +164,9 @@ class BandwidthMonitor {
 
   public recordWsOutbound(type: string, bytes: number): void {
     const size = Math.max(0, Math.round(bytes));
-    const section: BandwidthSection =
-      type === 'exchange_ticks'
+    const section: BandwidthSection = type.startsWith('metat5:')
+      ? 'websocket_metat5'
+      : type === 'exchange_ticks'
         ? 'websocket_exchange'
         : type === 'tick' || type === 'ticks_snapshot'
           ? 'websocket_ticks'
