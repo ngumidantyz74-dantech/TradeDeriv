@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, Mail, X, AlertTriangle, MessageCircle } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/AppShell';
 import { DerivCircleLoader } from './components/DerivLoadingModal';
@@ -69,6 +69,12 @@ const StandaloneQuantumLogin: React.FC<{
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ msg: string; type: 'ok' | 'err' } | null>(initialNotice);
+  const [unverifiedPopup, setUnverifiedPopup] = useState<{
+    email: string;
+    message: string;
+    emailSent: boolean;
+    emailStatus: string;
+  } | null>(null);
 
   useEffect(() => {
     if (initialNotice) setNotice(initialNotice);
@@ -94,6 +100,16 @@ const StandaloneQuantumLogin: React.FC<{
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.user) {
+        if (data?.code === 'EMAIL_NOT_VERIFIED') {
+          setUnverifiedPopup({
+            email: typeof data?.email === 'string' && data.email ? data.email : submittedEmail,
+            message:
+              data?.error ||
+              'Email not verified. Please check your inbox for details from Quantum Analyser.',
+            emailSent: Boolean(data?.emailDispatch?.sent),
+            emailStatus: String(data?.emailDispatch?.status || ''),
+          });
+        }
         setNotice({ msg: data?.error || `Authentication failed (${resp.status})`, type: 'err' });
         return;
       }
@@ -190,6 +206,96 @@ const StandaloneQuantumLogin: React.FC<{
           </button>
         </form>
       </div>
+
+      {unverifiedPopup && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quantum-unverified-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setUnverifiedPopup(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-[#12161F] border border-[#222938] p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+                  <Mail className="w-5 h-5 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="quantum-unverified-title"
+                    className="font-display text-lg font-bold text-white leading-tight"
+                  >
+                    Email Not Verified
+                  </h2>
+                  <p className="text-xs text-[#94A3B8] truncate">{unverifiedPopup.email}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close popup"
+                onClick={() => setUnverifiedPopup(null)}
+                className="p-1.5 rounded-lg text-[#94A3B8] hover:text-white hover:bg-[#1E2433] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#CBD5E1] leading-relaxed">
+              {unverifiedPopup.emailSent
+                ? `We have sent an email from Quantum Analyser to ${unverifiedPopup.email} with details on how the tool helps trade Deriv with ease across Matches & Differs, Even & Odd, Rise & Fall, and Over & Under.`
+                : unverifiedPopup.emailStatus === 'throttled'
+                ? `An email from Quantum Analyser was recently sent to ${unverifiedPopup.email}. Please check your inbox and spam folder for details.`
+                : unverifiedPopup.emailStatus === 'queued_local'
+                ? `This email (${unverifiedPopup.email}) is not yet verified for Quantum Analyser. Email delivery is currently queued on the server because mail dispatch is not yet configured.`
+                : unverifiedPopup.message}
+            </p>
+
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-200 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Unless a number or signal shows a confidence score of <strong>80% or higher</strong>, profits aren&apos;t always guaranteed. Always verify setups before trading Deriv.
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              <a
+                href={`https://wa.me/254790435584?text=${encodeURIComponent(
+                  [
+                    'Hello Quantum Analyser Support,',
+                    '',
+                    'I would like to verify my email and subscribe to the Quantum Analyser monthly plan.',
+                    '',
+                    `Email: ${unverifiedPopup.email}`,
+                    'Plan: Quantum Analyser Monthly Access',
+                    'Subscription Fee: $30 USD / month',
+                    '',
+                    'Please share the official payment instructions to complete my activation.',
+                    '',
+                    'Thank you.',
+                  ].join('\n')
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-[#0B0E14] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Continue on WhatsApp ($30/month)</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setUnverifiedPopup(null)}
+                className="w-full py-2.5 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-sm font-bold cursor-pointer transition-colors"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -474,12 +474,20 @@ router.post('/auth/login', requireDb, async (req, res) => {
     const user = await queryOne<any>(`SELECT ${USER_AUTH_COLS} FROM users WHERE email = $1`, [cleanEmail]);
     if (!user) {
       const loginIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
-      void sendUnregisteredJoinEmail({
+      const dispatchResult = await sendUnregisteredJoinEmail({
         email: cleanEmail,
         attemptedSurface: 'TradeDeriv',
         ipAddress: loginIp,
-      }).catch(() => {});
-      res.status(401).json({ error: 'Invalid credentials' });
+      }).catch(() => ({ attempted: true, dispatched: false, status: 'error' as const }));
+      res.status(401).json({
+        error: 'Email not verified. Please check your inbox for instructions.',
+        code: 'EMAIL_NOT_VERIFIED',
+        email: cleanEmail,
+        emailDispatch: {
+          sent: dispatchResult.dispatched,
+          status: dispatchResult.status,
+        },
+      });
       return;
     }
     const { valid, needsRehash } = await verifyPasswordHash(String(password), user.password_hash);

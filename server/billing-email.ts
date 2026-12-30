@@ -432,32 +432,178 @@ function pruneUnregisteredThrottleMaps(now: number): void {
   }
 }
 
+export interface UnverifiedEmailDispatchResult {
+  attempted: boolean;
+  dispatched: boolean;
+  status: 'sent' | 'queued_local' | 'failed' | 'error' | 'throttled' | 'invalid_email';
+  messageId?: string;
+  errorMessage?: string;
+}
+
+function buildQuantumUnverifiedLoginEmailHtml(params: { email: string }): string {
+  const safeEmail = escapeEmailHtml(params.email);
+  const year = new Date().getUTCFullYear();
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quantum Analyser — Email Not Verified</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0B0E14;font-family:-apple-system,BlinkMacSystemFont,'IBM Plex Sans','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#E5E7EB;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#0B0E14;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#12161F;border-radius:14px;overflow:hidden;border:1px solid #222938;">
+          <tr>
+            <td style="padding:26px 28px 18px;border-bottom:1px solid #1F2636;text-align:center;">
+              <div style="display:inline-block;padding:6px 14px;border-radius:999px;background-color:#0F172A;border:1px solid #10B981;font-size:11px;font-weight:700;letter-spacing:0.08em;color:#34D399;text-transform:uppercase;">
+                Quantum Analyser
+              </div>
+              <h1 style="margin:14px 0 6px;font-size:22px;font-weight:800;line-height:1.28;color:#FFFFFF;letter-spacing:-0.01em;">
+                Your email is not verified yet
+              </h1>
+              <p style="margin:0;font-size:13px;color:#94A3B8;">
+                Real-Time Market Scanner &amp; Probability Intelligence for Deriv
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px 28px 26px;">
+              <p style="margin:0 0 12px;font-size:14px;color:#E5E7EB;">Hello Trader,</p>
+              <p style="margin:0 0 18px;font-size:14px;color:#CBD5E1;line-height:1.6;">
+                We noticed a sign-in attempt on <strong style="color:#FFFFFF;">Quantum Analyser</strong> using <strong style="color:#34D399;">${safeEmail}</strong>, which is not yet verified for access.
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 20px;background-color:#0D1118;border:1px solid #222938;border-radius:10px;">
+                <tr>
+                  <td style="padding:14px 16px;border-bottom:1px solid #1F2636;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#38BDF8;">
+                    How Quantum Analyser Helps You Trade DERIV With Ease
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:14px 16px;font-size:13px;line-height:1.6;color:#CBD5E1;">
+                    Quantum Analyser scans live Deriv tick streams in real time so you can read market pressure quickly and trade across all major Deriv instruments with clarity:
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:0 16px 16px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td style="padding:9px 12px;background-color:#12161F;border:1px solid #1F2636;border-radius:8px;font-size:13px;line-height:1.55;color:#E2E8F0;">
+                          <strong style="color:#34D399;">Matches &amp; Differs:</strong> Live last-digit frequency tracking and hot/cold digit detection to help you identify favorable digit entries and avoid risky barriers.
+                        </td>
+                      </tr>
+                      <tr><td style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>
+                      <tr>
+                        <td style="padding:9px 12px;background-color:#12161F;border:1px solid #1F2636;border-radius:8px;font-size:13px;line-height:1.55;color:#E2E8F0;">
+                          <strong style="color:#38BDF8;">Even &amp; Odd:</strong> Rolling parity imbalance percentages that highlight sustained Even or Odd momentum at a glance.
+                        </td>
+                      </tr>
+                      <tr><td style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>
+                      <tr>
+                        <td style="padding:9px 12px;background-color:#12161F;border:1px solid #1F2636;border-radius:8px;font-size:13px;line-height:1.55;color:#E2E8F0;">
+                          <strong style="color:#FACC15;">Rise &amp; Fall:</strong> Directional tick bias, trend alignment, and momentum strength scoring to support clearer Up/Down decisions.
+                        </td>
+                      </tr>
+                      <tr><td style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>
+                      <tr>
+                        <td style="padding:9px 12px;background-color:#12161F;border:1px solid #1F2636;border-radius:8px;font-size:13px;line-height:1.55;color:#E2E8F0;">
+                          <strong style="color:#C084FC;">Over &amp; Under &amp; All Indices:</strong> Dynamic barrier probability maps built for Volatility, Boom/Crash, Step, Jump, and other supported Deriv instruments.
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 20px;background-color:#1F1612;border:1px solid #B45309;border-radius:10px;">
+                <tr>
+                  <td style="padding:15px 16px;font-size:13px;line-height:1.6;color:#FDE68A;">
+                    <strong style="color:#FBBF24;display:block;margin-bottom:4px;">Important 80% Confidence Notice</strong>
+                    Quantum Analyser is designed to improve trade selection, not guarantee outcomes. Unless a number or signal displays a confidence score of <strong>80% or higher</strong>, profits are <strong>not guaranteed</strong>. Always wait for high-confidence setups (80%+), apply disciplined risk management, and only trade funds you can afford to risk.
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 12px;font-size:13px;color:#CBD5E1;line-height:1.6;">
+                To access Quantum Analyser, please ensure your email address (<strong style="color:#FFFFFF;">${safeEmail}</strong>) is verified and approved before signing in again.
+              </p>
+              <p style="margin:0;font-size:12px;color:#64748B;line-height:1.5;">
+                If you did not attempt to sign in, you can safely ignore this email.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px 22px;background-color:#0D1118;border-top:1px solid #1F2636;text-align:center;font-size:11px;color:#64748B;line-height:1.5;">
+              <div style="color:#94A3B8;font-weight:600;margin-bottom:4px;">Quantum Analyser &middot; Precision Market Intelligence</div>
+              <div>Risk Warning: Derivatives and options trading carry substantial risk of loss.</div>
+              <div style="margin-top:4px;">&copy; ${year} Quantum Analyser</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 export async function sendUnregisteredJoinEmail(params: {
   email: string;
   attemptedSurface: 'TradeDeriv' | 'Quantum Analyser';
   ipAddress?: string;
-}): Promise<boolean> {
+}): Promise<UnverifiedEmailDispatchResult> {
   const to = String(params.email || '').trim().toLowerCase();
-  if (!EMAIL_RE.test(to)) return false;
+  if (!EMAIL_RE.test(to)) {
+    return { attempted: false, dispatched: false, status: 'invalid_email', errorMessage: 'Invalid email address' };
+  }
 
   const now = Date.now();
   pruneUnregisteredThrottleMaps(now);
 
-  const prevEmailTs = unregisteredInviteByEmail.get(to) || 0;
-  if (now - prevEmailTs < UNREGISTERED_EMAIL_COOLDOWN_MS) return false;
+  const throttleKey = `${params.attemptedSurface}:${to}`;
+  const prevEmailTs = unregisteredInviteByEmail.get(throttleKey) || 0;
+  if (now - prevEmailTs < UNREGISTERED_EMAIL_COOLDOWN_MS) {
+    return { attempted: false, dispatched: false, status: 'throttled' };
+  }
 
   const ipKey = String(params.ipAddress || '').trim();
   if (ipKey && ipKey !== 'unknown') {
     const ipEntry = unregisteredInviteByIp.get(ipKey);
     if (ipEntry && now - ipEntry.windowStart < UNREGISTERED_IP_WINDOW_MS) {
-      if (ipEntry.count >= UNREGISTERED_IP_MAX_PER_WINDOW) return false;
+      if (ipEntry.count >= UNREGISTERED_IP_MAX_PER_WINDOW) {
+        return { attempted: false, dispatched: false, status: 'throttled' };
+      }
       ipEntry.count += 1;
     } else {
       unregisteredInviteByIp.set(ipKey, { count: 1, windowStart: now });
     }
   }
 
-  unregisteredInviteByEmail.set(to, now);
+  unregisteredInviteByEmail.set(throttleKey, now);
+
+  if (params.attemptedSurface === 'Quantum Analyser') {
+    const mailRes = await sendTransactionalEmail({
+      to,
+      toName: to.split('@')[0] || 'Trader',
+      template: 'unregistered_join_invite',
+      senderName: 'Quantum Analyser',
+      subject: 'Quantum Analyser — Verify Your Email to Trade DERIV With Ease',
+      htmlContent: buildQuantumUnverifiedLoginEmailHtml({ email: to }),
+    });
+    if (!mailRes.delivered && mailRes.status !== 'queued_local') {
+      unregisteredInviteByEmail.delete(throttleKey);
+    }
+    return {
+      attempted: true,
+      dispatched: mailRes.delivered,
+      status: mailRes.status,
+      messageId: mailRes.messageId,
+      errorMessage: mailRes.errorMessage,
+    };
+  }
 
   const safeEmail = escapeEmailHtml(to);
   const safeSurface = escapeEmailHtml(params.attemptedSurface);
@@ -516,14 +662,23 @@ export async function sendUnregisteredJoinEmail(params: {
     bodyHtml,
   });
 
-  await sendTransactionalEmail({
+  const mailRes = await sendTransactionalEmail({
     to,
     toName: to.split('@')[0] || 'Trader',
     template: 'unregistered_join_invite',
     subject,
     htmlContent,
-  }).catch(() => {});
-  return true;
+  });
+  if (!mailRes.delivered && mailRes.status !== 'queued_local') {
+    unregisteredInviteByEmail.delete(throttleKey);
+  }
+  return {
+    attempted: true,
+    dispatched: mailRes.delivered,
+    status: mailRes.status,
+    messageId: mailRes.messageId,
+    errorMessage: mailRes.errorMessage,
+  };
 }
 
 

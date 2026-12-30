@@ -270,6 +270,7 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
 
   const user = await queryOne<any>(
     `SELECT id, email, full_name, role, status, locked_until, password_hash,
+            COALESCE(email_verified, FALSE) AS email_verified,
             COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
             COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
             COALESCE(quantum_suspended, FALSE) AS quantum_suspended
@@ -281,12 +282,20 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
       'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
       [cleanEmail, ip, 'unknown_email']
     );
-    void sendUnregisteredJoinEmail({
+    const dispatchResult = await sendUnregisteredJoinEmail({
       email: cleanEmail,
       attemptedSurface: 'Quantum Analyser',
       ipAddress: ip,
-    }).catch(() => {});
-    res.status(401).json({ error: 'Invalid credentials' });
+    }).catch(() => ({ attempted: true, dispatched: false, status: 'error' as const }));
+    res.status(401).json({
+      error: 'Email not verified. Please check your inbox for details from Quantum Analyser.',
+      code: 'EMAIL_NOT_VERIFIED',
+      email: cleanEmail,
+      emailDispatch: {
+        sent: dispatchResult.dispatched,
+        status: dispatchResult.status,
+      },
+    });
     return;
   }
   if (user.status !== 'active') {
@@ -340,6 +349,28 @@ router.post('/quantum/auth/login', requireDb, async (req: AuthRequest, res) => {
   if (needsRehash) {
     const upgraded = await hashPasswordArgon2id(String(password));
     await execute('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [upgraded, user.id]);
+  }
+
+  if (String(user.role || '').toLowerCase() !== 'owner' && !user.email_verified) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'unverified_email']
+    );
+    const dispatchResult = await sendUnregisteredJoinEmail({
+      email: cleanEmail,
+      attemptedSurface: 'Quantum Analyser',
+      ipAddress: ip,
+    }).catch(() => ({ attempted: true, dispatched: false, status: 'error' as const }));
+    res.status(403).json({
+      error: 'Email not verified. Please check your inbox for details from Quantum Analyser.',
+      code: 'EMAIL_NOT_VERIFIED',
+      email: cleanEmail,
+      emailDispatch: {
+        sent: dispatchResult.dispatched,
+        status: dispatchResult.status,
+      },
+    });
+    return;
   }
 
   invalidateQuantumSecurityCaches({ userId: user.id });

@@ -24,15 +24,17 @@ export async function sendTransactionalEmail(params: {
     | 'unregistered_join_invite';
   subject: string;
   htmlContent: string;
+  senderName?: string;
   attachments?: EmailAttachmentInput[];
 }): Promise<{ delivered: boolean; status: 'sent' | 'queued_local' | 'failed' | 'error'; messageId?: string; errorMessage?: string }> {
-  const { to, toName, template, subject, htmlContent, attachments } = params;
+  const { to, toName, template, subject, htmlContent, senderName, attachments } = params;
   const cleanTo = String(to || '').trim().toLowerCase();
   if (!EMAIL_RE.test(cleanTo)) {
     return { delivered: false, status: 'error', errorMessage: 'Invalid recipient email address' };
   }
   const cleanSubject = stripHeaderControlChars(subject, 240);
   const cleanToName = stripHeaderControlChars(toName || cleanTo, 120);
+  const cleanSenderName = stripHeaderControlChars(senderName || config.brevoSenderName, 120) || config.brevoSenderName;
   const cleanAttachments = Array.isArray(attachments)
     ? attachments.filter((a) => a && typeof a.name === 'string' && typeof a.content === 'string' && a.content.length > 0)
     : [];
@@ -55,7 +57,7 @@ export async function sendTransactionalEmail(params: {
 
   try {
     const payload: Record<string, unknown> = {
-      sender: { name: config.brevoSenderName, email: config.brevoSenderEmail },
+      sender: { name: cleanSenderName, email: config.brevoSenderEmail },
       to: [{ email: cleanTo, name: cleanToName || cleanTo }],
       subject: cleanSubject,
       htmlContent,

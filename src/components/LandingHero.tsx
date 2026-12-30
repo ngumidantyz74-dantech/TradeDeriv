@@ -114,6 +114,12 @@ export const LandingHero: React.FC = () => {
   const [resendSeconds, setResendSeconds] = useState<number>(60);
   const [verificationToken, setVerificationToken] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unverifiedPopup, setUnverifiedPopup] = useState<{
+    email: string;
+    message: string;
+    emailSent: boolean;
+    emailStatus: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
@@ -170,7 +176,20 @@ export const LandingHero: React.FC = () => {
       setAuthScreen(null);
       showToast('Signed in successfully', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Invalid email or password';
+      const apiErr = err as Error & {
+        code?: string;
+        email?: string;
+        emailDispatch?: { sent?: boolean; status?: string };
+      };
+      const msg = apiErr instanceof Error ? apiErr.message : 'Invalid email or password';
+      if (apiErr?.code === 'EMAIL_NOT_VERIFIED') {
+        setUnverifiedPopup({
+          email: apiErr.email || email.trim().toLowerCase(),
+          message: msg,
+          emailSent: Boolean(apiErr.emailDispatch?.sent),
+          emailStatus: String(apiErr.emailDispatch?.status || ''),
+        });
+      }
       setAuthError(msg);
       showToast(msg, 'error');
     } finally {
@@ -1083,6 +1102,64 @@ export const LandingHero: React.FC = () => {
               </span>
               <span>24/7 Support</span>
             </div>
+          </div>
+        </div>
+      )}
+
+      {unverifiedPopup && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tradederiv-unverified-title"
+          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setUnverifiedPopup(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white border border-[#E5E7EB] p-6 shadow-2xl space-y-4 text-[#111319]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-center shrink-0">
+                  <Mail className="w-5 h-5 text-[#FF444F]" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="tradederiv-unverified-title"
+                    className="text-base font-bold text-[#111319] leading-tight"
+                  >
+                    Email Not Verified
+                  </h2>
+                  <p className="text-xs text-[#6B7280] truncate">{unverifiedPopup.email}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close popup"
+                onClick={() => setUnverifiedPopup(null)}
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#374151] leading-relaxed">
+              {unverifiedPopup.emailSent
+                ? `An email has been sent to ${unverifiedPopup.email} with instructions to verify or register your account.`
+                : unverifiedPopup.emailStatus === 'throttled'
+                ? `An email was recently sent to ${unverifiedPopup.email}. Please check your inbox and spam folder.`
+                : unverifiedPopup.emailStatus === 'queued_local'
+                ? `This email (${unverifiedPopup.email}) is not yet verified. Email delivery is currently queued because mail sending is not yet configured on the server.`
+                : unverifiedPopup.message}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setUnverifiedPopup(null)}
+              className="w-full h-11 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-sm font-bold transition-colors cursor-pointer"
+            >
+              Got It
+            </button>
           </div>
         </div>
       )}

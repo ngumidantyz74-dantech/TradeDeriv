@@ -15,7 +15,6 @@ import {
   BookOpen,
   Cpu,
   X,
-  Shield,
   Sliders,
   ArrowLeft,
   Home,
@@ -150,7 +149,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     wsConnected,
     registerLogoTap,
     registerHomeTap,
-    openAdminPortal,
     searchOpen,
     setSearchOpen,
     openAskAmy,
@@ -159,7 +157,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   } = useApp();
 
   const appName = publicSettings.branding?.appName || 'DERIV';
-  const isOwnerSession = user?.role === 'owner' || user?.role === 'admin';
   const [searchQuery, setSearchQuery] = useState('');
 
   const canonical = getCanonicalBalances(
@@ -265,20 +262,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
 
         <div className="p-3 border-t border-slate-100 dark:border-white/[0.08] space-y-2">
-          {isOwnerSession && (
-            <button
-              type="button"
-              onClick={openAdminPortal}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1E222E] hover:bg-slate-200 dark:hover:bg-[#272C3A] text-xs font-semibold cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <Shield className="w-3.5 h-3.5 text-[#FF444F]" />
-                <span>Admin Panel</span>
-              </span>
-              <span className="text-[10px] text-slate-400">MIS</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setActiveTab('profile')}

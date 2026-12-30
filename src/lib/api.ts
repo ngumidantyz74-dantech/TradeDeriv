@@ -98,7 +98,17 @@ export async function apiFetch<T = any>(
 
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      throw new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`));
+      const apiErr = new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`)) as Error & {
+        code?: string;
+        email?: string;
+        emailDispatch?: { sent?: boolean; status?: string };
+      };
+      if (typeof data.code === 'string') apiErr.code = data.code;
+      if (typeof data.email === 'string') apiErr.email = data.email;
+      if (data.emailDispatch && typeof data.emailDispatch === 'object') {
+        apiErr.emailDispatch = data.emailDispatch;
+      }
+      throw apiErr;
     }
     return data as T;
   })();
