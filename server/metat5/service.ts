@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { config } from '../config.ts';
 import { execute, query, queryOne, withTransaction } from '../db.ts';
 import { generateUniqueAccountId } from '../client-ids.ts';
+import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import {
   buildMetaT5LaunchUrl,
   computeRequestFingerprint,
@@ -31,7 +32,7 @@ export class MetaT5Error extends Error {
 export type MetaT5WalletBucket = 'main_usd' | 'mt5_standard' | 'mt5_gold';
 export type MetaT5AccountStatus = 'active' | 'frozen' | 'suspended' | 'closed';
 
-interface MetaT5AccountRow {
+export interface MetaT5AccountRow {
   id: number;
   metat5_account_ref: string;
   user_id: number;
@@ -145,7 +146,7 @@ function bucketForCfdAccount(accountType: string | null | undefined, platform?: 
   return s.includes('gold') || s.includes('swap') || s.includes('ctrader') ? 'mt5_gold' : 'mt5_standard';
 }
 
-function assertIdempotencyKey(raw: unknown): string {
+export function assertIdempotencyKey(raw: unknown): string {
   const key = String(raw || '').trim();
   if (!IDEMPOTENCY_KEY_RE.test(key)) {
     throw new MetaT5Error(
@@ -215,11 +216,11 @@ export async function consumeRequestNonce(keyId: string, nonce: string): Promise
   return Boolean(inserted?.nonce);
 }
 
-function assertUserCanTransact(user: {
+export function assertUserCanTransact(user: {
   status: string;
   trading_suspended?: boolean;
   locked_until?: string | null;
-}, action: 'sso' | 'allocate' | 'withdraw'): void {
+}, action: 'sso' | 'allocate' | 'withdraw' | 'trade'): void {
   const status = String(user.status || '').toLowerCase();
   if (status !== 'active') {
     throw new MetaT5Error(403, 'USER_ACCOUNT_INACTIVE', `User account is ${status}.`);
@@ -227,12 +228,12 @@ function assertUserCanTransact(user: {
   if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
     throw new MetaT5Error(403, 'USER_ACCOUNT_LOCKED', 'User account is temporarily locked.');
   }
-  if ((action === 'sso' || action === 'allocate') && Boolean(user.trading_suspended)) {
+  if ((action === 'sso' || action === 'allocate' || action === 'trade') && Boolean(user.trading_suspended)) {
     throw new MetaT5Error(403, 'TRADING_SUSPENDED', 'Trading is currently suspended for this account.');
   }
 }
 
-async function resolveOrCreateMappingTx(
+export async function resolveOrCreateMappingTx(
   client: PoolClient,
   userId: number,
   opts: {
@@ -721,7 +722,7 @@ export async function revokeMetaT5SsoTicket(params: {
   });
 }
 
-async function checkIdempotencyTx(
+export async function checkIdempotencyTx(
   client: PoolClient,
   scope: string,
   idempotencyKey: string,
@@ -1385,9 +1386,26 @@ export async function reconcileMetaT5Account(params: {
     const ledgerSumRes = await client.query<{ total: string | number }>(
       `SELECT COALESCE(SUM(signed_amount), 0) AS total
        FROM metat5_ledger_entries
-       WHERE metat5_account_id = $1 AND entry_type IN ('allocation', 'withdrawal')`,
+       WHERE metat5_account_id = $1
+         AND entry_type IN ('allocation', 'withdrawal', 'realized_pnl', 'commission', 'swap', 'stop_out')`,
       [account.id]
     );
+    const openPosAggRes = await client.query<{
+      cnt: string | number;
+      margin_sum: string | number;
+      upnl_sum: string | number;
+    }>(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(margin_required), 0) AS margin_sum,
+              COALESCE(SUM(unrealized_pnl), 0) AS upnl_sum
+       FROM metat5_positions
+       WHERE metat5_account_id = $1 AND status = 'open'`,
+      [account.id]
+    ).catch(() => ({ rows: [{ cnt: 0, margin_sum: 0, upnl_sum: 0 }] }));
+    const openPosCount = Number(openPosAggRes.rows[0]?.cnt || 0);
+    const openPosMargin = fromCents(toCents(Number(openPosAggRes.rows[0]?.margin_sum || 0)));
+    const openPosUpnl = fromCents(toCents(Number(openPosAggRes.rows[0]?.upnl_sum || 0)));
+
     const ledgerCents = toCents(Number(ledgerSumRes.rows[0]?.total || 0));
     const accountCents = toCents(Number(account.allocated_balance || 0));
     const reportedCents = toCents(reportedBalance);
@@ -1473,7 +1491,169 @@ export async function reconcileMetaT5Account(params: {
       reportedBalance,
       driftAmount: fromCents(driftCents),
       ledgerDriftAmount: fromCents(ledgerDriftCents),
+      openPositionsCount: openPosCount,
+      positionsMargin: openPosMargin,
+      positionsUnrealizedPnl: openPosUpnl,
       authoritativeOverwritten: false,
+    };
+  });
+}
+
+/**
+ * Server-to-server direct login credential verification for METAT5.
+ * Verifies user's TRADE DERIV email/password strictly on TRADE DERIV using Argon2id/bcrypt.
+ * Plaintext password is NEVER stored, logged, or returned.
+ */
+const directLoginFailures = new Map<string, { count: number; lockedUntilMs: number }>();
+
+export async function verifyMetaT5DirectLogin(params: {
+  email: string;
+  password: string;
+  accountRef?: string | null;
+  isVirtual?: boolean;
+  keyId: string;
+  ipAddress?: string;
+}): Promise<{
+  user: {
+    userId: number;
+    email: string;
+    fullName: string;
+    country: string;
+    status: string;
+    emailVerified: boolean;
+  };
+  accounts: SerializedMetaT5Account[];
+  primaryAccount: SerializedMetaT5Account;
+}> {
+  const email = String(params.email || '').trim().toLowerCase();
+  const password = String(params.password || '');
+  if (!email || !email.includes('@') || email.length > 254 || !password || password.length > 256) {
+    throw new MetaT5Error(400, 'INVALID_CREDENTIALS_FORMAT', 'Valid email and password are required.');
+  }
+
+  const memLock = directLoginFailures.get(email);
+  if (memLock && memLock.lockedUntilMs > Date.now()) {
+    throw new MetaT5Error(403, 'USER_ACCOUNT_LOCKED', 'User account is temporarily locked.');
+  }
+
+  return withTransaction(async (client) => {
+    const userRes = await client.query<any>(
+      `SELECT id, email, password_hash, full_name, country, status, locked_until,
+              COALESCE(email_verified, FALSE) AS email_verified,
+              COALESCE(trading_suspended, FALSE) AS trading_suspended
+       FROM users
+       WHERE LOWER(email) = $1
+       LIMIT 1
+       FOR UPDATE`,
+      [email]
+    );
+    const user = userRes.rows[0];
+
+    if (!user) {
+      await appendMetaT5AuditLog(client, {
+        eventType: 'direct_login_verify',
+        actorType: 'service',
+        actorId: params.keyId,
+        ipAddress: params.ipAddress,
+        outcome: 'rejected',
+        reason: 'INVALID_CREDENTIALS',
+        details: { emailHash: computeRequestFingerprint({ email }).slice(0, 16) },
+      });
+      throw new MetaT5Error(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+    }
+
+    if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      await appendMetaT5AuditLog(client, {
+        eventType: 'direct_login_verify',
+        actorType: 'service',
+        actorId: params.keyId,
+        userId: Number(user.id),
+        ipAddress: params.ipAddress,
+        outcome: 'rejected',
+        reason: 'USER_ACCOUNT_LOCKED',
+      });
+      throw new MetaT5Error(403, 'USER_ACCOUNT_LOCKED', 'User account is temporarily locked.');
+    }
+
+    const { valid, needsRehash } = await verifyPasswordHash(password, String(user.password_hash || ''));
+    if (!valid) {
+      const prev = directLoginFailures.get(email);
+      const nextAttempts = (prev?.count || 0) + 1;
+      const shouldLock = nextAttempts >= 10;
+      if (shouldLock) {
+        directLoginFailures.set(email, { count: nextAttempts, lockedUntilMs: Date.now() + 15 * 60_000 });
+        await client.query(
+          `UPDATE users SET locked_until = NOW() + INTERVAL '15 minutes', updated_at = NOW() WHERE id = $1`,
+          [user.id]
+        );
+      } else {
+        directLoginFailures.set(email, { count: nextAttempts, lockedUntilMs: 0 });
+      }
+      await appendMetaT5AuditLog(client, {
+        eventType: 'direct_login_verify',
+        actorType: 'service',
+        actorId: params.keyId,
+        userId: Number(user.id),
+        ipAddress: params.ipAddress,
+        outcome: 'rejected',
+        reason: shouldLock ? 'ACCOUNT_LOCKED_MAX_ATTEMPTS' : 'INVALID_CREDENTIALS',
+      });
+      throw new MetaT5Error(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+    }
+
+    // Check account status & trading suspension after password verification
+    assertUserCanTransact(user, 'sso');
+    directLoginFailures.delete(email);
+
+    // Reset lockout & transparently upgrade legacy bcrypt hashes to Argon2id
+    if (needsRehash) {
+      const upgradedHash = await hashPasswordArgon2id(password);
+      await client.query(
+        `UPDATE users SET locked_until = NULL, password_hash = $1, last_login_at = NOW(), updated_at = NOW() WHERE id = $2`,
+        [upgradedHash, user.id]
+      );
+    } else {
+      await client.query(
+        `UPDATE users SET locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [user.id]
+      );
+    }
+
+    // Resolve primary CFD account mapping (zero synthetic capital — never fabricates funds)
+    const { account: primaryRow } = await resolveOrCreateMappingTx(client, Number(user.id), {
+      accountRef: params.accountRef || undefined,
+      isVirtual: params.isVirtual,
+    });
+
+    const accountsRes = await client.query<MetaT5AccountRow>(
+      'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
+      [user.id]
+    );
+    const accounts = accountsRes.rows.map(serializeMetaT5Account);
+    const primaryAccount = serializeMetaT5Account(primaryRow);
+
+    await appendMetaT5AuditLog(client, {
+      eventType: 'direct_login_verify',
+      actorType: 'service',
+      actorId: params.keyId,
+      userId: Number(user.id),
+      accountRef: primaryAccount.metat5AccountRef,
+      ipAddress: params.ipAddress,
+      outcome: 'success',
+      details: { accountCount: accounts.length, isVirtual: primaryAccount.isVirtual },
+    });
+
+    return {
+      user: {
+        userId: Number(user.id),
+        email: user.email,
+        fullName: user.full_name,
+        country: user.country || 'Kenya',
+        status: user.status,
+        emailVerified: Boolean(user.email_verified),
+      },
+      accounts,
+      primaryAccount,
     };
   });
 }

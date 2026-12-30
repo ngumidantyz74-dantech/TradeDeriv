@@ -2,8 +2,29 @@ import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { config } from '../config.ts';
 import { requireDb } from '../db.ts';
+import { derivWs } from '../deriv-client.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { ACCOUNT_REF_RE, verifyMetaT5Signature } from '../metat5/crypto.ts';
+import {
+  applyDailySwapRollover,
+  cancelBrokerOrder,
+  closeBrokerPosition,
+  evaluateBrokerRiskAndTriggers,
+  getBrokerAccountSnapshot,
+  listBrokerDeals,
+  listBrokerEvents,
+  listBrokerOrders,
+  listBrokerPositions,
+  modifyBrokerOrder,
+  modifyBrokerPosition,
+  submitBrokerOrder,
+} from '../metat5/broker-engine.ts';
+import {
+  getBrokerInstrument,
+  getValidatedBrokerQuote,
+  listBrokerInstruments,
+} from '../metat5/instruments.ts';
+import { mintBrokerStreamToken } from '../metat5/realtime.ts';
 import {
   allocateFundsToMetaT5Account,
   appendMetaT5AuditLog,
@@ -19,6 +40,7 @@ import {
   revokeMetaT5SsoTicket,
   syncMetaT5MarginAndEquity,
   updateMetaT5AccountStatus,
+  verifyMetaT5DirectLogin,
   withdrawFundsFromMetaT5Account,
   type MetaT5AccountStatus,
   type MetaT5WalletBucket,
@@ -597,6 +619,536 @@ router.get(
         limit: Number(req.query.limit || 50),
       });
       res.json({ ok: true, reports });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// =====================================================================
+// V2 AUTHORITATIVE CFD BROKERAGE ENGINE ENDPOINTS
+// =====================================================================
+
+// Lightweight in-memory sliding-window rate limiter for high-sensitivity broker endpoints
+function createSlidingRateLimiter(maxRequests: number, windowMs: number, keyFn: (req: Request) => string) {
+  const buckets = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const key = keyFn(req);
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const arr = (buckets.get(key) || []).filter((ts) => ts > cutoff);
+    if (arr.length >= maxRequests) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many requests. Please slow down and retry.',
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    arr.push(now);
+    buckets.set(key, arr);
+    if (buckets.size > 5000) {
+      for (const [k, v] of buckets.entries()) {
+        const alive = v.filter((ts) => ts > cutoff);
+        if (alive.length === 0) buckets.delete(k);
+        else buckets.set(k, alive);
+      }
+    }
+    next();
+  };
+}
+
+const directLoginRateLimiter = createSlidingRateLimiter(
+  20,
+  15 * 60_000,
+  (req) => `${getClientIp(req)}:${String(req.body?.email || '').trim().toLowerCase().slice(0, 120)}`
+);
+
+const orderSubmitRateLimiter = createSlidingRateLimiter(
+  120,
+  60_000,
+  (req) => `${getClientIp(req)}:${String(req.params.accountRef || '')}`
+);
+
+// 1. Server-to-server direct login credential verification (Argon2id/bcrypt on TRADE DERIV only)
+router.post(
+  '/integrations/metat5/auth/verify-credentials',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  directLoginRateLimiter,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const email = String(req.body?.email || '').trim();
+      const password = String(req.body?.password || '');
+      const accountRef =
+        typeof req.body?.accountRef === 'string' && req.body.accountRef.trim()
+          ? assertValidAccountRef(req.body.accountRef)
+          : null;
+      const isVirtual = typeof req.body?.isVirtual === 'boolean' ? req.body.isVirtual : undefined;
+
+      const result = await verifyMetaT5DirectLogin({
+        email,
+        password,
+        accountRef,
+        isVirtual,
+        keyId: req.metat5KeyId!,
+        ipAddress: getClientIp(req),
+      });
+
+      const stream = mintBrokerStreamToken({
+        userId: result.user.userId,
+        accountRef: result.primaryAccount.metat5AccountRef,
+        keyId: req.metat5KeyId!,
+      });
+
+      res.json({
+        ok: true,
+        user: result.user,
+        accounts: result.accounts,
+        primaryAccount: result.primaryAccount,
+        stream,
+      });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 2. Mint short-lived /ws/metat5 stream token (service-to-service)
+router.post(
+  '/integrations/metat5/stream/token',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(String(req.body?.accountRef || ''));
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const { account, owner } = await getMetaT5AccountByRef(accountRef);
+      if (expectedUserId !== null && owner.userId !== expectedUserId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
+      const stream = mintBrokerStreamToken({
+        userId: owner.userId,
+        accountRef: account.metat5AccountRef,
+        keyId: req.metat5KeyId!,
+        ttlSeconds: Number(req.body?.ttlSeconds || 300),
+      });
+      res.json({ ok: true, accountRef: account.metat5AccountRef, ...stream });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 3. Mint short-lived /ws/metat5 stream token for authenticated TRADE DERIV user
+router.post(
+  '/integrations/metat5/accounts/:accountRef/stream-token',
+  requireDb,
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = req.user!.id;
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const { account, owner } = await getMetaT5AccountByRef(accountRef);
+      if (owner.userId !== userId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
+      }
+      const stream = mintBrokerStreamToken({ userId, accountRef: account.metat5AccountRef });
+      res.json({ ok: true, accountRef: account.metat5AccountRef, ...stream });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 4. Authoritative instrument specifications
+router.get(
+  '/integrations/metat5/instruments',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+      const tradableOnly = req.query.includeDisabled === 'true' ? false : true;
+      const instruments = await listBrokerInstruments({ category, search, tradableOnly });
+      res.json({ ok: true, count: instruments.length, instruments });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+router.get(
+  '/integrations/metat5/instruments/:symbol',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const instrument = await getBrokerInstrument(req.params.symbol);
+      res.json({ ok: true, instrument });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 5. Validated live broker quotes (Official Deriv public market-data feed)
+router.get(
+  '/integrations/metat5/quotes',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const rawSymbols = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+      const symbols = rawSymbols
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 50);
+      if (symbols.length === 0) {
+        throw new MetaT5Error(400, 'SYMBOLS_REQUIRED', 'Query parameter ?symbols=SYM1,SYM2 is required.');
+      }
+      const quotes: Record<string, unknown> = {};
+      const errors: Record<string, { code: string; error: string }> = {};
+      await Promise.all(
+        symbols.map(async (sym) => {
+          try {
+            const spec = await getBrokerInstrument(sym);
+            quotes[spec.symbol] = await getValidatedBrokerQuote(spec, { fetchIfMissing: true });
+          } catch (err) {
+            if (err instanceof MetaT5Error) {
+              errors[sym] = { code: err.code, error: err.message };
+            } else {
+              errors[sym] = { code: 'QUOTE_ERROR', error: 'Quote lookup failed.' };
+            }
+          }
+        })
+      );
+      res.json({ ok: true, quotes, errors, serverTime: Date.now() });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 6. Historical candles synced from Official Deriv public market data
+router.get(
+  '/integrations/metat5/candles',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const symbol = String(req.query.symbol || '').trim();
+      if (!symbol) {
+        throw new MetaT5Error(400, 'SYMBOL_REQUIRED', 'Query parameter ?symbol= is required.');
+      }
+      const spec = await getBrokerInstrument(symbol);
+      const granularity = Math.max(60, Math.min(86400, Math.trunc(Number(req.query.granularity || 60)) || 60));
+      const count = Math.max(10, Math.min(500, Math.trunc(Number(req.query.count || 120)) || 120));
+      const result = await derivWs.fetchCandlesDetailed(spec.symbol, granularity, count);
+      res.json({
+        ok: result.candles.length > 0,
+        symbol: spec.symbol,
+        granularity,
+        source: result.source,
+        lastUpdated: result.lastUpdated,
+        candles: result.candles,
+        ...(result.error ? { error: result.error } : {}),
+      });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 7. Authoritative broker account snapshot (balance, equity, margin, open positions, pending orders, recent deals, seq)
+router.get(
+  '/integrations/metat5/accounts/:accountRef/snapshot',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const snapshot = await getBrokerAccountSnapshot(accountRef, {
+        userId: expectedUserId ?? undefined,
+      });
+      res.json({ ok: true, ...snapshot });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 8. List open / closed / all positions
+router.get(
+  '/integrations/metat5/accounts/:accountRef/positions',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const rawStatus = String(req.query.status || 'open').toLowerCase();
+      const status = rawStatus === 'closed' || rawStatus === 'all' ? rawStatus : 'open';
+      const positions = await listBrokerPositions({
+        accountRef,
+        userId: expectedUserId ?? undefined,
+        status,
+        limit: Number(req.query.limit || 100),
+      });
+      res.json({ ok: true, accountRef, positions });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 9. List pending / historical orders
+router.get(
+  '/integrations/metat5/accounts/:accountRef/orders',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const rawStatus = String(req.query.status || 'pending').toLowerCase();
+      const validStatuses = new Set(['pending', 'filled', 'cancelled', 'rejected', 'all']);
+      const status = (validStatuses.has(rawStatus) ? rawStatus : 'pending') as
+        | 'pending'
+        | 'filled'
+        | 'cancelled'
+        | 'rejected'
+        | 'all';
+      const orders = await listBrokerOrders({
+        accountRef,
+        userId: expectedUserId ?? undefined,
+        status,
+        limit: Number(req.query.limit || 100),
+      });
+      res.json({ ok: true, accountRef, orders });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 10. Submit MARKET or pending order (BUY_LIMIT, SELL_LIMIT, BUY_STOP, SELL_STOP)
+router.post(
+  '/integrations/metat5/accounts/:accountRef/orders',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  orderSubmitRateLimiter,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const result = await submitBrokerOrder({
+        accountRef,
+        userId: expectedUserId ?? undefined,
+        symbol: String(req.body?.symbol || ''),
+        orderType: req.body?.orderType ?? req.body?.type ?? 'MARKET',
+        side: req.body?.side,
+        volume: req.body?.volume ?? req.body?.lots,
+        triggerPrice: req.body?.triggerPrice ?? req.body?.price,
+        requestedPrice: req.body?.requestedPrice,
+        slippageMaxPoints: req.body?.slippageMaxPoints ?? req.body?.slippage,
+        sl: req.body?.sl ?? req.body?.stopLoss,
+        tp: req.body?.tp ?? req.body?.takeProfit,
+        comment: req.body?.comment,
+        idempotencyKey: getIdempotencyKey(req),
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+        ipAddress: getClientIp(req),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 11. Modify pending order trigger/SL/TP
+router.patch(
+  '/integrations/metat5/accounts/:accountRef/orders/:orderId',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const result = await modifyBrokerOrder({
+        accountRef,
+        orderUid: String(req.params.orderId || '').trim(),
+        userId: expectedUserId ?? undefined,
+        triggerPrice: req.body?.triggerPrice ?? req.body?.price,
+        sl: req.body?.sl !== undefined ? req.body.sl : req.body?.stopLoss,
+        tp: req.body?.tp !== undefined ? req.body.tp : req.body?.takeProfit,
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 12. Cancel pending order
+router.post(
+  '/integrations/metat5/accounts/:accountRef/orders/:orderId/cancel',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const result = await cancelBrokerOrder({
+        accountRef,
+        orderUid: String(req.params.orderId || '').trim(),
+        userId: expectedUserId ?? undefined,
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 13. Modify open position SL/TP
+router.patch(
+  '/integrations/metat5/accounts/:accountRef/positions/:positionId',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const result = await modifyBrokerPosition({
+        accountRef,
+        positionUid: String(req.params.positionId || '').trim(),
+        userId: expectedUserId ?? undefined,
+        sl: req.body?.sl !== undefined ? req.body.sl : req.body?.stopLoss,
+        tp: req.body?.tp !== undefined ? req.body.tp : req.body?.takeProfit,
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 14. Partial or full close position
+router.post(
+  '/integrations/metat5/accounts/:accountRef/positions/:positionId/close',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const result = await closeBrokerPosition({
+        accountRef,
+        positionUid: String(req.params.positionId || '').trim(),
+        userId: expectedUserId ?? undefined,
+        volume: req.body?.volume ?? req.body?.lots,
+        idempotencyKey: getIdempotencyKey(req) || undefined,
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+        ipAddress: getClientIp(req),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 15. Immutable execution / deal history
+router.get(
+  '/integrations/metat5/accounts/:accountRef/deals',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const deals = await listBrokerDeals({
+        accountRef,
+        userId: expectedUserId ?? undefined,
+        limit: Number(req.query.limit || 100),
+        offset: Number(req.query.offset || 0),
+      });
+      res.json({ ok: true, accountRef, deals });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 16. Persisted broker events catch-up (?sinceSeq=...)
+router.get(
+  '/integrations/metat5/accounts/:accountRef/events',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const sinceSeq = Math.max(0, Math.trunc(Number(req.query.sinceSeq || 0)) || 0);
+      const events = await listBrokerEvents({
+        accountRef,
+        userId: expectedUserId ?? undefined,
+        sinceSeq,
+        limit: Number(req.query.limit || 200),
+      });
+      res.json({ ok: true, accountRef, sinceSeq, events });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 17. Controlled risk/SL/TP/pending-order sweep
+router.post(
+  '/integrations/metat5/accounts/:accountRef/risk-check',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      await getMetaT5AccountByRef(accountRef);
+      const summary = await evaluateBrokerRiskAndTriggers(accountRef);
+      res.json({ ok: true, accountRef, ...summary });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+// 18. Idempotent daily swap rollover trigger
+router.post(
+  '/integrations/metat5/rollover/swap',
+  requireDb,
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const rolloverDate =
+        typeof req.body?.rolloverDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.rolloverDate)
+          ? req.body.rolloverDate
+          : undefined;
+      const accountRef =
+        typeof req.body?.accountRef === 'string' && req.body.accountRef.trim()
+          ? assertValidAccountRef(req.body.accountRef)
+          : undefined;
+      const summary = await applyDailySwapRollover({ rolloverDate, accountRef });
+      res.json({ ok: true, ...summary });
     } catch (err) {
       sendMetaT5Error(res, err);
     }

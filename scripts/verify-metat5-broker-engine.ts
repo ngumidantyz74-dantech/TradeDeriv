@@ -1,0 +1,683 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import express from 'express';
+import { WebSocket } from 'ws';
+
+// Always isolate test DB in a fresh temporary directory so pre-existing local data/pgdata is untouched
+const tempPgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-broker-verify-'));
+process.env.DATABASE_URL = '';
+process.env.PGLITE_DATA_DIR = tempPgDir;
+process.env.METAT5_BASE_URL = 'https://metat5.onrender.com';
+process.env.METAT5_HMAC_SECRET = 'test_metat5_hmac_secret_key_minimum_64_chars_0123456789abcdef0123';
+process.env.METAT5_SERVICE_KEY_ID = 'metat5-primary';
+process.env.METAT5_MAX_QUOTE_AGE_MS = '10000';
+process.env.METAT5_COMMISSION_PER_LOT = '3.5';
+process.env.METAT5_MARGIN_CALL_PCT = '120';
+process.env.METAT5_STOP_OUT_PCT = '50';
+process.env.METAT5_SLIPPAGE_DEFAULT_PIPS = '20';
+process.env.METAT5_SWAP_ENABLED = 'true';
+
+let passed = 0;
+let failed = 0;
+
+async function test(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`FAIL  ${name}`);
+    console.error('      ', err instanceof Error ? err.stack || err.message : err);
+  }
+}
+
+async function main() {
+  const { ensureDatabaseSchema, execute, queryOne, query } = await import('../server/db.ts');
+  const { hashPasswordArgon2id } = await import('../server/password-hash.ts');
+  const { signMetaT5Request } = await import('../server/metat5/crypto.ts');
+  const { seedBrokerInstruments, setInternalBrokerQuoteProvider } = await import('../server/metat5/instruments.ts');
+  const { issueMetaT5SsoTicket } = await import('../server/metat5/service.ts');
+  const { createMetaT5BrokerWebSocketServer, shutdownMetaT5BrokerWebSocketServer } = await import(
+    '../server/metat5/realtime.ts'
+  );
+  const { default: metat5Routes } = await import('../server/routes/metat5.ts');
+
+  await ensureDatabaseSchema();
+  await seedBrokerInstruments();
+
+  // Build isolated HTTP + /ws/metat5 server matching server.ts upgrade & rawBody behavior
+  const app = express();
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        const url = (req as express.Request).originalUrl || '';
+        if (url.startsWith('/api/integrations/metat5')) {
+          (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
+  app.use('/api', metat5Routes);
+
+  const server = http.createServer(app);
+  const metat5Wss = createMetaT5BrokerWebSocketServer();
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws/metat5') {
+      metat5Wss.handleUpgrade(req, socket, head, (ws) => metat5Wss.emit('connection', ws, req));
+      return;
+    }
+    socket.destroy();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws/metat5`;
+
+  const secret = process.env.METAT5_HMAC_SECRET!;
+  const keyId = process.env.METAT5_SERVICE_KEY_ID!;
+
+  async function signedFetch(
+    method: string,
+    apiPath: string,
+    body?: Record<string, unknown>,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ status: number; json: any }> {
+    const rawBody = body ? JSON.stringify(body) : '';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const signature = signMetaT5Request({
+      secret,
+      method,
+      pathWithQuery: apiPath,
+      timestamp,
+      nonce,
+      rawBody,
+    });
+    const res = await fetch(`${baseUrl}${apiPath}`, {
+      method,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        'X-MetaT5-Key-Id': keyId,
+        'X-MetaT5-Timestamp': timestamp,
+        'X-MetaT5-Nonce': nonce,
+        'X-MetaT5-Signature': signature,
+        ...(extraHeaders || {}),
+      },
+      body: body ? rawBody : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  }
+
+  // Deterministic live quotes controlled strictly in-process for verification
+  const quotes: Record<string, { bid: number; ask: number; receivedAtMs?: number; marketClosedReason?: string }> = {
+    frxEURUSD: { bid: 1.1, ask: 1.1001 },
+    R_100: { bid: 1000.0, ask: 1000.2 },
+    frxXAUUSD: { bid: 2500.0, ask: 2500.3 },
+  };
+  setInternalBrokerQuoteProvider((sym) => quotes[sym] || null);
+
+  // Create test users: active Argon2id user, legacy bcrypt user, suspended user, second user for isolation
+  const argonHash = await hashPasswordArgon2id('TraderPass!2026');
+  const bcryptHash = await bcrypt.hash('LegacyPass!2026', 8);
+
+  const u1Res = await queryOne<{ id: number }>(
+    `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id)
+     VALUES ($1, $2, 'Alice Broker', 'user', 'active', TRUE, $3, $4, 'CR900001', 'VRTC900001') RETURNING id`,
+    [
+      'alice.broker@example.com',
+      argonHash,
+      JSON.stringify({ main_usd: 5000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+      JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+    ]
+  );
+  const u1Id = Number(u1Res!.id);
+
+  const u2Res = await queryOne<{ id: number }>(
+    `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id)
+     VALUES ($1, $2, 'Bob Legacy', 'user', 'active', TRUE, $3, $4, 'CR900002', 'VRTC900002') RETURNING id`,
+    [
+      'bob.legacy@example.com',
+      bcryptHash,
+      JSON.stringify({ main_usd: 2000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+      JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+    ]
+  );
+  const u2Id = Number(u2Res!.id);
+
+  const uSuspRes = await queryOne<{ id: number }>(
+    `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id)
+     VALUES ($1, $2, 'Suspended User', 'user', 'suspended', TRUE, '{}', '{}', 'CR900003', 'VRTC900003') RETURNING id`,
+    ['suspended.broker@example.com', argonHash]
+  );
+  assert.ok(uSuspRes?.id);
+
+  let aliceAccountRef = '';
+  let bobAccountRef = '';
+  let aliceStreamToken = '';
+  let openBuyPosUid = '';
+  let pendingLimitOrderUid = '';
+
+  try {
+    await test('1. Migration 005 tracked in schema_migrations & idempotent re-run', async () => {
+      const mig = await queryOne<{ version: string }>(
+        'SELECT version FROM schema_migrations WHERE version = $1',
+        ['005_metat5_broker_engine.sql']
+      );
+      assert.equal(mig?.version, '005_metat5_broker_engine.sql');
+      const sql = fs.readFileSync(path.resolve(process.cwd(), 'server/migrations/005_metat5_broker_engine.sql'), 'utf8');
+      await execute(sql);
+    });
+
+    await test('2. Direct login verifies Argon2id, enforces zero synthetic capital, returns stream token', async () => {
+      const res = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'alice.broker@example.com',
+        password: 'TraderPass!2026',
+        isVirtual: false,
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.json.ok, true);
+      assert.equal(res.json.user.userId, u1Id);
+      assert.equal(res.json.primaryAccount.allocatedBalance, 0);
+      assert.ok(res.json.stream?.token);
+      aliceAccountRef = res.json.primaryAccount.metat5AccountRef;
+      aliceStreamToken = res.json.stream.token;
+    });
+
+    await test('3. Direct login upgrades legacy bcrypt hash to Argon2id transparently', async () => {
+      const res = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'bob.legacy@example.com',
+        password: 'LegacyPass!2026',
+        isVirtual: false,
+      });
+      assert.equal(res.status, 200);
+      bobAccountRef = res.json.primaryAccount.metat5AccountRef;
+      const hashRow = await queryOne<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [u2Id]);
+      assert.ok(hashRow?.password_hash.startsWith('$argon2id$'), 'Expected legacy bcrypt hash to upgrade to argon2id');
+    });
+
+    await test('4. Direct login rejects wrong password (401), unknown email (401), suspended user (403)', async () => {
+      const badPwd = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'alice.broker@example.com',
+        password: 'WrongPassword!',
+      });
+      assert.equal(badPwd.status, 401);
+      assert.equal(badPwd.json.code, 'INVALID_CREDENTIALS');
+
+      const missing = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'nobody@example.com',
+        password: 'WrongPassword!',
+      });
+      assert.equal(missing.status, 401);
+
+      const susp = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'suspended.broker@example.com',
+        password: 'TraderPass!2026',
+      });
+      assert.equal(susp.status, 403);
+      assert.equal(susp.json.code, 'USER_ACCOUNT_INACTIVE');
+    });
+
+    await test('5. SSO launch ticket issuance, single-use redemption & cross-account isolation', async () => {
+      const issued = await issueMetaT5SsoTicket({
+        userId: u1Id,
+        accountRef: aliceAccountRef,
+      });
+      const redeemed = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: issued.ticket,
+      });
+      assert.equal(redeemed.status, 200);
+      assert.equal(redeemed.json.account.metat5AccountRef, aliceAccountRef);
+
+      const replay = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: issued.ticket,
+      });
+      assert.equal(replay.status, 401);
+
+      const crossUser = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/snapshot?externalUserId=${u2Id}`
+      );
+      assert.equal(crossUser.status, 403);
+      assert.equal(crossUser.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+    });
+
+    await test('6. Instrument specs seeded & queryable', async () => {
+      const list = await signedFetch('GET', '/api/integrations/metat5/instruments?category=Forex');
+      assert.equal(list.status, 200);
+      assert.ok(list.json.count >= 10);
+      const eur = await signedFetch('GET', '/api/integrations/metat5/instruments/frxEURUSD');
+      assert.equal(eur.status, 200);
+      assert.equal(eur.json.instrument.contractSize, 100000);
+      assert.equal(eur.json.instrument.commissionPerLot, 3.5);
+    });
+
+    await test('7. Real wallet allocation funds Alice CFD account ($5000)', async () => {
+      const alloc = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/allocations`,
+        { externalUserId: u1Id, amount: 5000, sourceBucket: 'main_usd' },
+        { 'Idempotency-Key': 'alloc-alice-5000-01' }
+      );
+      assert.equal(alloc.status, 200);
+      assert.equal(alloc.json.account.allocatedBalance, 5000);
+    });
+
+    await test('8. Quote validation rejects stale quote, market closed & excess slippage', async () => {
+      quotes.frxEURUSD = { bid: 1.1, ask: 1.1001, receivedAtMs: Date.now() - 60_000 };
+      const stale = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 0.1 },
+        { 'Idempotency-Key': 'ord-stale-reject-01' }
+      );
+      assert.equal(stale.status, 409);
+      assert.equal(stale.json.code, 'STALE_PRICE');
+
+      quotes.frxEURUSD = { bid: 1.1, ask: 1.1001, marketClosedReason: 'Weekend market close' };
+      const closed = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 0.1 },
+        { 'Idempotency-Key': 'ord-closed-reject-01' }
+      );
+      assert.equal(closed.status, 409);
+      assert.equal(closed.json.code, 'MARKET_CLOSED');
+
+      quotes.frxEURUSD = { bid: 1.1, ask: 1.1001 };
+      const slip = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        {
+          symbol: 'frxEURUSD',
+          orderType: 'MARKET',
+          side: 'BUY',
+          volume: 0.1,
+          requestedPrice: 1.095,
+          slippageMaxPoints: 5,
+        },
+        { 'Idempotency-Key': 'ord-slip-reject-01' }
+      );
+      assert.equal(slip.status, 409);
+      assert.equal(slip.json.code, 'SLIPPAGE_EXCEEDED');
+    });
+
+    await test('9. Market BUY executes atomically with commission, margin, idempotency & conflict check', async () => {
+      const ord = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 1.0, sl: 1.095, tp: 1.11 },
+        { 'Idempotency-Key': 'ord-buy-eur-1lot-01' }
+      );
+      assert.equal(ord.status, 201);
+      assert.equal(ord.json.position.openPrice, 1.1001);
+      assert.equal(ord.json.deal.commission, 3.5);
+      // 1 lot EURUSD * 100000 * 1.1001 / 1000 = 110.01 margin
+      assert.equal(ord.json.position.marginRequired, 110.01);
+      assert.equal(ord.json.account.allocatedBalance, 4996.5);
+      openBuyPosUid = ord.json.position.positionUid;
+
+      // Exact replay returns original response
+      const replay = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 1.0, sl: 1.095, tp: 1.11 },
+        { 'Idempotency-Key': 'ord-buy-eur-1lot-01' }
+      );
+      assert.equal(replay.status, 201);
+      assert.equal(replay.json.idempotentReplay, true);
+      assert.equal(replay.json.position.positionUid, openBuyPosUid);
+
+      // Same key with different volume conflicts
+      const conflict = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 0.5 },
+        { 'Idempotency-Key': 'ord-buy-eur-1lot-01' }
+      );
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.json.code, 'IDEMPOTENCY_KEY_CONFLICT');
+    });
+
+    await test('10. Insufficient margin rejects oversized order (409 INSUFFICIENT_MARGIN)', async () => {
+      const tooBig = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 60 },
+        { 'Idempotency-Key': 'ord-insuff-margin-01' }
+      );
+      assert.equal(tooBig.status, 409);
+      assert.equal(tooBig.json.code, 'INSUFFICIENT_MARGIN');
+    });
+
+    await test('11. Position SL/TP modification works and rejects invalid SL side', async () => {
+      const bad = await signedFetch(
+        'PATCH',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${openBuyPosUid}`,
+        { sl: 1.15 }
+      );
+      assert.equal(bad.status, 400);
+      assert.equal(bad.json.code, 'INVALID_SL');
+
+      const good = await signedFetch(
+        'PATCH',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${openBuyPosUid}`,
+        { sl: 1.096, tp: 1.108 }
+      );
+      assert.equal(good.status, 200);
+      assert.equal(good.json.position.sl, 1.096);
+      assert.equal(good.json.position.tp, 1.108);
+    });
+
+    await test('12. Partial close (0.4 lot) then full close (0.6 lot) with exact PnL & commission', async () => {
+      // Price moves up +0.0020 from 1.1001 fill to 1.1021 bid (+200 USD/lot gross)
+      quotes.frxEURUSD = { bid: 1.1021, ask: 1.1022 };
+      const part = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${openBuyPosUid}/close`,
+        { volume: 0.4 },
+        { 'Idempotency-Key': 'close-part-04-01' }
+      );
+      assert.equal(part.status, 200);
+      assert.equal(part.json.position.status, 'open');
+      assert.equal(part.json.position.openVolume, 0.6);
+      assert.equal(part.json.deal.grossPnl, 80); // 0.0020 * 0.4 * 100000
+      assert.equal(part.json.deal.commission, 1.4); // 3.5 * 0.4
+
+      // Close remaining 0.6 at 1.1021 (+120 gross, -2.10 commission)
+      const full = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${openBuyPosUid}/close`,
+        {},
+        { 'Idempotency-Key': 'close-full-06-01' }
+      );
+      assert.equal(full.status, 200);
+      assert.equal(full.json.position.status, 'closed');
+      assert.equal(full.json.deal.grossPnl, 120);
+      assert.equal(full.json.deal.commission, 2.1);
+      // 5000 - 3.50 (open comm) + 80 - 1.40 + 120 - 2.10 = 5193.00
+      assert.equal(full.json.account.allocatedBalance, 5193);
+    });
+
+    await test('13. Pending BUY_LIMIT place, cancel, and second BUY_LIMIT trigger + TP fill', async () => {
+      // Cancel flow
+      const p1 = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'BUY_LIMIT', volume: 0.2, triggerPrice: 1.095 },
+        { 'Idempotency-Key': 'ord-lim-cancel-01' }
+      );
+      assert.equal(p1.status, 201);
+      const cancelRes = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders/${p1.json.order.orderUid}/cancel`,
+        {}
+      );
+      assert.equal(cancelRes.status, 200);
+      assert.equal(cancelRes.json.order.status, 'cancelled');
+
+      // Trigger + TP flow
+      const p2 = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'BUY_LIMIT', volume: 0.5, triggerPrice: 1.098, sl: 1.09, tp: 1.105 },
+        { 'Idempotency-Key': 'ord-lim-trig-01' }
+      );
+      assert.equal(p2.status, 201);
+      pendingLimitOrderUid = p2.json.order.orderUid;
+
+      // Drop ask to 1.0979 so BUY_LIMIT triggers
+      quotes.frxEURUSD = { bid: 1.0978, ask: 1.0979 };
+      const rc1 = await signedFetch('POST', `/api/integrations/metat5/accounts/${aliceAccountRef}/risk-check`, {});
+      assert.equal(rc1.status, 200);
+      assert.equal(rc1.json.triggeredOrders, 1);
+
+      const posAfterTrig = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions?status=open`
+      );
+      assert.equal(posAfterTrig.json.positions.length, 1);
+      assert.equal(posAfterTrig.json.positions[0].openOrderUid, pendingLimitOrderUid);
+
+      // Push bid above TP (1.1055) so TP auto-closes
+      quotes.frxEURUSD = { bid: 1.1055, ask: 1.1056 };
+      const rc2 = await signedFetch('POST', `/api/integrations/metat5/accounts/${aliceAccountRef}/risk-check`, {});
+      assert.equal(rc2.json.triggeredSlTp, 1);
+
+      const posAfterTp = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions?status=open`
+      );
+      assert.equal(posAfterTp.json.positions.length, 0);
+    });
+
+    await test('14. Daily swap rollover is idempotent per position & UTC date', async () => {
+      quotes.R_100 = { bid: 1000.0, ask: 1000.2 };
+      const buySynth = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'R_100', orderType: 'MARKET', side: 'BUY', volume: 1.0 },
+        { 'Idempotency-Key': 'ord-swap-r100-01' }
+      );
+      assert.equal(buySynth.status, 201);
+
+      const r1 = await signedFetch('POST', '/api/integrations/metat5/rollover/swap', {
+        rolloverDate: '2026-12-30',
+        accountRef: aliceAccountRef,
+      });
+      assert.equal(r1.status, 200);
+      assert.equal(r1.json.appliedCount, 1);
+      assert.equal(r1.json.totalSwapAmount, -1.5);
+
+      const r2 = await signedFetch('POST', '/api/integrations/metat5/rollover/swap', {
+        rolloverDate: '2026-12-30',
+        accountRef: aliceAccountRef,
+      });
+      assert.equal(r2.status, 200);
+      assert.equal(r2.json.appliedCount, 0);
+      assert.equal(r2.json.totalSwapAmount, 0);
+    });
+
+    await test('15. Margin call & automatic stop-out liquidate worst position with negative balance protection', async () => {
+      // Allocate $500 to Bob so we can easily trigger stop-out on Gold
+      await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${bobAccountRef}/allocations`,
+        { externalUserId: u2Id, amount: 500, sourceBucket: 'main_usd' },
+        { 'Idempotency-Key': 'alloc-bob-500-01' }
+      );
+      quotes.frxXAUUSD = { bid: 2500.0, ask: 2500.3 };
+      // 0.5 lot Gold = 50 oz * 2500.3 / 500 = $250.03 margin required
+      const goldOrd = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${bobAccountRef}/orders`,
+        { symbol: 'frxXAUUSD', orderType: 'MARKET', side: 'BUY', volume: 0.5 },
+        { 'Idempotency-Key': 'ord-bob-gold-stopout-01' }
+      );
+      assert.equal(goldOrd.status, 201);
+
+      // Crash Gold by $10/oz → -$500 unrealized PnL → equity ~ -$1.75 → stop-out triggers & floors balance at >= 0
+      quotes.frxXAUUSD = { bid: 2490.0, ask: 2490.3 };
+      const rc = await signedFetch('POST', `/api/integrations/metat5/accounts/${bobAccountRef}/risk-check`, {});
+      assert.equal(rc.status, 200);
+      assert.ok(rc.json.marginCalls >= 1, 'Expected margin call event');
+      assert.equal(rc.json.stopOuts, 1, 'Expected automatic stop-out liquidation');
+
+      const snap = await signedFetch('GET', `/api/integrations/metat5/accounts/${bobAccountRef}/snapshot`);
+      assert.equal(snap.json.openPositions.length, 0);
+      assert.ok(snap.json.account.allocatedBalance >= 0, 'Negative balance protection failed');
+    });
+
+    await test('16. Append-only immutability on metat5_deals & full ledger reconciliation matches 0.00 drift', async () => {
+      // Confirm UPDATE/DELETE blocked on metat5_deals
+      await assert.rejects(
+        () => execute(`UPDATE metat5_deals SET gross_pnl = 999999`),
+        /append-only/i
+      );
+
+      for (const ref of [aliceAccountRef, bobAccountRef]) {
+        const acctRow = await queryOne<{ allocated_balance: string; connected_account_id: number }>(
+          'SELECT allocated_balance, connected_account_id FROM metat5_accounts WHERE metat5_account_ref = $1',
+          [ref]
+        );
+        const caRow = await queryOne<{ balance: string }>(
+          'SELECT balance FROM connected_accounts WHERE id = $1',
+          [acctRow!.connected_account_id]
+        );
+        assert.equal(
+          Number(caRow!.balance).toFixed(2),
+          Number(acctRow!.allocated_balance).toFixed(2),
+          `connected_accounts.balance must stay synced with metat5_accounts.allocated_balance for ${ref}`
+        );
+
+        const rec = await signedFetch('POST', `/api/integrations/metat5/accounts/${ref}/reconcile`, {
+          reportedBalance: Number(acctRow!.allocated_balance),
+        });
+        assert.equal(rec.status, 200);
+        assert.equal(rec.json.status, 'matched', `Expected matched reconciliation for ${ref}, got ${JSON.stringify(rec.json)}`);
+        assert.equal(rec.json.ledgerDriftAmount, 0);
+      }
+    });
+
+    await test('17. Real-time /ws/metat5 streaming, event ordering, and gapless sinceSeq disconnect recovery', async () => {
+      assert.ok(aliceStreamToken, 'Missing stream token from direct login');
+      const received: any[] = [];
+      const ws1 = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WS1 welcome timeout')), 5000);
+        ws1.on('open', () => {
+          ws1.send(JSON.stringify({ type: 'auth', token: aliceStreamToken }));
+        });
+        ws1.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          received.push(msg);
+          if (msg.type === 'broker.welcome') {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === 'error') {
+            clearTimeout(timer);
+            reject(new Error(`WS1 error: ${msg.message}`));
+          }
+        });
+        ws1.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+
+      const welcome = received.find((m) => m.type === 'broker.welcome');
+      assert.ok(welcome);
+      const beforeSeq = Number(welcome.latestEventSeq);
+
+      // Submit order while WS1 is connected
+      const liveOrdPromise = new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WS1 live event timeout')), 5000);
+        const handler = (data: Buffer) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'broker.event' && msg.eventType === 'position.opened') {
+            clearTimeout(timer);
+            ws1.off('message', handler);
+            resolve(msg);
+          }
+        };
+        ws1.on('message', handler);
+      });
+      await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'R_100', orderType: 'MARKET', side: 'SELL', volume: 0.5 },
+        { 'Idempotency-Key': 'ord-ws-live-01' }
+      );
+      const liveEvt = await liveOrdPromise;
+      assert.ok(liveEvt.eventSeq > beforeSeq);
+      assert.ok(liveEvt.eventUid);
+      ws1.close();
+
+      // While disconnected, place another order & verify resync catches it gaplessly
+      const missedOrd = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'R_100', orderType: 'MARKET', side: 'BUY', volume: 0.2 },
+        { 'Idempotency-Key': 'ord-ws-missed-01' }
+      );
+      assert.equal(missedOrd.status, 201);
+      const missedPosUid = missedOrd.json.position.positionUid;
+
+      const replayed: any[] = [];
+      const ws2 = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WS2 resync timeout')), 5000);
+        ws2.on('open', () => {
+          ws2.send(JSON.stringify({ type: 'auth', token: aliceStreamToken, sinceSeq: liveEvt.eventSeq }));
+        });
+        ws2.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'broker.event' && msg.replayed) replayed.push(msg);
+          if (msg.type === 'broker.resync_complete') {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === 'error') {
+            clearTimeout(timer);
+            reject(new Error(`WS2 error: ${msg.message}`));
+          }
+        });
+        ws2.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      ws2.close();
+
+      assert.ok(replayed.length >= 2, `Expected >=2 replayed events, got ${replayed.length}`);
+      // Monotonic strictly increasing eventSeq
+      for (let i = 1; i < replayed.length; i++) {
+        assert.ok(replayed[i].eventSeq > replayed[i - 1].eventSeq, 'Events must be strictly ordered by eventSeq');
+      }
+      assert.ok(
+        replayed.some((e) => e.eventType === 'position.opened' && e.payload?.position?.positionUid === missedPosUid),
+        'Expected resync to replay missed position.opened event'
+      );
+
+      // Verify HTTP catch-up endpoint matches
+      const catchup = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/events?sinceSeq=${liveEvt.eventSeq}`
+      );
+      assert.equal(catchup.status, 200);
+      assert.equal(catchup.json.events.length, replayed.length);
+    });
+
+    // Print concise summary of table row counts for confidence
+    const counts = await query<{ tbl: string; cnt: string | number }>(`
+      SELECT 'metat5_instruments' AS tbl, COUNT(*) AS cnt FROM metat5_instruments
+      UNION ALL SELECT 'metat5_orders', COUNT(*) FROM metat5_orders
+      UNION ALL SELECT 'metat5_positions', COUNT(*) FROM metat5_positions
+      UNION ALL SELECT 'metat5_deals', COUNT(*) FROM metat5_deals
+      UNION ALL SELECT 'metat5_ledger_entries', COUNT(*) FROM metat5_ledger_entries
+      UNION ALL SELECT 'metat5_broker_events', COUNT(*) FROM metat5_broker_events
+    `);
+    console.log('\nDB counts:', Object.fromEntries(counts.map((c) => [c.tbl, Number(c.cnt)])));
+  } finally {
+    setInternalBrokerQuoteProvider(null);
+    shutdownMetaT5BrokerWebSocketServer();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tempPgDir, { recursive: true, force: true });
+  }
+
+  console.log(`\nBroker engine verification complete: ${passed} passed, ${failed} failed.`);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error('Fatal verification error:', err);
+  process.exit(1);
+});

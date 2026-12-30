@@ -45,6 +45,8 @@ import adminRoutes from './server/routes/admin.ts';
 import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/intelligence.ts';
 import quantumRoutes from './server/routes/quantum.ts';
 import metat5Routes from './server/routes/metat5.ts';
+import { startMetaT5BrokerMonitor } from './server/metat5/broker-engine.ts';
+import { createMetaT5BrokerWebSocketServer } from './server/metat5/realtime.ts';
 import {
   compressionAndBandwidthMiddleware,
   bandwidthMonitor,
@@ -77,6 +79,7 @@ async function bootstrapServer() {
 
   derivWs.startMarketFeed();
   startMtmPositionMonitor();
+  startMetaT5BrokerMonitor();
   startDailyPnlEmailScheduler();
   startPendingWithdrawalScheduler();
   startLogRetentionScheduler();
@@ -645,27 +648,56 @@ async function bootstrapServer() {
     next();
   });
 
-  // Realtime WebSocket /ws with validated Host allowlist, payload cap & host-scoped Origin verification
+  // Realtime WebSocket servers with single HTTP upgrade router (/ws for TRADE DERIV SPA, /ws/metat5 for METAT5 broker stream)
   const wss = new WebSocketServer({
-    server,
-    path: '/ws',
+    noServer: true,
     maxPayload: 64 * 1024,
-    verifyClient: (info, done) => {
-      const hostRes = resolveValidatedRequestHost(info.req);
+  });
+  const metat5Wss = createMetaT5BrokerWebSocketServer();
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === '/ws/metat5') {
+      // Dedicated broker stream authenticated by short-lived signed stream token (JWT)
+      metat5Wss.handleUpgrade(req, socket, head, (ws) => {
+        metat5Wss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    if (pathname === '/ws') {
+      const hostRes = resolveValidatedRequestHost(req);
       if (!hostRes.valid || !hostRes.host) {
-        done(false, 400, 'Invalid Host');
+        socket.write('HTTP/1.1 400 Invalid Host\r\n\r\n');
+        socket.destroy();
         return;
       }
       if (!isApprovedRequestHost(hostRes.host, '/ws')) {
-        done(false, 421, 'Host not authorized');
+        socket.write('HTTP/1.1 421 Host not authorized\r\n\r\n');
+        socket.destroy();
         return;
       }
-      if (!isAllowedOrigin(info.origin, hostRes.host)) {
-        done(false, 403, 'Origin not allowed');
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      if (!isAllowedOrigin(origin, hostRes.host)) {
+        socket.write('HTTP/1.1 403 Origin not allowed\r\n\r\n');
+        socket.destroy();
         return;
       }
-      done(true);
-    },
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    socket.destroy();
   });
   const clientSubscriptions = new Map<
     WebSocket,

@@ -1822,6 +1822,25 @@ async function runSchemaAndSeed(): Promise<void> {
         );
       }
     }
+
+    // Apply additive METAT5 CFD brokerage execution engine schema (instruments, orders, positions, deals, event outbox)
+    currentStep = '005_metat5_broker_engine.sql';
+    const brokerEngineMigrationPath = path.resolve(
+      process.cwd(),
+      'server',
+      'migrations',
+      '005_metat5_broker_engine.sql'
+    );
+    if (fs.existsSync(brokerEngineMigrationPath)) {
+      const brokerEngineSql = fs.readFileSync(brokerEngineMigrationPath, 'utf8');
+      if (brokerEngineSql.trim()) {
+        await client.query(brokerEngineSql);
+        await client.query(
+          `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+          ['005_metat5_broker_engine.sql']
+        );
+      }
+    }
   } catch (err) {
     console.error(`[DB] Schema initialization failed at step "${currentStep}": ${formatDatabaseErrorSummary(err)}`);
     throw err;

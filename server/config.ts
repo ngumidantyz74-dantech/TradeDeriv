@@ -202,6 +202,28 @@ export const config = {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
+    maxQuoteAgeMs: (() => {
+      const parsed = Number(process.env.METAT5_MAX_QUOTE_AGE_MS || 15_000);
+      return Number.isFinite(parsed) && parsed >= 1000 ? Math.min(120_000, Math.trunc(parsed)) : 15_000;
+    })(),
+    commissionPerLot: (() => {
+      const parsed = Number(process.env.METAT5_COMMISSION_PER_LOT ?? 3.5);
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.min(500, parsed) : 3.5;
+    })(),
+    marginCallPct: (() => {
+      const parsed = Number(process.env.METAT5_MARGIN_CALL_PCT ?? 100);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.min(500, parsed) : 100;
+    })(),
+    stopOutPct: (() => {
+      const parsed = Number(process.env.METAT5_STOP_OUT_PCT ?? 50);
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.min(200, parsed) : 50;
+    })(),
+    defaultSlippagePoints: (() => {
+      const parsed = Number(process.env.METAT5_SLIPPAGE_DEFAULT_PIPS ?? 20);
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.min(5000, parsed) : 20;
+    })(),
+    swapEnabled: String(process.env.METAT5_SWAP_ENABLED ?? 'true').toLowerCase() !== 'false',
+    strictDerivQuotes: String(process.env.METAT5_STRICT_DERIV_QUOTES ?? 'false').toLowerCase() === 'true',
     get enabled(): boolean {
       return Boolean(
         (process.env.METAT5_BASE_URL || '').trim() &&

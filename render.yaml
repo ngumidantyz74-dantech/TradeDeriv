@@ -85,4 +85,18 @@ services:
         value: "60"
       - key: METAT5_FEE_BPS
         value: "1"
+      - key: METAT5_MAX_QUOTE_AGE_MS
+        value: "15000"
+      - key: METAT5_COMMISSION_PER_LOT
+        value: "3.5"
+      - key: METAT5_MARGIN_CALL_PCT
+        value: "100"
+      - key: METAT5_STOP_OUT_PCT
+        value: "50"
+      - key: METAT5_SLIPPAGE_DEFAULT_PIPS
+        value: "20"
+      - key: METAT5_SWAP_ENABLED
+        value: "true"
+      - key: METAT5_STRICT_DERIV_QUOTES
+        value: "false"
 
