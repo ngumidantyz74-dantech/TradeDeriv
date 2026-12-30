@@ -1660,3 +1660,301 @@ export async function listReconciliationReports(params: {
     createdAt: r.created_at,
   }));
 }
+
+export interface CashierMetaT5TransferParams {
+  userId: number;
+  mode: 'real' | 'demo';
+  bucket: 'mt5_standard' | 'mt5_gold';
+  amount: number;
+  currency?: string;
+  referenceId: string;
+  idempotencyKey: string;
+  actor: string;
+}
+
+/**
+ * Called inside an active cashier transfer transaction BEFORE debiting a CFD wallet bucket.
+ * Enforces METAT5 account status and reserved-margin locks, debits allocated_balance only on
+ * mapped accounts that hold allocated capital, and records immutable ledger + audit entries.
+ * Never fabricates capital or blocks unallocated wallets that have no active METAT5 margin.
+ */
+export async function verifyAndDebitAllocationInTx(
+  client: PoolClient,
+  params: CashierMetaT5TransferParams
+): Promise<{ ok: boolean; error?: string }> {
+  const amount = parseStrictMoneyAmount(params.amount);
+  if (amount === null) {
+    return { ok: false, error: 'Invalid transfer amount.' };
+  }
+  const amountCents = toCents(amount);
+  const isVirtual = params.mode === 'demo';
+  const currency = String(params.currency || 'USD').toUpperCase();
+  const idemKey = String(params.idempotencyKey || '').trim().slice(0, 128);
+  const fingerprint = computeRequestFingerprint({
+    op: 'cashier_out',
+    userId: params.userId,
+    isVirtual,
+    bucket: params.bucket,
+    amount,
+    referenceId: params.referenceId,
+  });
+
+  if (idemKey) {
+    const existing = await client.query<{ request_fingerprint: string; response_body_json: { ok?: boolean; error?: string } }>(
+      'SELECT request_fingerprint, response_body_json FROM metat5_idempotency_keys WHERE scope = $1 AND idempotency_key = $2 FOR UPDATE',
+      ['cashier_out', idemKey]
+    );
+    if (existing.rows[0]) {
+      if (existing.rows[0].request_fingerprint !== fingerprint) {
+        return { ok: false, error: 'Idempotency key conflict on cashier transfer.' };
+      }
+      return {
+        ok: Boolean(existing.rows[0].response_body_json?.ok),
+        error: existing.rows[0].response_body_json?.error,
+      };
+    }
+  }
+
+  const mappedRes = await client.query<MetaT5AccountRow>(
+    `SELECT * FROM metat5_accounts
+     WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3
+     ORDER BY id ASC
+     FOR UPDATE`,
+    [params.userId, isVirtual, params.bucket]
+  );
+
+  if (mappedRes.rows.length === 0) {
+    return { ok: true };
+  }
+
+  for (const acct of mappedRes.rows) {
+    const allocCents = toCents(Number(acct.allocated_balance || 0));
+    const reservedCents = toCents(Number(acct.reserved_margin || 0));
+    if (acct.status !== 'active' && (allocCents > 0 || reservedCents > 0)) {
+      return {
+        ok: false,
+        error: `CFD account ${acct.metat5_account_ref} is ${acct.status}; transfers out are restricted.`,
+      };
+    }
+  }
+
+  const totalAllocCents = mappedRes.rows.reduce((s, r) => s + toCents(Number(r.allocated_balance || 0)), 0);
+  const totalReservedCents = mappedRes.rows.reduce((s, r) => s + toCents(Number(r.reserved_margin || 0)), 0);
+
+  // If no funds are allocated or reserved in METAT5 yet, treat as an unallocated wallet transfer
+  if (totalAllocCents === 0 && totalReservedCents === 0) {
+    return { ok: true };
+  }
+
+  const totalFreeCents = Math.max(0, totalAllocCents - totalReservedCents);
+  if (amountCents > totalFreeCents) {
+    await appendMetaT5AuditLog(client, {
+      eventType: 'cashier_transfer_debit',
+      actorType: 'system',
+      actorId: params.actor,
+      userId: params.userId,
+      accountRef: mappedRes.rows[0].metat5_account_ref,
+      outcome: 'rejected',
+      reason: 'MARGIN_LOCKED',
+      details: {
+        amount,
+        allocatedBalance: fromCents(totalAllocCents),
+        reservedMargin: fromCents(totalReservedCents),
+        availableBalance: fromCents(totalFreeCents),
+        referenceId: params.referenceId,
+      },
+    });
+    return {
+      ok: false,
+      error: `Only ${fromCents(totalFreeCents).toFixed(2)} ${currency} is free to transfer after ${fromCents(totalReservedCents).toFixed(2)} ${currency} reserved margin.`,
+    };
+  }
+
+  // Debit free balance across mapped accounts deterministically inside the same transaction
+  let remainingCents = amountCents;
+  for (const acct of mappedRes.rows) {
+    if (remainingCents <= 0) break;
+    if (acct.status !== 'active') continue;
+    const beforeCents = toCents(Number(acct.allocated_balance || 0));
+    const reservedCents = toCents(Number(acct.reserved_margin || 0));
+    const freeCents = Math.max(0, beforeCents - reservedCents);
+    if (freeCents <= 0) continue;
+
+    const takeCents = Math.min(freeCents, remainingCents);
+    const afterCents = beforeCents - takeCents;
+    const unrealizedCents = toCents(Number(acct.unrealized_pnl || 0));
+    const nextEquityCents = afterCents + unrealizedCents;
+    const takeAmt = fromCents(takeCents);
+
+    await client.query(
+      'UPDATE metat5_accounts SET allocated_balance = $1, equity = $2, updated_at = NOW() WHERE id = $3',
+      [fromCents(afterCents).toFixed(2), fromCents(nextEquityCents).toFixed(2), acct.id]
+    );
+
+    await client.query(
+      `INSERT INTO metat5_ledger_entries (
+        entry_uid, metat5_account_id, metat5_account_ref, user_id,
+        entry_type, direction, amount, signed_amount,
+        balance_before, balance_after, reserved_margin_before, reserved_margin_after,
+        currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
+        actor_type, actor_id, metadata_json
+      ) VALUES ($1, $2, $3, $4, 'withdrawal', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, 'system', $15, $16::jsonb)`,
+      [
+        generateUid('m5led'),
+        acct.id,
+        acct.metat5_account_ref,
+        params.userId,
+        takeAmt.toFixed(2),
+        (-takeAmt).toFixed(2),
+        fromCents(beforeCents).toFixed(2),
+        fromCents(afterCents).toFixed(2),
+        fromCents(reservedCents).toFixed(2),
+        currency,
+        params.bucket,
+        idemKey || null,
+        fingerprint,
+        params.referenceId,
+        params.actor,
+        JSON.stringify({ via: 'cashier_transfer', isVirtual }),
+      ]
+    );
+
+    await appendMetaT5AuditLog(client, {
+      eventType: 'cashier_transfer_debit',
+      actorType: 'system',
+      actorId: params.actor,
+      userId: params.userId,
+      accountRef: acct.metat5_account_ref,
+      outcome: 'success',
+      details: { amount: takeAmt, referenceId: params.referenceId, bucket: params.bucket, isVirtual },
+    });
+
+    remainingCents -= takeCents;
+  }
+
+  if (idemKey) {
+    await client.query(
+      `INSERT INTO metat5_idempotency_keys (scope, idempotency_key, request_fingerprint, response_status, response_body_json)
+       VALUES ('cashier_out', $1, $2, 200, $3::jsonb)`,
+      [idemKey, fingerprint, JSON.stringify({ ok: true })]
+    );
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Called inside an active cashier transfer transaction when moving funds INTO a CFD bucket.
+ * Updates the existing active mapped METAT5 account (if one exists) and records immutable
+ * ledger + audit entries. Does NOT touch users/connected_accounts (owned by the caller tx).
+ */
+export async function syncAllocationInTx(
+  client: PoolClient,
+  params: CashierMetaT5TransferParams
+): Promise<{ synced: boolean; accountRef?: string }> {
+  const amount = parseStrictMoneyAmount(params.amount);
+  if (amount === null) {
+    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Invalid transfer amount for METAT5 allocation sync.');
+  }
+  const amountCents = toCents(amount);
+  const isVirtual = params.mode === 'demo';
+  const currency = String(params.currency || 'USD').toUpperCase();
+  const idemKey = String(params.idempotencyKey || '').trim().slice(0, 128);
+  const fingerprint = computeRequestFingerprint({
+    op: 'cashier_in',
+    userId: params.userId,
+    isVirtual,
+    bucket: params.bucket,
+    amount,
+    referenceId: params.referenceId,
+  });
+
+  if (idemKey) {
+    const existing = await client.query<{ request_fingerprint: string; response_body_json: { synced?: boolean; accountRef?: string } }>(
+      'SELECT request_fingerprint, response_body_json FROM metat5_idempotency_keys WHERE scope = $1 AND idempotency_key = $2 FOR UPDATE',
+      ['cashier_in', idemKey]
+    );
+    if (existing.rows[0]) {
+      if (existing.rows[0].request_fingerprint !== fingerprint) {
+        throw new MetaT5Error(409, 'IDEMPOTENCY_KEY_CONFLICT', 'Idempotency key conflict on cashier allocation sync.');
+      }
+      return {
+        synced: Boolean(existing.rows[0].response_body_json?.synced),
+        accountRef: existing.rows[0].response_body_json?.accountRef,
+      };
+    }
+  }
+
+  const acctRes = await client.query<MetaT5AccountRow>(
+    `SELECT * FROM metat5_accounts
+     WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3 AND status = 'active'
+     ORDER BY id ASC
+     LIMIT 1
+     FOR UPDATE`,
+    [params.userId, isVirtual, params.bucket]
+  );
+
+  const acct = acctRes.rows[0];
+  if (!acct) {
+    return { synced: false };
+  }
+
+  const beforeCents = toCents(Number(acct.allocated_balance || 0));
+  const afterCents = beforeCents + amountCents;
+  const reservedCents = toCents(Number(acct.reserved_margin || 0));
+  const unrealizedCents = toCents(Number(acct.unrealized_pnl || 0));
+  const nextEquityCents = afterCents + unrealizedCents;
+
+  await client.query(
+    'UPDATE metat5_accounts SET allocated_balance = $1, equity = $2, updated_at = NOW() WHERE id = $3',
+    [fromCents(afterCents).toFixed(2), fromCents(nextEquityCents).toFixed(2), acct.id]
+  );
+
+  await client.query(
+    `INSERT INTO metat5_ledger_entries (
+      entry_uid, metat5_account_id, metat5_account_ref, user_id,
+      entry_type, direction, amount, signed_amount,
+      balance_before, balance_after, reserved_margin_before, reserved_margin_after,
+      currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
+      actor_type, actor_id, metadata_json
+    ) VALUES ($1, $2, $3, $4, 'allocation', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, 'system', $14, $15::jsonb)`,
+    [
+      generateUid('m5led'),
+      acct.id,
+      acct.metat5_account_ref,
+      params.userId,
+      amount.toFixed(2),
+      fromCents(beforeCents).toFixed(2),
+      fromCents(afterCents).toFixed(2),
+      fromCents(reservedCents).toFixed(2),
+      currency,
+      params.bucket,
+      idemKey || null,
+      fingerprint,
+      params.referenceId,
+      params.actor,
+      JSON.stringify({ via: 'cashier_transfer', isVirtual }),
+    ]
+  );
+
+  await appendMetaT5AuditLog(client, {
+    eventType: 'cashier_transfer_credit',
+    actorType: 'system',
+    actorId: params.actor,
+    userId: params.userId,
+    accountRef: acct.metat5_account_ref,
+    outcome: 'success',
+    details: { amount, referenceId: params.referenceId, bucket: params.bucket, isVirtual },
+  });
+
+  const payload = { synced: true, accountRef: acct.metat5_account_ref };
+  if (idemKey) {
+    await client.query(
+      `INSERT INTO metat5_idempotency_keys (scope, idempotency_key, request_fingerprint, response_status, response_body_json)
+       VALUES ('cashier_in', $1, $2, 200, $3::jsonb)`,
+      [idemKey, fingerprint, JSON.stringify(payload)]
+    );
+  }
+
+  return payload;
+}

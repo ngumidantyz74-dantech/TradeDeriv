@@ -1111,12 +1111,6 @@ async function runSchemaAndSeed(): Promise<void> {
         AND max_consecutive_losses = 4;
     `);
 
-    const metat5MigrationPath = path.resolve(process.cwd(), 'server', 'migrations', '004_metat5_integration.sql');
-    if (fs.existsSync(metat5MigrationPath)) {
-      const metat5Sql = fs.readFileSync(metat5MigrationPath, 'utf8');
-      await client.query(metat5Sql);
-    }
-
     // One-time durable fresh-start wipe: runs strictly ONCE across all deployments via persistent marker in application_settings.
     const FRESH_WIPE_FLAG_KEY = 'fresh_start_wipe_2026_12_02_v1';
     const wipeCheck = await client.query<{ key: string }>(

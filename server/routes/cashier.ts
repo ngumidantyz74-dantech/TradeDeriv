@@ -16,7 +16,7 @@ import { parseBoundedInt } from '../validation.ts';
 import {
   syncAllocationInTx,
   verifyAndDebitAllocationInTx,
-} from '../metat5-service.ts';
+} from '../metat5/service.ts';
 import {
   buildPhoneCandidates,
   calculateMpesaFeeKsh,
