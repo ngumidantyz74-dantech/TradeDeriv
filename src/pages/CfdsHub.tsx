@@ -42,7 +42,6 @@ export const CfdsHub: React.FC = () => {
     formatMoney,
     refreshAccounts,
     refreshAll,
-    openCfdTrade,
     setSelectedSymbol,
     showToast,
   } = useApp();
@@ -58,6 +57,30 @@ export const CfdsHub: React.FC = () => {
   const featuredTouchStartX = useRef<number | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
+  const [launchingMetat5, setLaunchingMetat5] = useState(false);
+
+  const launchMetat5Terminal = async (opts: { bucket: CfdBucket }) => {
+    if (launchingMetat5) return;
+    setLaunchingMetat5(true);
+    try {
+      const res = await apiFetch<{ launchUrl: string }>('/api/metat5/sso/launch', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountMode,
+          bucket: opts.bucket,
+        }),
+      });
+      const parsed = new URL(res.launchUrl);
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+        throw new Error('Blocked unsafe METAT5 redirect URL.');
+      }
+      window.location.assign(parsed.toString());
+    } catch (err) {
+      setLaunchingMetat5(false);
+      showToast(err instanceof Error ? err.message : 'Unable to open METAT5 terminal right now.', 'error');
+    }
+  };
 
   useEffect(() => {
     if (featuredPaused) return;
@@ -308,8 +331,9 @@ export const CfdsHub: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => openCfdTrade({ bucket: liveDetail.bucket, accountId: liveDetail.accountId })}
-                className="flex flex-col items-center gap-2 cursor-pointer"
+                disabled={launchingMetat5}
+                onClick={() => launchMetat5Terminal({ bucket: liveDetail.bucket })}
+                className="flex flex-col items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 <span
                   className={`w-12 h-12 rounded-full flex items-center justify-center ${
@@ -415,13 +439,14 @@ export const CfdsHub: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={launchingMetat5}
                 onClick={() => {
                   setDetailsModalOpen(false);
-                  openCfdTrade({ bucket: liveDetail.bucket, accountId: liveDetail.accountId });
+                  launchMetat5Terminal({ bucket: liveDetail.bucket });
                 }}
-                className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer"
+                className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] disabled:opacity-60 text-white font-semibold text-sm cursor-pointer"
               >
-                Open Web Terminal
+                {launchingMetat5 ? 'Opening terminal...' : 'Open Web Terminal'}
               </button>
             </div>
           </div>
@@ -539,10 +564,7 @@ export const CfdsHub: React.FC = () => {
         : goldWalletBal > 0
           ? 'mt5_gold'
           : 'mt5_standard';
-    openCfdTrade({
-      bucket,
-      accountId: heroCfdAcc?.id || null,
-    });
+    launchMetat5Terminal({ bucket });
   };
 
   return (
@@ -591,8 +613,9 @@ export const CfdsHub: React.FC = () => {
           <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
             <button
               type="button"
+              disabled={launchingMetat5}
               onClick={handleOpenHeroTrade}
-              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+              className="flex flex-col items-center gap-1.5 cursor-pointer group disabled:opacity-60"
             >
               <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] flex items-center justify-center transition-colors">
                 <CandlestickChart className="w-5 h-5 text-white" />
@@ -615,8 +638,9 @@ export const CfdsHub: React.FC = () => {
           <div className="grid grid-cols-2 max-w-md mx-auto lg:mx-0 lg:flex lg:items-center lg:gap-20 mt-6">
             <button
               type="button"
+              disabled={launchingMetat5}
               onClick={handleOpenHeroTrade}
-              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+              className="flex flex-col items-center gap-1.5 cursor-pointer group disabled:opacity-60"
             >
               <span className="w-11 h-11 rounded-full bg-[#FF444F] group-hover:bg-[#E63946] flex items-center justify-center transition-colors">
                 <CandlestickChart className="w-5 h-5 text-white" />

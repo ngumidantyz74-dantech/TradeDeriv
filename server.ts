@@ -43,6 +43,7 @@ import ordersRoutes from './server/routes/orders.ts';
 import adminRoutes from './server/routes/admin.ts';
 import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/intelligence.ts';
 import quantumRoutes from './server/routes/quantum.ts';
+import metat5Routes from './server/routes/metat5.ts';
 import {
   compressionAndBandwidthMiddleware,
   bandwidthMonitor,
@@ -336,7 +337,7 @@ async function bootstrapServer() {
           connectSrc: ["'self'", 'https:', 'wss:'],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
-          formAction: ["'self'", 'https://auth.deriv.com', 'https://oauth.deriv.com'],
+          formAction: ["'self'", 'https://auth.deriv.com', 'https://oauth.deriv.com', config.metat5Origin],
         },
       },
       crossOriginEmbedderPolicy: false,
@@ -392,7 +393,16 @@ async function bootstrapServer() {
     })(req, res, next);
   });
   app.use(compressionAndBandwidthMiddleware);
-  app.use(express.json({ limit: '25mb' }));
+  app.use(
+    express.json({
+      limit: '25mb',
+      verify: (req, _res, buf) => {
+        if ((req.url || '').startsWith('/api/metat5')) {
+          (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
 
   // Host-aware robots.txt & sitemap.xml so search crawlers index the right host routes
   app.get('/robots.txt', (req, res) => {
@@ -603,6 +613,7 @@ async function bootstrapServer() {
   app.use('/api', adminRoutes);
   app.use('/api', intelligenceRoutes);
   app.use('/api', quantumRoutes);
+  app.use('/api', metat5Routes);
 
   // Root /callback and / OAuth redirect fallback for Deriv OAuth redirect URIs (main host only)
   app.get(['/callback', '/callback/'], requireDb, handleDerivOAuthCallback);

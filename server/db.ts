@@ -1622,6 +1622,15 @@ async function runSchemaAndSeed(): Promise<void> {
         }
       }
     }
+
+    // Apply additive METAT5 broker integration schema & append-only ledger triggers
+    const metat5MigrationPath = path.resolve(process.cwd(), 'server', 'migrations', '004_metat5_integration.sql');
+    if (fs.existsSync(metat5MigrationPath)) {
+      const metat5Sql = fs.readFileSync(metat5MigrationPath, 'utf8');
+      if (metat5Sql.trim()) {
+        await client.query(metat5Sql);
+      }
+    }
   } finally {
     client.release();
   }

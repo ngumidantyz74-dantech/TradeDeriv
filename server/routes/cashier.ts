@@ -14,6 +14,10 @@ import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middl
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
 import { parseBoundedInt } from '../validation.ts';
 import {
+  syncAllocationInTx,
+  verifyAndDebitAllocationInTx,
+} from '../metat5-service.ts';
+import {
   buildPhoneCandidates,
   calculateMpesaFeeKsh,
   DAILY_MPESA_LIMIT_KSH,
@@ -2435,6 +2439,46 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       }
     };
 
+    const ref = `TRF-${randomId(4).toUpperCase()}`;
+
+    // Atomically enforce METAT5 margin lock BEFORE debiting a CFD bucket and sync pre-transfer
+    // authoritative balance BEFORE updating users/connected_accounts to prevent double-counting.
+    if (fromBucket !== toBucket) {
+      if (fromBucket === 'mt5_standard' || fromBucket === 'mt5_gold') {
+        const debitRes = await verifyAndDebitAllocationInTx(client, {
+          userId: req.user!.id,
+          mode,
+          bucket: fromBucket,
+          amount: amt,
+          currency,
+          referenceId: ref,
+          idempotencyKey: `cashier-out:${ref}`,
+          actor: 'cashier_transfer',
+        });
+        if (!debitRes.ok) {
+          await client.query('ROLLBACK');
+          res.status(409).json({
+            error: debitRes.error || 'Funds are committed to active CFD positions or pending orders.',
+            code: 'MARGIN_LOCKED',
+          });
+          return;
+        }
+      }
+
+      if (toBucket === 'mt5_standard' || toBucket === 'mt5_gold') {
+        await syncAllocationInTx(client, {
+          userId: req.user!.id,
+          mode,
+          bucket: toBucket,
+          amount: amt,
+          currency,
+          referenceId: ref,
+          idempotencyKey: `cashier-in:${ref}`,
+          actor: 'cashier_transfer',
+        });
+      }
+    }
+
     await applyBucketUpdate(fromBucket, nextSourceBal, fromMatchedAcc);
     await applyBucketUpdate(toBucket, nextDestBal, toMatchedAcc);
 
@@ -2450,7 +2494,6 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       );
     }
 
-    const ref = `TRF-${randomId(4).toUpperCase()}`;
     const txRes = await client.query(
       `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode)
        VALUES ($1, 'transfer', 'Internal Platform Transfer', 'deriv', $2, $3, $4, $5, $6, 'completed', $7)

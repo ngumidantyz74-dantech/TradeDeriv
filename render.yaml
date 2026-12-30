@@ -61,4 +61,16 @@ services:
         value: "5"
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
+      - key: METAT5_URL
+        value: https://metat5.onrender.com
+      - key: METAT5_SSO_ISSUER
+        value: https://app.dqianalyser.site
+      - key: METAT5_SSO_AUDIENCE
+        value: https://metat5.onrender.com
+      - key: METAT5_SSO_SHARED_SECRET
+        sync: false
+      - key: METAT5_SSO_TICKET_TTL_SEC
+        value: "60"
+      - key: METAT5_FEE_BPS
+        value: "1"
 

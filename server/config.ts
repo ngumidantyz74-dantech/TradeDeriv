@@ -145,6 +145,34 @@ export const config = {
   mainSiteDomain: rawMainSiteDomain,
   derivWebhookSecret: (process.env.DERIV_WEBHOOK_SECRET || '').trim(),
   zuritradeWebhookUrl: (process.env.ZURITRADE_WEBHOOK_URL || 'https://zuri.dqianalyser.site').trim().replace(/\/+$/, ''),
+  metat5Url: (process.env.METAT5_URL || 'https://metat5.onrender.com').trim().replace(/\/+$/, ''),
+  metat5Origin: (() => {
+    const raw = (process.env.METAT5_URL || 'https://metat5.onrender.com').trim();
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : 'https://metat5.onrender.com';
+    } catch {
+      return 'https://metat5.onrender.com';
+    }
+  })(),
+  metat5SsoIssuer: (
+    process.env.METAT5_SSO_ISSUER ||
+    process.env.FRONTEND_URL ||
+    process.env.APP_URL ||
+    (rawMainSiteDomain ? `https://${rawMainSiteDomain}` : 'https://app.dqianalyser.site')
+  )
+    .trim()
+    .replace(/\/+$/, ''),
+  metat5SsoAudience: (
+    process.env.METAT5_SSO_AUDIENCE ||
+    process.env.METAT5_URL ||
+    'https://metat5.onrender.com'
+  )
+    .trim()
+    .replace(/\/+$/, ''),
+  metat5SsoSecret: (process.env.METAT5_SSO_SHARED_SECRET || '').trim(),
+  metat5SsoTicketTtlSec: Math.min(180, Math.max(15, Math.trunc(Number(process.env.METAT5_SSO_TICKET_TTL_SEC || 60)) || 60)),
+  metat5FeeBps: Math.min(50, Math.max(0, Number(process.env.METAT5_FEE_BPS ?? 1) || 0)),
   allowedHosts: (process.env.ALLOWED_HOSTS || '')
     .split(',')
     .map((s) => s.trim())
