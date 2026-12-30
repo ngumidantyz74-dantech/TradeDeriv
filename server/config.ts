@@ -181,6 +181,34 @@ export const config = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+
+  metat5: {
+    baseUrl: (process.env.METAT5_BASE_URL || '').trim().replace(/\/+$/, ''),
+    hmacSecret: (process.env.METAT5_HMAC_SECRET || '').trim(),
+    serviceKeyId: (process.env.METAT5_SERVICE_KEY_ID || 'metat5-primary').trim(),
+    ssoCallbackPath: (() => {
+      const raw = (process.env.METAT5_SSO_CALLBACK_PATH || '/sso/callback').trim();
+      if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('..')) {
+        return '/sso/callback';
+      }
+      return raw;
+    })(),
+    ssoTicketTtlSeconds: (() => {
+      const parsed = Number(process.env.METAT5_SSO_TICKET_TTL_SECONDS || 90);
+      if (!Number.isFinite(parsed)) return 90;
+      return Math.min(300, Math.max(30, Math.trunc(parsed)));
+    })(),
+    allowedOrigins: (process.env.METAT5_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    get enabled(): boolean {
+      return Boolean(
+        (process.env.METAT5_BASE_URL || '').trim() &&
+          (process.env.METAT5_HMAC_SECRET || '').trim().length >= 32
+      );
+    },
+  },
 };
 
 const VALID_HOSTNAME_RE =

@@ -337,7 +337,7 @@ async function bootstrapServer() {
           connectSrc: ["'self'", 'https:', 'wss:'],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
-          formAction: ["'self'", 'https://auth.deriv.com', 'https://oauth.deriv.com', config.metat5Origin],
+          formAction: ["'self'", 'https://auth.deriv.com', 'https://oauth.deriv.com'],
         },
       },
       crossOriginEmbedderPolicy: false,
@@ -397,7 +397,8 @@ async function bootstrapServer() {
     express.json({
       limit: '25mb',
       verify: (req, _res, buf) => {
-        if ((req.url || '').startsWith('/api/metat5')) {
+        const url = (req as express.Request).originalUrl || '';
+        if (url.startsWith('/api/integrations/metat5')) {
           (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
         }
       },
@@ -499,6 +500,15 @@ async function bootstrapServer() {
   app.use('/api/trade/execute', createSlidingRateLimiter(60 * 1000, 90, 'trade_execute'));
   app.use('/api/intelligence/copilot', createSlidingRateLimiter(60 * 1000, 30, 'ai_copilot'));
   app.use('/api/support/amy', createSlidingRateLimiter(60 * 1000, 30, 'ai_amy'));
+  app.use('/api/integrations/metat5/sso/tickets', createSlidingRateLimiter(60 * 1000, 20, 'metat5_sso_tickets'));
+  app.use('/api/integrations/metat5/sso/redeem', createSlidingRateLimiter(60 * 1000, 60, 'metat5_sso_redeem'));
+  app.use('/api/integrations/metat5/allocations', createSlidingRateLimiter(60 * 1000, 30, 'metat5_user_alloc'));
+  app.use('/api/integrations/metat5/withdrawals', createSlidingRateLimiter(60 * 1000, 30, 'metat5_user_withdraw'));
+  app.use(
+    /^\/api\/integrations\/metat5\/accounts\/[^/]+\/(?:allocations|withdrawals)$/,
+    createSlidingRateLimiter(60 * 1000, 30, 'metat5_svc_funds')
+  );
+  app.use('/api/integrations/metat5', createSlidingRateLimiter(60 * 1000, 120, 'metat5_general'));
 
   // Health & Public Settings
   app.get('/api/health', async (req, res) => {

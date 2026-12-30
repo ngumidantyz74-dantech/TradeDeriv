@@ -1,177 +1,153 @@
 -- 004_metat5_integration.sql
--- Non-destructive additive schema for TRADE DERIV <-> METAT5 SSO, broker-authoritative
--- CFD fund allocations, internal CFD trading execution, and append-only financial ledger.
-
-CREATE TABLE IF NOT EXISTS metat5_sso_tickets (
-  jti TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  code_hash TEXT NOT NULL UNIQUE,
-  state_hash TEXT NOT NULL,
-  browser_bind_hash TEXT NOT NULL,
-  account_mode TEXT NOT NULL CHECK (account_mode IN ('real', 'demo')),
-  bucket TEXT NOT NULL CHECK (bucket IN ('mt5_standard', 'mt5_gold')),
-  issuer TEXT NOT NULL,
-  audience TEXT NOT NULL,
-  target_url TEXT NOT NULL,
-  issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  expires_at TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  revoked_at TIMESTAMPTZ,
-  consumed_ip TEXT,
-  consumed_user_agent TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_metat5_sso_tickets_user_exp
-  ON metat5_sso_tickets (user_id, expires_at DESC);
+-- Authoritative TRADE DERIV <-> METAT5 integration schema:
+--   - CFD account identity mappings & balance/margin state (exact NUMERIC(18,2))
+--   - Single-use hashed SSO launch tickets
+--   - Append-only immutable financial ledger (UPDATE/DELETE blocked by trigger)
+--   - Persistent idempotency store & HMAC nonce replay store
+--   - Reconciliation reports & immutable security audit logs
 
 CREATE TABLE IF NOT EXISTS metat5_accounts (
   id SERIAL PRIMARY KEY,
-  account_uid TEXT NOT NULL UNIQUE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  account_mode TEXT NOT NULL CHECK (account_mode IN ('real', 'demo')),
-  bucket TEXT NOT NULL CHECK (bucket IN ('mt5_standard', 'mt5_gold')),
+  metat5_account_ref TEXT NOT NULL UNIQUE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  connected_account_id INTEGER UNIQUE REFERENCES connected_accounts(id) ON DELETE RESTRICT,
+  external_login_id TEXT NOT NULL,
+  account_type TEXT NOT NULL DEFAULT 'CFDs | Standard',
+  wallet_bucket TEXT NOT NULL DEFAULT 'mt5_standard',
   currency TEXT NOT NULL DEFAULT 'USD',
-  leverage INTEGER NOT NULL DEFAULT 100 CHECK (leverage >= 1 AND leverage <= 2000),
-  allocated_balance NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (allocated_balance >= 0),
-  reserved_margin NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (reserved_margin >= 0),
-  realized_pnl NUMERIC(18,2) NOT NULL DEFAULT 0,
-  total_fees NUMERIC(18,2) NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'frozen', 'closed')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (user_id, account_mode, bucket)
-);
-CREATE INDEX IF NOT EXISTS idx_metat5_accounts_user
-  ON metat5_accounts (user_id, account_mode, bucket);
-
-CREATE TABLE IF NOT EXISTS metat5_positions (
-  id SERIAL PRIMARY KEY,
-  position_uid TEXT NOT NULL UNIQUE,
-  account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  account_mode TEXT NOT NULL CHECK (account_mode IN ('real', 'demo')),
-  bucket TEXT NOT NULL CHECK (bucket IN ('mt5_standard', 'mt5_gold')),
-  symbol TEXT NOT NULL,
-  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
-  volume_initial NUMERIC(18,4) NOT NULL CHECK (volume_initial > 0),
-  volume_open NUMERIC(18,4) NOT NULL CHECK (volume_open >= 0),
-  contract_size NUMERIC(18,4) NOT NULL DEFAULT 100 CHECK (contract_size > 0),
-  leverage INTEGER NOT NULL DEFAULT 100 CHECK (leverage >= 1 AND leverage <= 2000),
-  entry_price NUMERIC(18,6) NOT NULL CHECK (entry_price > 0),
-  current_price NUMERIC(18,6) NOT NULL CHECK (current_price > 0),
-  exit_price NUMERIC(18,6),
-  margin_reserved NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (margin_reserved >= 0),
-  sl_price NUMERIC(18,6),
-  tp_price NUMERIC(18,6),
-  floating_pnl NUMERIC(18,2) NOT NULL DEFAULT 0,
-  realized_pnl NUMERIC(18,2) NOT NULL DEFAULT 0,
-  fees_total NUMERIC(18,2) NOT NULL DEFAULT 0,
-  swap_total NUMERIC(18,2) NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
-  external_ref TEXT UNIQUE,
-  opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  closed_at TIMESTAMPTZ,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_metat5_positions_user_status
-  ON metat5_positions (user_id, status, opened_at DESC);
-CREATE INDEX IF NOT EXISTS idx_metat5_positions_account_status
-  ON metat5_positions (account_id, status);
-
-CREATE TABLE IF NOT EXISTS metat5_orders (
-  id SERIAL PRIMARY KEY,
-  order_uid TEXT NOT NULL UNIQUE,
-  account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  account_mode TEXT NOT NULL CHECK (account_mode IN ('real', 'demo')),
-  bucket TEXT NOT NULL CHECK (bucket IN ('mt5_standard', 'mt5_gold')),
-  symbol TEXT NOT NULL,
-  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
-  order_type TEXT NOT NULL CHECK (order_type IN ('BUY_LIMIT', 'SELL_LIMIT', 'BUY_STOP', 'SELL_STOP')),
-  volume NUMERIC(18,4) NOT NULL CHECK (volume > 0),
-  contract_size NUMERIC(18,4) NOT NULL DEFAULT 100 CHECK (contract_size > 0),
-  leverage INTEGER NOT NULL DEFAULT 100 CHECK (leverage >= 1 AND leverage <= 2000),
-  trigger_price NUMERIC(18,6) NOT NULL CHECK (trigger_price > 0),
-  sl_price NUMERIC(18,6),
-  tp_price NUMERIC(18,6),
-  margin_reserved NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (margin_reserved >= 0),
-  filled_position_uid TEXT,
-  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'FILLED', 'CANCELLED', 'EXPIRED')),
-  external_ref TEXT UNIQUE,
+  is_virtual BOOLEAN NOT NULL DEFAULT FALSE,
+  leverage INTEGER NOT NULL DEFAULT 1000,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'frozen', 'suspended', 'closed')),
+  allocated_balance NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (allocated_balance >= 0),
+  reserved_margin NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (reserved_margin >= 0),
+  unrealized_pnl NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+  equity NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+  sync_sequence BIGINT NOT NULL DEFAULT 0 CHECK (sync_sequence >= 0),
+  last_synced_at TIMESTAMPTZ,
+  last_reconciled_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_metat5_orders_user_status
-  ON metat5_orders (user_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_metat5_orders_account_status
-  ON metat5_orders (account_id, status);
 
-CREATE TABLE IF NOT EXISTS metat5_financial_ledger (
+CREATE TABLE IF NOT EXISTS metat5_sso_tickets (
+  id SERIAL PRIMARY KEY,
+  ticket_id TEXT NOT NULL UNIQUE,
+  ticket_hash TEXT NOT NULL UNIQUE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
+  metat5_account_ref TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued', 'redeemed', 'revoked', 'expired')),
+  origin_ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  redeemed_at TIMESTAMPTZ,
+  redeemed_by_key_id TEXT,
+  revoked_at TIMESTAMPTZ,
+  revoke_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS metat5_ledger_entries (
   id BIGSERIAL PRIMARY KEY,
   entry_uid TEXT NOT NULL UNIQUE,
-  idempotency_key TEXT NOT NULL UNIQUE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
-  account_mode TEXT NOT NULL CHECK (account_mode IN ('real', 'demo')),
-  bucket TEXT NOT NULL CHECK (bucket IN ('mt5_standard', 'mt5_gold')),
-  entry_type TEXT NOT NULL CHECK (entry_type IN (
-    'ALLOCATION_IN',
-    'ALLOCATION_OUT',
-    'MARGIN_RESERVE',
-    'MARGIN_RELEASE',
-    'TRADE_FEE',
-    'REALIZED_PNL',
-    'SWAP',
-    'RECONCILIATION'
-  )),
-  direction TEXT NOT NULL CHECK (direction IN ('CREDIT', 'DEBIT')),
-  amount NUMERIC(18,2) NOT NULL CHECK (amount >= 0),
+  metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE RESTRICT,
+  metat5_account_ref TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  entry_type TEXT NOT NULL CHECK (entry_type IN ('allocation', 'withdrawal', 'reconciliation_note', 'status_change', 'margin_sync')),
+  direction TEXT NOT NULL CHECK (direction IN ('credit', 'debit', 'neutral')),
+  amount NUMERIC(18, 2) NOT NULL CHECK (amount >= 0),
+  signed_amount NUMERIC(18, 2) NOT NULL,
+  balance_before NUMERIC(18, 2) NOT NULL,
+  balance_after NUMERIC(18, 2) NOT NULL,
+  reserved_margin_before NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+  reserved_margin_after NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
   currency TEXT NOT NULL DEFAULT 'USD',
-  balance_before NUMERIC(18,2) NOT NULL,
-  balance_after NUMERIC(18,2) NOT NULL,
-  reserved_before NUMERIC(18,2) NOT NULL,
-  reserved_after NUMERIC(18,2) NOT NULL,
+  source_bucket TEXT NOT NULL DEFAULT 'main_usd',
+  idempotency_key TEXT,
+  request_fingerprint TEXT,
   reference_id TEXT NOT NULL,
-  position_uid TEXT,
-  order_uid TEXT,
-  actor TEXT NOT NULL DEFAULT 'metat5',
-  metadata_json TEXT NOT NULL DEFAULT '{}',
+  actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'service', 'admin', 'system')),
+  actor_id TEXT NOT NULL,
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_metat5_ledger_user_time
-  ON metat5_financial_ledger (user_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_metat5_ledger_account_time
-  ON metat5_financial_ledger (account_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_metat5_ledger_ref
-  ON metat5_financial_ledger (reference_id);
 
-CREATE TABLE IF NOT EXISTS metat5_audit_events (
+CREATE TABLE IF NOT EXISTS metat5_idempotency_keys (
+  scope TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_fingerprint TEXT NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_body_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (scope, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS metat5_request_nonces (
+  key_id TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (key_id, nonce)
+);
+
+CREATE TABLE IF NOT EXISTS metat5_reconciliations (
   id BIGSERIAL PRIMARY KEY,
-  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  event_type TEXT NOT NULL,
-  outcome TEXT NOT NULL CHECK (outcome IN ('success', 'denied', 'error')),
-  ip_address TEXT,
-  user_agent TEXT,
-  reference_id TEXT,
-  details_json TEXT NOT NULL DEFAULT '{}',
+  reconciliation_uid TEXT NOT NULL UNIQUE,
+  metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE RESTRICT,
+  metat5_account_ref TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  ledger_balance NUMERIC(18, 2) NOT NULL,
+  account_balance NUMERIC(18, 2) NOT NULL,
+  reported_balance NUMERIC(18, 2) NOT NULL,
+  reported_reserved_margin NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+  reported_equity NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+  drift_amount NUMERIC(18, 2) NOT NULL,
+  ledger_drift_amount NUMERIC(18, 2) NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('matched', 'drift_detected')),
+  reference_id TEXT NOT NULL DEFAULT '',
+  details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_metat5_audit_events_user_time
-  ON metat5_audit_events (user_id, id DESC);
 
--- Append-only immutability enforcement on financial ledger and audit log
-CREATE OR REPLACE FUNCTION prevent_metat5_append_only_mutation()
+CREATE TABLE IF NOT EXISTS metat5_audit_logs (
+  id BIGSERIAL PRIMARY KEY,
+  event_uid TEXT NOT NULL UNIQUE,
+  event_type TEXT NOT NULL,
+  actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'service', 'admin', 'system')),
+  actor_id TEXT NOT NULL,
+  user_id INTEGER,
+  metat5_account_ref TEXT,
+  ip_address TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL CHECK (outcome IN ('success', 'rejected', 'error')),
+  reason TEXT NOT NULL DEFAULT '',
+  details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_metat5_accounts_user ON metat5_accounts (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_sso_tickets_user ON metat5_sso_tickets (user_id, issued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_sso_tickets_active ON metat5_sso_tickets (ticket_hash) WHERE status = 'issued';
+CREATE INDEX IF NOT EXISTS idx_metat5_ledger_account_time ON metat5_ledger_entries (metat5_account_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_ledger_user_time ON metat5_ledger_entries (user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_ledger_idem ON metat5_ledger_entries (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_metat5_nonces_expires ON metat5_request_nonces (expires_at);
+CREATE INDEX IF NOT EXISTS idx_metat5_reconciliations_account ON metat5_reconciliations (metat5_account_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_audit_user_time ON metat5_audit_logs (user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_metat5_audit_event_time ON metat5_audit_logs (event_type, id DESC);
+
+CREATE OR REPLACE FUNCTION metat5_prevent_ledger_mutation()
 RETURNS TRIGGER AS $$
 BEGIN
-  RAISE EXCEPTION 'METAT5 table % is append-only; % is not permitted', TG_TABLE_NAME, TG_OP;
+  RAISE EXCEPTION 'METAT5 table % is append-only; % operations are forbidden', TG_TABLE_NAME, TG_OP;
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS trg_metat5_ledger_no_update_delete ON metat5_financial_ledger;
-CREATE TRIGGER trg_metat5_ledger_no_update_delete
-BEFORE UPDATE OR DELETE ON metat5_financial_ledger
-FOR EACH ROW EXECUTE FUNCTION prevent_metat5_append_only_mutation();
+DROP TRIGGER IF EXISTS trg_metat5_ledger_no_update ON metat5_ledger_entries;
+CREATE TRIGGER trg_metat5_ledger_no_update
+  BEFORE UPDATE OR DELETE ON metat5_ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION metat5_prevent_ledger_mutation();
 
-DROP TRIGGER IF EXISTS trg_metat5_audit_no_update_delete ON metat5_audit_events;
-CREATE TRIGGER trg_metat5_audit_no_update_delete
-BEFORE UPDATE OR DELETE ON metat5_audit_events
-FOR EACH ROW EXECUTE FUNCTION prevent_metat5_append_only_mutation();
+DROP TRIGGER IF EXISTS trg_metat5_audit_no_update ON metat5_audit_logs;
+CREATE TRIGGER trg_metat5_audit_no_update
+  BEFORE UPDATE OR DELETE ON metat5_audit_logs
+  FOR EACH ROW EXECUTE FUNCTION metat5_prevent_ledger_mutation();

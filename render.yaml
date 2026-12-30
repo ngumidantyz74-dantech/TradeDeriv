@@ -59,6 +59,18 @@ services:
         sync: false
       - key: RENDER_BANDWIDTH_BUDGET_GB
         value: "5"
+      - key: METAT5_BASE_URL
+        sync: false
+      - key: METAT5_HMAC_SECRET
+        sync: false
+      - key: METAT5_SERVICE_KEY_ID
+        value: metat5-primary
+      - key: METAT5_SSO_CALLBACK_PATH
+        value: /sso/callback
+      - key: METAT5_SSO_TICKET_TTL_SECONDS
+        value: "90"
+      - key: METAT5_ALLOWED_ORIGINS
+        sync: false
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
       - key: METAT5_URL
