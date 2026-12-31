@@ -438,6 +438,7 @@ router.post('/integrations/metat5/sso/tickets', requireAuth, requireDb, async (r
 
     res.status(201).json({
       ok: true,
+      broker: getBrokerIdentityForAccount(result.account.isVirtual),
       ticketId: result.ticketId,
       launchUrl: result.launchUrl,
       expiresAt: result.expiresAt,
@@ -746,7 +747,12 @@ router.post(
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
-      const rawTicket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const rawTicket = typeof body.ticket === 'string' ? body.ticket : '';
+      // Validate optional accountRef hint format early so malformed non-MT5A_ refs return explicit 400
+      if (body.accountRef !== undefined && body.accountRef !== null && body.accountRef !== '') {
+        parseOptionalAccountRef(body.accountRef);
+      }
       const result = await redeemMetaT5SsoTicket({
         rawTicket,
         keyId: req.metat5KeyId!,
@@ -799,7 +805,16 @@ router.get(
       if (!externalUserId) {
         throw new MetaT5Error(400, 'INVALID_USER_ID', 'externalUserId must be a positive integer.');
       }
-      const accounts = await listUserMetaT5Accounts(externalUserId);
+      const expectedIsVirtual = parseOptionalEnvironment({
+        environment: req.query.environment,
+        accountMode: req.query.accountMode,
+        mode: req.query.mode,
+      });
+      const allAccounts = await listUserMetaT5Accounts(externalUserId);
+      const accounts =
+        expectedIsVirtual === undefined
+          ? allAccounts
+          : allAccounts.filter((a) => a.isVirtual === expectedIsVirtual);
       res.json({ ok: true, externalUserId, broker: buildBrokerMetadata(), accounts });
     } catch (err) {
       sendMetaT5Error(res, err);
@@ -1160,19 +1175,43 @@ router.post(
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
-      const accountRef = assertValidAccountRef(String(req.body?.accountRef || ''));
-      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const accountRef = assertValidAccountRef(String(body.accountRef || ''));
+      const expectedUserId = parseOptionalPositiveInt(body.externalUserId ?? body.userId);
+      const expectedIsVirtual = parseOptionalEnvironment(body);
       const { account, owner } = await getMetaT5AccountByRef(accountRef);
       if (expectedUserId !== null && owner.userId !== expectedUserId) {
         throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
+      if (expectedIsVirtual !== undefined && account.isVirtual !== expectedIsVirtual) {
+        throw new MetaT5Error(
+          400,
+          'ENVIRONMENT_MISMATCH',
+          `Requested environment (${expectedIsVirtual ? 'demo' : 'real'}) does not match account ${accountRef} (${account.environment}).`
+        );
       }
       const stream = mintBrokerStreamToken({
         userId: owner.userId,
         accountRef: account.metat5AccountRef,
         keyId: req.metat5KeyId!,
-        ttlSeconds: Number(req.body?.ttlSeconds || 300),
+        ttlSeconds: Number(body.ttlSeconds || 300),
       });
-      res.json({ ok: true, accountRef: account.metat5AccountRef, ...stream });
+      res.json({
+        ok: true,
+        accountRef: account.metat5AccountRef,
+        metat5AccountRef: account.metat5AccountRef,
+        cfdAccountId: account.metat5AccountRef,
+        tradeDerivUserId: owner.userId,
+        broker: getBrokerIdentityForAccount(account.isVirtual),
+        brokerName: account.brokerName,
+        server: account.server,
+        region: account.region,
+        environment: account.environment,
+        accountMode: account.accountMode,
+        leverage: account.leverage,
+        marginMode: account.marginMode,
+        ...stream,
+      });
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -1551,13 +1590,26 @@ router.get(
       const accountRef = assertValidAccountRef(req.params.accountRef);
       const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
       const sinceSeq = Math.max(0, Math.trunc(Number(req.query.sinceSeq || 0)) || 0);
+      const acctInfo = await getMetaT5AccountByRef(accountRef);
+      if (expectedUserId !== null && acctInfo.owner.userId !== expectedUserId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
       const events = await listBrokerEvents({
         accountRef,
         userId: expectedUserId ?? undefined,
         sinceSeq,
         limit: Number(req.query.limit || 100),
       });
-      res.json({ ok: true, accountRef, sinceSeq, events });
+      res.json({
+        ok: true,
+        accountRef,
+        metat5AccountRef: acctInfo.account.metat5AccountRef,
+        cfdAccountId: acctInfo.account.metat5AccountRef,
+        tradeDerivUserId: acctInfo.owner.userId,
+        broker: getBrokerIdentityForAccount(acctInfo.account.isVirtual),
+        sinceSeq,
+        events,
+      });
     } catch (err) {
       sendMetaT5Error(res, err);
     }

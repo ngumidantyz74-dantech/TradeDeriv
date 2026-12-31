@@ -94,6 +94,31 @@ export function getCfdAccountBucket(
   return 'mt5_standard';
 }
 
+export function getEffectiveCfdBalance(
+  acc?: {
+    balance?: number | null;
+    metat5_account_ref?: string | null;
+    allocated_balance?: number | null;
+    equity?: number | null;
+    balance_locked_by_admin?: boolean;
+  } | null
+): number {
+  if (!acc) return 0;
+  const raw = Number(acc.balance ?? 0);
+  const hasBinding = Boolean(acc.metat5_account_ref && /^MT5A_[A-F0-9]{12,32}$/i.test(String(acc.metat5_account_ref).trim()));
+  const allocated =
+    acc.allocated_balance !== null && acc.allocated_balance !== undefined && Number.isFinite(Number(acc.allocated_balance))
+      ? Number(acc.allocated_balance)
+      : null;
+  if (hasBinding && allocated !== null && allocated > 0 && raw === 0 && !acc.balance_locked_by_admin) {
+    return allocated;
+  }
+  if (hasBinding && allocated !== null && allocated > 0) {
+    return allocated;
+  }
+  return raw;
+}
+
 export interface CanonicalBalances {
   mainUsdBal: number;
   optionsBal: number;
@@ -172,7 +197,7 @@ export function getCanonicalBalances(
     accountMode === 'real'
       ? Number(user?.real_wallets?.mt5_standard ?? 0)
       : Number(user?.demo_wallets?.mt5_standard ?? 0);
-  const stdSum = Number(stdAccs.reduce((sum, a) => sum + Number(a.balance ?? 0), 0).toFixed(2));
+  const stdSum = Number(stdAccs.reduce((sum, a) => sum + getEffectiveCfdBalance(a), 0).toFixed(2));
   const stdLocked = stdAccs.some((a) => a.balance_locked_by_admin);
   const mt5StdBal =
     stdAccs.length > 0
@@ -185,7 +210,7 @@ export function getCanonicalBalances(
     accountMode === 'real'
       ? Number(user?.real_wallets?.mt5_gold ?? 0)
       : Number(user?.demo_wallets?.mt5_gold ?? 0);
-  const goldSum = Number(goldAccs.reduce((sum, a) => sum + Number(a.balance ?? 0), 0).toFixed(2));
+  const goldSum = Number(goldAccs.reduce((sum, a) => sum + getEffectiveCfdBalance(a), 0).toFixed(2));
   const goldLocked = goldAccs.some((a) => a.balance_locked_by_admin);
   const mt5GoldBal =
     goldAccs.length > 0
@@ -253,7 +278,7 @@ export function getCanonicalBalances(
       const bucket = getCfdAccountBucket(activeConnectedAccount);
       const bucketWallet = bucket === 'mt5_gold' ? walletGold : walletStd;
       const bucketAccSum = bucket === 'mt5_gold' ? goldSum : stdSum;
-      const accBal = Number(activeConnectedAccount.balance ?? 0);
+      const accBal = getEffectiveCfdBalance(activeConnectedAccount);
       activeTradingBalance =
         bucketAccSum === 0 && !activeConnectedAccount.balance_locked_by_admin && bucketWallet > 0
           ? bucketWallet

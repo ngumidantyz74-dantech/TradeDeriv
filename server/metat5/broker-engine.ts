@@ -469,10 +469,19 @@ function buildAccountSummaryPayload(
   freeMargin: number,
   openPositionsCount: number
 ): Record<string, unknown> {
+  const serialized = serializeMetaT5Account(account);
+  const reservedMargin = fromCents(toCents(Number(account.reserved_margin || 0)));
   return {
-    ...serializeMetaT5Account(account),
+    ...serialized,
+    reservedMargin,
+    margin: reservedMargin,
     freeMargin,
+    marginLevel: marginLevelPct,
     marginLevelPct,
+    marginMode: serialized.marginMode,
+    region: serialized.serverRegion,
+    cfdAccountId: serialized.metat5AccountRef,
+    tradeDerivUserId: serialized.externalUserId,
     openPositionsCount,
     accountEventSeq: Number((account as any).account_event_seq || 0),
     marginCallPct: config.metat5.marginCallPct,
@@ -585,6 +594,11 @@ async function getBrokerAccountSnapshotUncached(accountRef: string) {
     liveMarginCents > 0 ? Number(((equityCents / liveMarginCents) * 100).toFixed(2)) : null;
 
   const brokerIdentity = getBrokerIdentityForAccount(Boolean(acctRow.is_virtual));
+  const serializedBase = serializeMetaT5Account(acctRow);
+  const liveMargin = fromCents(liveMarginCents);
+  const liveUpnl = fromCents(liveUpnlCents);
+  const liveEquity = fromCents(equityCents);
+  const liveFreeMargin = fromCents(freeMarginCents);
 
   return {
     broker: {
@@ -593,15 +607,22 @@ async function getBrokerAccountSnapshotUncached(accountRef: string) {
       server: brokerIdentity.server,
       serverName: brokerIdentity.serverName,
       serverRegion: brokerIdentity.serverRegion,
+      region: brokerIdentity.serverRegion,
       environment: brokerIdentity.environment,
     },
     account: {
-      ...serializeMetaT5Account(acctRow),
-      reservedMargin: fromCents(liveMarginCents),
-      unrealizedPnl: fromCents(liveUpnlCents),
-      equity: fromCents(equityCents),
-      freeMargin: fromCents(freeMarginCents),
+      ...serializedBase,
+      reservedMargin: liveMargin,
+      margin: liveMargin,
+      unrealizedPnl: liveUpnl,
+      equity: liveEquity,
+      freeMargin: liveFreeMargin,
+      marginLevel: marginLevelPct,
       marginLevelPct,
+      marginMode: serializedBase.marginMode,
+      region: brokerIdentity.serverRegion,
+      cfdAccountId: serializedBase.metat5AccountRef,
+      tradeDerivUserId: serializedBase.externalUserId,
       marginCallPct: config.metat5.marginCallPct,
       stopOutPct: config.metat5.stopOutPct,
     },

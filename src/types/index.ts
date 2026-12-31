@@ -72,6 +72,13 @@ export interface ConnectedAccount {
   balance_locked_by_admin?: boolean;
   status: string;
   scopes: string;
+  metat5_account_ref?: string | null;
+  allocated_balance?: number | null;
+  equity?: number | null;
+  reserved_margin?: number | null;
+  unrealized_pnl?: number | null;
+  leverage?: number | null;
+  metat5_last_synced_at?: string | null;
   last_login_at?: string;
   updated_at?: string;
 }

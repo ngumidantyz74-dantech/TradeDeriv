@@ -15,9 +15,27 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
-import { getCanonicalBalances, getCfdAccountBucket, type CfdBucket } from '../lib/balances';
+import {
+  getCanonicalBalances,
+  getCfdAccountBucket,
+  getEffectiveCfdBalance,
+  type CfdBucket,
+} from '../lib/balances';
 import { Mt5Badge, CTraderBadge } from '../components/DerivBadges';
 import { DepositSheet, TransferScreen } from '../components/CashierFlows';
+
+function formatBrokerDisplayName(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.toUpperCase() === 'DERIV SVG LLC') {
+    return 'Deriv SVG LLC';
+  }
+  return trimmed;
+}
+
+function isPlaceholderCfdLogin(loginId?: string | null): boolean {
+  const val = String(loginId || '').trim().toUpperCase();
+  return !val || val.startsWith('TRADE-DERIV-CFD') || /^TD[0-9A-Z_-]*$/.test(val);
+}
 
 interface SelectedCfdDetail {
   code: 'STD' | 'SWF' | 'GOLD' | 'FIN' | 'ZRS' | 'cT';
@@ -62,6 +80,9 @@ export const CfdsHub: React.FC = () => {
     enabled: boolean;
     terminalUrl: string;
     status: 'available' | 'unavailable' | 'error';
+    brokerName?: string;
+    realServer?: string;
+    demoServer?: string;
     realServerRegion?: string;
     demoServerRegion?: string;
   } | null>(null);
@@ -80,7 +101,14 @@ export const CfdsHub: React.FC = () => {
       enabled?: boolean;
       status?: string;
       terminalUrl?: string;
-      broker?: { realServerRegion?: string; demoServerRegion?: string };
+      broker?: {
+        brokerName?: string;
+        companyName?: string;
+        realServer?: string;
+        demoServer?: string;
+        realServerRegion?: string;
+        demoServerRegion?: string;
+      };
     }>('/api/integrations/metat5/config', {
       retryOnColdStart: true,
       maxRetries: 3,
@@ -96,6 +124,9 @@ export const CfdsHub: React.FC = () => {
           enabled,
           terminalUrl: String(res?.terminalUrl || ''),
           status: enabled ? 'available' : 'unavailable',
+          brokerName: res?.broker?.brokerName || res?.broker?.companyName,
+          realServer: res?.broker?.realServer,
+          demoServer: res?.broker?.demoServer,
           realServerRegion: res?.broker?.realServerRegion,
           demoServerRegion: res?.broker?.demoServerRegion,
         });
@@ -120,7 +151,14 @@ export const CfdsHub: React.FC = () => {
           ok?: boolean;
           enabled?: boolean;
           terminalUrl?: string;
-          broker?: { realServerRegion?: string; demoServerRegion?: string };
+          broker?: {
+            brokerName?: string;
+            companyName?: string;
+            realServer?: string;
+            demoServer?: string;
+            realServerRegion?: string;
+            demoServerRegion?: string;
+          };
         }>('/api/integrations/metat5/config', {
           retryOnColdStart: true,
           maxRetries: 3,
@@ -133,6 +171,9 @@ export const CfdsHub: React.FC = () => {
             enabled,
             terminalUrl: String(cfgRes.terminalUrl || ''),
             status: enabled ? 'available' : 'unavailable',
+            brokerName: cfgRes.broker?.brokerName || cfgRes.broker?.companyName,
+            realServer: cfgRes.broker?.realServer,
+            demoServer: cfgRes.broker?.demoServer,
             realServerRegion: cfgRes.broker?.realServerRegion,
             demoServerRegion: cfgRes.broker?.demoServerRegion,
           };
@@ -189,12 +230,34 @@ export const CfdsHub: React.FC = () => {
     return () => clearInterval(id);
   }, [featuredPaused]);
 
-  const cfdAccounts = accounts.filter(
+  const rawCfdAccounts = accounts.filter(
     (a) =>
       a.status === 'active' &&
       (a.platform?.includes('mt5') || a.platform === 'ctrader') &&
       (accountMode === 'demo' ? Boolean(a.is_virtual) : !a.is_virtual)
   );
+  // Suppress duplicate or placeholder unmapped CFD rows (TRADE-DERIV-CFD / TD...) when an active MT5A_ binding already exists
+  const seenAccountRefs = new Set<string>();
+  const boundBuckets = new Set<CfdBucket>();
+  for (const a of rawCfdAccounts) {
+    const ref = String(a.metat5_account_ref || '').trim().toUpperCase();
+    if (/^MT5A_[A-F0-9]{12,32}$/.test(ref)) {
+      boundBuckets.add(getCfdAccountBucket(a));
+    }
+  }
+  const cfdAccounts = rawCfdAccounts.filter((a) => {
+    const ref = String(a.metat5_account_ref || '').trim().toUpperCase();
+    if (/^MT5A_[A-F0-9]{12,32}$/.test(ref)) {
+      if (seenAccountRefs.has(ref)) return false;
+      seenAccountRefs.add(ref);
+      return true;
+    }
+    if (boundBuckets.has(getCfdAccountBucket(a)) && isPlaceholderCfdLogin(a.deriv_account_id || a.deriv_login_id)) {
+      return false;
+    }
+    return true;
+  });
+
   const {
     mt5StdBal: stdWalletBal,
     mt5GoldBal: goldWalletBal,
@@ -206,17 +269,20 @@ export const CfdsHub: React.FC = () => {
     account_type?: string;
     platform?: string;
     balance?: number;
+    metat5_account_ref?: string | null;
+    allocated_balance?: number | null;
+    equity?: number | null;
     balance_locked_by_admin?: boolean;
   }) => {
-    const raw = Number(acc.balance || 0);
-    if (raw > 0 || acc.balance_locked_by_admin) return raw;
+    const effective = getEffectiveCfdBalance(acc);
+    if (effective > 0 || acc.balance_locked_by_admin) return effective;
     const bucket = getCfdAccountBucket(acc);
     const bucketAccs = cfdAccounts.filter((a) => getCfdAccountBucket(a) === bucket);
-    const bucketSum = bucketAccs.reduce((s, a) => s + Number(a.balance || 0), 0);
+    const bucketSum = bucketAccs.reduce((s, a) => s + getEffectiveCfdBalance(a), 0);
     if (bucketSum === 0) {
       return bucket === 'mt5_gold' ? goldWalletBal : stdWalletBal;
     }
-    return raw;
+    return effective;
   };
 
   const renderSplitMoney = (usdAmount: number, hero = false) => {
@@ -293,9 +359,16 @@ export const CfdsHub: React.FC = () => {
           ...selectedDetail,
           accountId: matchedAcc?.id ?? (selectedDetail.accountId && selectedDetail.accountId > 0 ? selectedDetail.accountId : null),
           balance,
-          server: isDemo ? 'Deriv-Demo' : 'Deriv-Server-02',
+          server: isDemo
+            ? metat5Config?.demoServer || 'Deriv-Demo'
+            : metat5Config?.realServer || 'Deriv-Server-02',
           loginId: matchedAcc?.deriv_account_id || selectedDetail.defaultLoginId,
-          leverage: selectedDetail.code === 'GOLD' ? '1:500' : '1:1000',
+          metat5AccountRef: matchedAcc?.metat5_account_ref || null,
+          leverage: matchedAcc?.leverage
+            ? `1:${matchedAcc.leverage}`
+            : selectedDetail.code === 'GOLD'
+              ? '1:500'
+              : '1:1000',
           isDemo,
         };
       })()
@@ -519,7 +592,7 @@ export const CfdsHub: React.FC = () => {
               <div className="space-y-3 text-xs">
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Broker</span>
-                  <span className="font-semibold">DERIV SVG LLC</span>
+                  <span className="font-semibold">{formatBrokerDisplayName(metat5Config?.brokerName)}</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Server</span>
@@ -547,6 +620,12 @@ export const CfdsHub: React.FC = () => {
                             : 'Unavailable (TradeDeriv fallback)'}
                   </span>
                 </div>
+                {liveDetail.metat5AccountRef && (
+                  <div className="flex justify-between py-2 border-b border-white/10">
+                    <span className="text-slate-400">METAT5 Ref</span>
+                    <span className="font-mono-num font-semibold">{liveDetail.metat5AccountRef}</span>
+                  </div>
+                )}
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Login ID</span>
                   <span className="font-mono-num font-semibold">{liveDetail.loginId}</span>

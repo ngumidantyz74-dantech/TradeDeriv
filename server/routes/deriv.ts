@@ -31,6 +31,7 @@ import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId } from '../client-ids.ts';
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 import { isSafeHttpUrl, isSafeDerivWssUrl } from '../validation.ts';
+import { listConnectedAccountsWithMetaT5 } from '../metat5/service.ts';
 
 const router = Router();
 const usedStateJtis = new Map<string, number>();
@@ -1341,13 +1342,9 @@ router.post('/deriv/connect', requireDb, requireAuth, async (req: AuthRequest, r
 
 router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, res) => {
   const sync = req.query.sync === '1';
-  const rows = await query<any>(
-    `SELECT id, deriv_login_id, deriv_account_id, external_deriv_login_id, account_type, platform, currency, is_virtual,
-            last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
-            status, scopes, updated_at
-     FROM connected_accounts WHERE user_id = $1 ORDER BY id ASC`,
-    [req.user!.id]
-  );
+  const rows = await listConnectedAccountsWithMetaT5(req.user!.id, {
+    includeExternalLoginId: true,
+  });
 
   if (sync) {
     const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(req.user!.id);

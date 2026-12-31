@@ -218,6 +218,7 @@ export function getBrokerIdentityForAccount(isVirtual: boolean): {
   server: string;
   serverName: string;
   serverRegion: string;
+  region: string;
   environment: 'real' | 'demo';
 } {
   const companyName = config.metat5.brokerCompanyName || 'DERIV SVG LLC';
@@ -233,6 +234,7 @@ export function getBrokerIdentityForAccount(isVirtual: boolean): {
     server,
     serverName: server,
     serverRegion,
+    region: serverRegion,
     environment: isVirtual ? 'demo' : 'real',
   };
 }
@@ -368,7 +370,9 @@ export interface MetaT5AccountRow {
 export interface SerializedMetaT5Account {
   id: number;
   metat5AccountRef: string;
+  cfdAccountId: string;
   externalUserId: number;
+  tradeDerivUserId: number;
   customerId: number;
   connectedAccountId: number | null;
   accountId: number | null;
@@ -380,17 +384,24 @@ export interface SerializedMetaT5Account {
   currency: string;
   isVirtual: boolean;
   leverage: number;
+  marginMode: 'hedging';
   status: MetaT5AccountStatus;
   broker: string;
   brokerName: string;
   server: string;
   serverName: string;
   serverRegion: string;
+  region: string;
   environment: 'real' | 'demo';
+  accountMode: 'real' | 'demo';
   allocatedBalance: number;
   balance: number;
   reservedMargin: number;
+  margin: number;
   availableBalance: number;
+  freeMargin: number;
+  marginLevel: number | null;
+  marginLevelPct: number | null;
   unrealizedPnl: number;
   equity: number;
   syncSequence: number;
@@ -406,18 +417,25 @@ export function serializeMetaT5Account(
   const reservedCents = toCents(Number(row.reserved_margin || 0));
   const unrealizedCents = toCents(Number(row.unrealized_pnl || 0));
   const equityCents = toCents(Number(row.equity || 0));
+  const resolvedEquityCents = equityCents || allocatedCents + unrealizedCents;
   const availableCents = Math.max(0, allocatedCents - reservedCents);
+  const freeMarginCents = Math.max(0, resolvedEquityCents - reservedCents);
+  const marginLevelPct =
+    reservedCents > 0 ? Number(((resolvedEquityCents / reservedCents) * 100).toFixed(2)) : null;
   const bucket: MetaT5WalletBucket =
     row.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
   const isVirtual = Boolean(row.is_virtual);
   const brokerInfo = getBrokerIdentityForAccount(isVirtual);
   const accountRef = assertValidPersistedAccountRef(row, 'account synchronization');
   const allocated = fromCents(allocatedCents);
+  const reserved = fromCents(reservedCents);
 
   return {
     id: Number(row.id),
     metat5AccountRef: accountRef,
+    cfdAccountId: accountRef,
     externalUserId: Number(row.user_id),
+    tradeDerivUserId: Number(row.user_id),
     customerId: Number(row.user_id),
     connectedAccountId: row.connected_account_id ? Number(row.connected_account_id) : null,
     accountId: row.connected_account_id ? Number(row.connected_account_id) : null,
@@ -429,19 +447,26 @@ export function serializeMetaT5Account(
     currency: row.currency || 'USD',
     isVirtual,
     leverage: Number(row.leverage || 1000),
+    marginMode: 'hedging',
     status: row.status,
     broker: brokerInfo.companyName,
     brokerName: brokerInfo.companyName,
     server: brokerInfo.server,
     serverName: brokerInfo.server,
     serverRegion: brokerInfo.serverRegion,
+    region: brokerInfo.serverRegion,
     environment: brokerInfo.environment,
+    accountMode: brokerInfo.environment,
     allocatedBalance: allocated,
     balance: allocated,
-    reservedMargin: fromCents(reservedCents),
+    reservedMargin: reserved,
+    margin: reserved,
     availableBalance: fromCents(availableCents),
+    freeMargin: fromCents(freeMarginCents),
+    marginLevel: marginLevelPct,
+    marginLevelPct,
     unrealizedPnl: fromCents(unrealizedCents),
-    equity: fromCents(equityCents || allocatedCents + unrealizedCents),
+    equity: fromCents(resolvedEquityCents),
     syncSequence: Number(row.sync_sequence || 0),
     lastSyncedAt: row.last_synced_at,
     lastReconciledAt: row.last_reconciled_at,
@@ -626,7 +651,17 @@ export async function resolveOrCreateMappingTx(
     const caRes = await client.query<any>(
       `SELECT * FROM connected_accounts
        WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
-         AND (LOWER(platform) LIKE '%mt5%' OR LOWER(platform) = 'ctrader' OR LOWER(account_type) LIKE '%cfd%')
+         AND (
+           LOWER(platform) LIKE '%mt5%'
+           OR LOWER(platform) LIKE '%cfd%'
+           OR LOWER(platform) = 'ctrader'
+           OR LOWER(account_type) LIKE '%cfd%'
+           OR LOWER(account_type) LIKE '%standard%'
+           OR LOWER(account_type) LIKE '%gold%'
+           OR LOWER(account_type) LIKE '%swap%'
+           OR LOWER(account_type) LIKE '%zero%'
+           OR LOWER(account_type) LIKE '%fin%'
+         )
        ORDER BY id ASC LIMIT 1
        FOR UPDATE`,
       [userId, wantVirtual]
@@ -973,6 +1008,7 @@ export async function redeemMetaT5SsoTicket(params: {
   redeemedAt: string;
   user: {
     userId: number;
+    tradeDerivUserId: number;
     externalUserId: string;
     email: string;
     fullName: string;
@@ -980,8 +1016,14 @@ export async function redeemMetaT5SsoTicket(params: {
     status: string;
     emailVerified: boolean;
     cfdAccountId: string;
+    metat5AccountRef: string;
     currency: string;
     leverage: number;
+    marginMode: 'hedging';
+    server: string;
+    region: string;
+    brokerName: string;
+    environment: 'real' | 'demo';
   };
   account: SerializedMetaT5Account;
 }> {
@@ -1085,6 +1127,7 @@ export async function redeemMetaT5SsoTicket(params: {
       redeemedAt: ticket.redeemed_at,
       user: {
         userId: Number(user.id),
+        tradeDerivUserId: Number(user.id),
         externalUserId: String(user.id),
         email: user.email,
         fullName: user.full_name,
@@ -1092,8 +1135,14 @@ export async function redeemMetaT5SsoTicket(params: {
         status: user.status,
         emailVerified: Boolean(user.email_verified),
         cfdAccountId: serializedAccount.metat5AccountRef,
+        metat5AccountRef: serializedAccount.metat5AccountRef,
         currency: serializedAccount.currency,
         leverage: serializedAccount.leverage,
+        marginMode: serializedAccount.marginMode,
+        server: serializedAccount.server,
+        region: serializedAccount.region,
+        brokerName: serializedAccount.brokerName,
+        environment: serializedAccount.environment,
       },
       account: serializedAccount,
     };
@@ -3245,3 +3294,85 @@ export async function syncAllocationInTx(
   invalidateMetaT5AccountCaches({ userId: params.userId, accountRef: safeRef });
   return payload;
 }
+
+/**
+ * Reconciles connected_accounts with any persisted metat5_accounts binding in a single query.
+ * - Preserves connected_accounts.last_known_balance when a binding is newly initialized (zero balance, never synced).
+ * - Uses authoritative metat5_accounts.allocated_balance when allocated/synced/active so CFD cards never drift to 0.00.
+ * - Falls back cleanly to plain connected_accounts if metat5_accounts table/columns are unavailable on a bare core DB.
+ */
+export async function listConnectedAccountsWithMetaT5(
+  userId: number,
+  opts?: { includeExternalLoginId?: boolean }
+): Promise<any[]> {
+  const extCol = opts?.includeExternalLoginId ? 'ca.external_deriv_login_id,' : '';
+  const fallbackExtCol = opts?.includeExternalLoginId ? 'external_deriv_login_id,' : '';
+  try {
+    return await query<any>(
+      `SELECT ca.id, ca.deriv_login_id, ca.deriv_account_id, ${extCol}
+              ca.account_type, ca.platform, ca.currency, ca.is_virtual,
+              CASE
+                WHEN m.id IS NOT NULL AND (
+                  COALESCE(m.allocated_balance, 0) > 0
+                  OR COALESCE(m.reserved_margin, 0) > 0
+                  OR COALESCE(m.equity, 0) > 0
+                  OR m.last_synced_at IS NOT NULL
+                  OR COALESCE(m.sync_sequence, 0) > 0
+                  OR COALESCE(m.account_event_seq, 0) > 0
+                )
+                THEN COALESCE(m.allocated_balance, 0)::double precision
+                ELSE ca.last_known_balance
+              END AS balance,
+              CASE
+                WHEN m.id IS NOT NULL AND (
+                  COALESCE(m.allocated_balance, 0) > 0
+                  OR COALESCE(m.reserved_margin, 0) > 0
+                  OR COALESCE(m.equity, 0) > 0
+                  OR m.last_synced_at IS NOT NULL
+                  OR COALESCE(m.sync_sequence, 0) > 0
+                  OR COALESCE(m.account_event_seq, 0) > 0
+                )
+                THEN COALESCE(m.allocated_balance, 0)::double precision
+                ELSE ca.last_known_balance
+              END AS last_known_balance,
+              COALESCE(ca.balance_locked_by_admin, FALSE) AS balance_locked_by_admin,
+              ca.status, ca.scopes, ca.updated_at,
+              m.metat5_account_ref,
+              CASE WHEN m.id IS NOT NULL THEN m.allocated_balance::double precision ELSE NULL END AS allocated_balance,
+              CASE WHEN m.id IS NOT NULL THEN m.equity::double precision ELSE NULL END AS equity,
+              CASE WHEN m.id IS NOT NULL THEN m.reserved_margin::double precision ELSE NULL END AS reserved_margin,
+              CASE WHEN m.id IS NOT NULL THEN m.unrealized_pnl::double precision ELSE NULL END AS unrealized_pnl,
+              m.leverage,
+              m.last_synced_at AS metat5_last_synced_at
+       FROM connected_accounts ca
+       LEFT JOIN LATERAL (
+         SELECT id, metat5_account_ref, allocated_balance, equity, reserved_margin,
+                unrealized_pnl, leverage, last_synced_at, sync_sequence, account_event_seq
+         FROM metat5_accounts
+         WHERE connected_account_id = ca.id
+         ORDER BY id ASC
+         LIMIT 1
+       ) m ON TRUE
+       WHERE ca.user_id = $1
+       ORDER BY ca.id ASC`,
+      [userId]
+    );
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === '42P01' || code === '42703') {
+      return query<any>(
+        `SELECT id, deriv_login_id, deriv_account_id, ${fallbackExtCol}
+                account_type, platform, currency, is_virtual,
+                last_known_balance AS balance, last_known_balance,
+                COALESCE(balance_locked_by_admin, FALSE) AS balance_locked_by_admin,
+                status, scopes, updated_at
+         FROM connected_accounts
+         WHERE user_id = $1
+         ORDER BY id ASC`,
+        [userId]
+      );
+    }
+    throw err;
+  }
+}
+

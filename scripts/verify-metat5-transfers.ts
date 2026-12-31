@@ -1126,6 +1126,175 @@ async function main() {
       assert.equal(badSub2.status, 400);
       assert.equal(badSub2.json.code, 'INVALID_ACCOUNT_REF');
     });
+
+    await test('17. Real & Demo snapshot parity, SSO/stream/events alignment, malformed ref rejections, and CFD balance reconciliation', async () => {
+      // Malformed/non-MT5A_ refs rejected explicitly with 400 INVALID_ACCOUNT_REF
+      for (const badRef of ['TRADE-DERIV-CFD', 'TD123456']) {
+        const badSnap = await svcReq('GET', `/api/integrations/metat5/accounts/${badRef}/snapshot`);
+        assert.equal(badSnap.status, 400);
+        assert.equal(badSnap.json.code, 'INVALID_ACCOUNT_REF');
+
+        const badEvents = await svcReq('GET', `/api/integrations/metat5/accounts/${badRef}/events?sinceSeq=0`);
+        assert.equal(badEvents.status, 400);
+        assert.equal(badEvents.json.code, 'INVALID_ACCOUNT_REF');
+
+        const badStream = await svcReq('POST', '/api/integrations/metat5/stream/token', {
+          externalUserId: alice.id,
+          accountRef: badRef,
+        });
+        assert.equal(badStream.status, 400);
+        assert.equal(badStream.json.code, 'INVALID_ACCOUNT_REF');
+
+        const badRedeemHint = await svcReq('POST', '/api/integrations/metat5/sso/redeem', {
+          ticket: 'td_sso_placeholder_ticket_0123456789abcdef',
+          accountRef: badRef,
+        });
+        assert.equal(badRedeemHint.status, 400);
+        assert.equal(badRedeemHint.json.code, 'INVALID_ACCOUNT_REF');
+      }
+
+      // Real & Demo snapshots expose all canonical fields consistently
+      for (const [ref, expectedEnv, expectedServer] of [
+        [aliceStd1Ref, 'real', 'Deriv-Server-02'],
+        [aliceDemoRef, 'demo', 'Deriv-Demo'],
+      ] as const) {
+        const snap = await svcReq('GET', `/api/integrations/metat5/accounts/${ref}/snapshot?environment=${expectedEnv}`);
+        assert.equal(snap.status, 200, JSON.stringify(snap.json));
+        assert.equal(snap.json.broker.server, expectedServer);
+        assert.equal(snap.json.broker.region, 'SVG');
+        assert.equal(snap.json.broker.environment, expectedEnv);
+        assert.equal(snap.json.broker.brokerName, 'DERIV SVG LLC');
+
+        const acct = snap.json.account;
+        assert.equal(typeof acct.balance, 'number');
+        assert.equal(typeof acct.equity, 'number');
+        assert.equal(typeof acct.margin, 'number');
+        assert.equal(typeof acct.freeMargin, 'number');
+        assert.ok(acct.marginLevel === null || typeof acct.marginLevel === 'number');
+        assert.equal(typeof acct.leverage, 'number');
+        assert.equal(acct.marginMode, 'hedging');
+        assert.equal(acct.server, expectedServer);
+        assert.equal(acct.region, 'SVG');
+        assert.equal(acct.brokerName, 'DERIV SVG LLC');
+        assert.equal(acct.cfdAccountId, ref);
+        assert.equal(acct.tradeDerivUserId, alice.id);
+        assert.equal(acct.metat5AccountRef, ref);
+        assert.equal(acct.accountMode, expectedEnv);
+
+        const streamRes = await svcReq('POST', '/api/integrations/metat5/stream/token', {
+          externalUserId: alice.id,
+          accountRef: ref,
+          environment: expectedEnv,
+        });
+        assert.equal(streamRes.status, 200, JSON.stringify(streamRes.json));
+        assert.equal(streamRes.json.cfdAccountId, ref);
+        assert.equal(streamRes.json.tradeDerivUserId, alice.id);
+        assert.equal(streamRes.json.server, expectedServer);
+        assert.equal(streamRes.json.region, 'SVG');
+        assert.equal(streamRes.json.marginMode, 'hedging');
+
+        const eventsRes = await svcReq('GET', `/api/integrations/metat5/accounts/${ref}/events?sinceSeq=0`);
+        assert.equal(eventsRes.status, 200, JSON.stringify(eventsRes.json));
+        assert.equal(eventsRes.json.cfdAccountId, ref);
+        assert.equal(eventsRes.json.tradeDerivUserId, alice.id);
+        assert.equal(eventsRes.json.broker.server, expectedServer);
+        assert.equal(eventsRes.json.broker.region, 'SVG');
+      }
+
+      // Environment filter on by-user endpoint isolates real vs demo cleanly
+      const demoOnly = await svcReq('GET', `/api/integrations/metat5/accounts/by-user/${alice.id}?environment=demo`);
+      assert.equal(demoOnly.status, 200);
+      assert.ok(demoOnly.json.accounts.length >= 1);
+      assert.ok(demoOnly.json.accounts.every((a: any) => a.isVirtual === true && a.server === 'Deriv-Demo'));
+
+      // Non-destructive Demo SSO ticket issuance + redeem for user with NO pre-existing demo CFD row
+      const charlie = await dbMod.queryOne<{ id: number; email: string; role: string }>(
+        `INSERT INTO users (email, full_name, password_hash, status, email_verified, role, virtual_workspace_balance, real_wallets_json, demo_wallets_json, trading_suspended)
+         VALUES ($1, $2, $3, 'active', TRUE, 'user', 0.00, $4::jsonb, $5::jsonb, FALSE)
+         RETURNING id, email, role`,
+        [
+          'charlie.demo@example.com',
+          'Charlie Demo',
+          hash,
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        ]
+      );
+      assert(charlie);
+      const charlieToken = authMod.signUserToken(charlie);
+      const issuedDemo = await userReq(charlieToken, 'POST', '/api/integrations/metat5/sso/tickets', {
+        environment: 'demo',
+        preferredBucket: 'mt5_standard',
+      });
+      assert.equal(issuedDemo.status, 201, JSON.stringify(issuedDemo.json));
+      assert.equal(issuedDemo.json.broker.server, 'Deriv-Demo');
+      assert.equal(issuedDemo.json.broker.region, 'SVG');
+      assert.equal(issuedDemo.json.account.accountMode, 'demo');
+      assert.match(issuedDemo.json.account.metat5AccountRef, /^MT5A_[A-F0-9]{12,32}$/);
+      assert.equal(issuedDemo.json.account.balance, 0);
+
+      // Extract ticket from launchUrl hash and redeem it
+      const launchUrl = new URL(issuedDemo.json.launchUrl);
+      const hashParams = new URLSearchParams(launchUrl.hash.replace(/^#/, ''));
+      const demoTicket = hashParams.get('ticket');
+      assert(demoTicket);
+      const redeemedDemo = await svcReq('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: demoTicket,
+        accountRef: issuedDemo.json.account.metat5AccountRef,
+      });
+      assert.equal(redeemedDemo.status, 200, JSON.stringify(redeemedDemo.json));
+      assert.equal(redeemedDemo.json.user.tradeDerivUserId, charlie.id);
+      assert.equal(redeemedDemo.json.user.cfdAccountId, issuedDemo.json.account.metat5AccountRef);
+      assert.equal(redeemedDemo.json.user.server, 'Deriv-Demo');
+      assert.equal(redeemedDemo.json.user.region, 'SVG');
+      assert.equal(redeemedDemo.json.user.marginMode, 'hedging');
+
+      // CFD balance reconciliation: stale connected_accounts.last_known_balance (0.00) reconciles to synced 71.59
+      const dave = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, full_name, password_hash, status, email_verified, role, virtual_workspace_balance, real_wallets_json, demo_wallets_json, trading_suspended)
+         VALUES ($1, $2, $3, 'active', TRUE, 'user', 0.00, $4::jsonb, $5::jsonb, FALSE)
+         RETURNING id`,
+        [
+          'dave.reconcile@example.com',
+          'Dave Reconcile',
+          hash,
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 71.59, mt5_gold: 0, exchange_usdt: 0 }),
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        ]
+      );
+      assert(dave);
+      const daveCa1 = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+         VALUES ($1, 'MT5-R-7159', 'MT5-R-7159', 'Standard', 'mt5', 'USD', FALSE, 0.00, 0.00, 'active') RETURNING id`,
+        [dave.id]
+      );
+      const daveCa2 = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+         VALUES ($1, 'MT5-R-7160', 'MT5-R-7160', 'Standard 2', 'mt5', 'USD', FALSE, 71.59, 71.59, 'active') RETURNING id`,
+        [dave.id]
+      );
+      assert(daveCa1 && daveCa2);
+      const ref1 = 'MT5A_1111111111111111';
+      const ref2 = 'MT5A_2222222222222222';
+      await dbMod.execute(
+        `INSERT INTO metat5_accounts (
+           metat5_account_ref, user_id, connected_account_id, external_login_id,
+           account_type, wallet_bucket, currency, is_virtual, leverage, status,
+           allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+         ) VALUES
+         ($1, $2, $3, 'MT5-R-7159', 'Standard', 'mt5_standard', 'USD', FALSE, 1000, 'active', 71.59, 0.00, 0.00, 71.59, 1),
+         ($4, $2, $5, 'MT5-R-7160', 'Standard 2', 'mt5_standard', 'USD', FALSE, 1000, 'active', 0.00, 0.00, 0.00, 0.00, 0)`,
+        [ref1, dave.id, daveCa1.id, ref2, daveCa2.id]
+      );
+      const reconciled = await serviceMod.listConnectedAccountsWithMetaT5(dave.id);
+      const r1 = reconciled.find((r) => r.id === daveCa1.id);
+      const r2 = reconciled.find((r) => r.id === daveCa2.id);
+      assert.equal(r1.metat5_account_ref, ref1);
+      assert.equal(Number(r1.balance), 71.59);
+      assert.equal(Number(r1.allocated_balance), 71.59);
+      assert.equal(r2.metat5_account_ref, ref2);
+      assert.equal(Number(r2.balance), 71.59); // Preserved un-synced last_known_balance instead of drifting to 0.00
+    });
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

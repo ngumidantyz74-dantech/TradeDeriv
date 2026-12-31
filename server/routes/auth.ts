@@ -23,6 +23,7 @@ import { derivWs } from '../deriv-client.ts';
 import { bindClientToVerifiedRequestDevice } from '../rbac-device.ts';
 import { generateUniqueUserClientIds, generateUniqueAccountId } from '../client-ids.ts';
 import { EMAIL_RE, parsePositiveIntId, sha256Hex } from '../validation.ts';
+import { listConnectedAccountsWithMetaT5 } from '../metat5/service.ts';
 
 const router = Router();
 
@@ -582,15 +583,7 @@ router.get('/auth/me', requireCoreDb, requireAuth, async (req: AuthRequest, res)
     );
     res.cookie(USER_SESSION_COOKIE, refreshedToken, getUserCookieOptions(req));
   }
-  const accounts = await query(
-    `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,
-            last_known_balance as balance, last_known_balance, COALESCE(balance_locked_by_admin, FALSE) as balance_locked_by_admin,
-            status, scopes, updated_at
-     FROM connected_accounts
-     WHERE user_id = $1
-     ORDER BY id ASC`,
-    [user.id]
-  );
+  const accounts = await listConnectedAccountsWithMetaT5(user.id);
   res.json({ user: formatPublicUser(user), accounts });
 });
 
