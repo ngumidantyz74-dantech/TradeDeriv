@@ -176,6 +176,16 @@ if (resolvedIsProduction) {
       '[METAT5 CONFIG] METAT5_HMAC_SECRET and TRADE_DERIV_S2S_SECRET must have distinct values. Rotate one secret in Render environment settings.'
     );
   }
+  if ((process.env.TRADE_EVENTS_PATH || '').trim()) {
+    console.warn(
+      '[METAT5 CONFIG] TRADE_EVENTS_PATH is not supported by TradeDeriv. Broker events are served at GET /api/integrations/metat5/accounts/:accountRef/events.'
+    );
+  }
+  if ((process.env.METAT5_SSO_ISSUER || '').trim() || (process.env.METAT5_SSO_AUDIENCE || '').trim()) {
+    console.warn(
+      '[METAT5 CONFIG] METAT5_SSO_ISSUER and METAT5_SSO_AUDIENCE are not read by runtime SSO or stream-token verifiers. Stream JWT issuer/audience are fixed ("trade-deriv-broker" / "metat5-stream").'
+    );
+  }
 }
 
 const defaultProdMainUrl = rawMainSiteDomain ? `https://${rawMainSiteDomain}` : '';

@@ -73,19 +73,6 @@ services:
         sync: false
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
-      # Legacy/unused by runtime routes (configure METAT5_BASE_URL, METAT5_HMAC_SECRET, METAT5_SERVICE_KEY_ID, METAT5_SSO_TICKET_TTL_SECONDS above)
-      - key: METAT5_URL
-        value: https://metat5.onrender.com
-      - key: METAT5_SSO_ISSUER
-        value: https://app.dqianalyser.site
-      - key: METAT5_SSO_AUDIENCE
-        value: https://metat5.onrender.com
-      - key: METAT5_SSO_SHARED_SECRET
-        sync: false
-      - key: METAT5_SSO_TICKET_TTL_SEC
-        value: "60"
-      - key: METAT5_FEE_BPS
-        value: "1"
       - key: METAT5_MAX_QUOTE_AGE_MS
         value: "15000"
       - key: METAT5_COMMISSION_PER_LOT
@@ -108,6 +95,31 @@ services:
         value: Deriv-Demo
       - key: BROKER_SERVER_REGION
         value: SVG
-      # Optional: if configured in Render, keep TRADE_DERIV_S2S_SECRET distinct from METAT5_HMAC_SECRET
-      - key: TRADE_DERIV_S2S_SECRET
+      - key: BROKER_REAL_SERVER_REGION
+        value: SVG
+      - key: BROKER_DEMO_SERVER_REGION
+        value: SVG
+      # Optional actively consumed TradeDeriv runtime variables
+      - key: DATABASE_URL_DIRECT
         sync: false
+      - key: PG_POOL_MAX
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: DERIV_WS_APP_ID
+        sync: false
+      - key: DERIV_WEBHOOK_SECRET
+        sync: false
+      - key: ZURITRADE_WEBHOOK_URL
+        sync: false
+      - key: DAILY_PNL_TIMEZONE
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # Excluded legacy/unconsumed variables (not read by TradeDeriv runtime routes):
+      # - TRADE_EVENTS_PATH (unsupported; events route is hardcoded at GET /api/integrations/metat5/accounts/:accountRef/events)
+      # - TRADE_DERIV_S2S_SECRET (not consumed by TradeDeriv routes; if set, MUST differ from METAT5_HMAC_SECRET)
+      # - METAT5_URL (replaced by METAT5_BASE_URL)
+      # - METAT5_SSO_TICKET_TTL_SEC (replaced by METAT5_SSO_TICKET_TTL_SECONDS)
+      # - METAT5_SSO_ISSUER, METAT5_SSO_AUDIENCE, METAT5_SSO_SHARED_SECRET (SSO uses opaque tickets over HMAC, not a shared JWT secret)
+      # - METAT5_FEE_BPS (unused by broker-engine commission calculation)
