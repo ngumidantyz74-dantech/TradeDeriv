@@ -579,8 +579,8 @@ export class DerivWebSocketClient {
   }
 
   public startMarketFeed(): void {
-    // Demand-driven startup: only open upstream Deriv WS when active demand already exists
-    if (this.hasActiveDemand()) {
+    // Demand-driven startup unless FORCE_ALWAYS_ON_MARKET_DATA=true
+    if (config.forceAlwaysOnMarketData || this.hasActiveDemand()) {
       this.connectCluster()
         .then(() => {
           this.syncOpenOrderSymbols().catch(() => {});
@@ -601,11 +601,11 @@ export class DerivWebSocketClient {
     this.quoteKeepaliveTimer = setInterval(async () => {
       try {
         const demand = this.getDemandSymbols();
-        if (demand && demand.size === 0) return;
+        if (!config.forceAlwaysOnMarketData && demand && demand.size === 0) return;
 
         // Lazily establish Deriv WS connection when demand appears
         if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-          if (this.hasActiveDemand() && Date.now() >= this.circuitOpenUntilMs) {
+          if ((config.forceAlwaysOnMarketData || this.hasActiveDemand()) && Date.now() >= this.circuitOpenUntilMs) {
             this.connectCluster().catch(() => {
               this.scheduleReconnect();
             });
@@ -636,6 +636,35 @@ export class DerivWebSocketClient {
       }
     }, 15000);
     this.quoteKeepaliveTimer.unref?.();
+  }
+
+  public stopMarketFeed(): void {
+    if (this.microTickTimer) {
+      clearInterval(this.microTickTimer);
+      this.microTickTimer = null;
+    }
+    if (this.quoteKeepaliveTimer) {
+      clearInterval(this.quoteKeepaliveTimer);
+      this.quoteKeepaliveTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.removeAllListeners();
+        this.ws.terminate();
+      } catch {
+        // ignore close error on shutdown
+      }
+      this.ws = null;
+      this.isConnected = false;
+    }
   }
 
   public async ensureSymbolSubscribed(symbol: string): Promise<void> {

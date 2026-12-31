@@ -65,21 +65,52 @@ export function sanitizeUiError(err: unknown, fallback = 'Operation temporarily 
 const inflightGetRequests = new Map<string, Promise<unknown>>();
 const CACHEABLE_PUBLIC_GET_RE =
   /^\/api\/(?:settings\/public|market\/instruments|exchange\/pairs|strategies\/catalog|bots\/strategies|deriv\/contracts-for)\b/;
+const COLD_START_STATUSES = new Set([502, 503, 504]);
+const METAT5_GET_RETRY_RE = /^\/api\/integrations\/metat5\//;
+
+export interface ApiFetchOptions extends RequestInit {
+  skipAuth?: boolean;
+  retryOnColdStart?: boolean;
+  maxRetries?: number;
+  onWaking?: (attempt: number, status: number) => void;
+}
+
+function waitMs(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(t);
+        reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(t);
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true }
+      );
+    }
+  });
+}
 
 export async function apiFetch<T = any>(
   path: string,
-  options: RequestInit & { skipAuth?: boolean } = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
-  const method = (options.method || 'GET').toUpperCase();
+  const { skipAuth, retryOnColdStart, maxRetries, onWaking, ...fetchOptions } = options;
+  const method = (fetchOptions.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...((options.headers as Record<string, string>) || {}),
+    ...((fetchOptions.headers as Record<string, string>) || {}),
   };
 
-  const isPublicCacheableGet = method === 'GET' && Boolean(options.skipAuth) && CACHEABLE_PUBLIC_GET_RE.test(path);
-  const resolvedCache: RequestCache = options.cache ?? (isPublicCacheableGet ? 'default' : 'no-store');
-  const canDedupe = method === 'GET' && !options.signal && resolvedCache !== 'reload';
-  const dedupeKey = canDedupe ? `${options.skipAuth ? 'pub' : 'auth'}:${resolvedCache}:${path}` : '';
+  const isPublicCacheableGet = method === 'GET' && Boolean(skipAuth) && CACHEABLE_PUBLIC_GET_RE.test(path);
+  const resolvedCache: RequestCache = fetchOptions.cache ?? (isPublicCacheableGet ? 'default' : 'no-store');
+  const canDedupe = method === 'GET' && !fetchOptions.signal && resolvedCache !== 'reload' && !onWaking;
+  const dedupeKey = canDedupe ? `${skipAuth ? 'pub' : 'auth'}:${resolvedCache}:${path}` : '';
 
   if (canDedupe) {
     const existing = inflightGetRequests.get(dedupeKey);
@@ -88,31 +119,48 @@ export async function apiFetch<T = any>(
     }
   }
 
-  const execPromise = (async (): Promise<T> => {
-    const resp = await fetch(path, {
-      credentials: 'same-origin',
-      cache: resolvedCache,
-      ...options,
-      headers,
-    });
+  const shouldRetry =
+    retryOnColdStart === true || (retryOnColdStart !== false && method === 'GET' && METAT5_GET_RETRY_RE.test(path));
+  const retryCap = shouldRetry ? Math.max(0, Math.min(4, maxRetries ?? 3)) : 0;
 
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const apiErr = new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`)) as Error & {
-        status?: number;
-        code?: string;
-        email?: string;
-        emailDispatch?: { sent?: boolean; status?: string };
-      };
-      apiErr.status = resp.status;
-      if (typeof data.code === 'string') apiErr.code = data.code;
-      if (typeof data.email === 'string') apiErr.email = data.email;
-      if (data.emailDispatch && typeof data.emailDispatch === 'object') {
-        apiErr.emailDispatch = data.emailDispatch;
+  const execPromise = (async (): Promise<T> => {
+    for (let attempt = 0; ; attempt++) {
+      const resp = await fetch(path, {
+        credentials: 'same-origin',
+        cache: resolvedCache,
+        ...fetchOptions,
+        headers,
+      });
+
+      if (COLD_START_STATUSES.has(resp.status) && attempt < retryCap) {
+        onWaking?.(attempt + 1, resp.status);
+        const baseDelay = Math.min(6000, 1000 * Math.pow(2.2, attempt));
+        const jitter = Math.floor(Math.random() * 250);
+        await waitMs(baseDelay + jitter, fetchOptions.signal);
+        continue;
       }
-      throw apiErr;
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const fallbackMsg = COLD_START_STATUSES.has(resp.status)
+          ? 'Broker service is waking up. Please try again in a moment.'
+          : `Request failed (${resp.status})`;
+        const apiErr = new Error(sanitizeUiError(data.error, fallbackMsg)) as Error & {
+          status?: number;
+          code?: string;
+          email?: string;
+          emailDispatch?: { sent?: boolean; status?: string };
+        };
+        apiErr.status = resp.status;
+        if (typeof data.code === 'string') apiErr.code = data.code;
+        if (typeof data.email === 'string') apiErr.email = data.email;
+        if (data.emailDispatch && typeof data.emailDispatch === 'object') {
+          apiErr.emailDispatch = data.emailDispatch;
+        }
+        throw apiErr;
+      }
+      return data as T;
     }
-    return data as T;
   })();
 
   if (canDedupe) {

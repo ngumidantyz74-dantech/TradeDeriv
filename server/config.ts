@@ -267,6 +267,11 @@ export const config = {
   metat5SsoSecret: (process.env.METAT5_SSO_SHARED_SECRET || '').trim(),
   metat5SsoTicketTtlSec: Math.min(180, Math.max(15, Math.trunc(Number(process.env.METAT5_SSO_TICKET_TTL_SEC || 60)) || 60)),
   metat5FeeBps: Math.min(50, Math.max(0, Number(process.env.METAT5_FEE_BPS ?? 1) || 0)),
+  enableBackgroundStrategyEngine:
+    String(process.env.ENABLE_BACKGROUND_STRATEGY_ENGINE || 'false').trim().toLowerCase() === 'true',
+  forceAlwaysOnMarketData:
+    String(process.env.FORCE_ALWAYS_ON_MARKET_DATA || 'false').trim().toLowerCase() === 'true',
+
   allowedHosts: (process.env.ALLOWED_HOSTS || '')
     .split(',')
     .map((s) => s.trim())

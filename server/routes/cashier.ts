@@ -1746,14 +1746,31 @@ export async function processDuePendingWithdrawals(onlyUserId?: number): Promise
 }
 
 let pendingWithdrawalSchedulerTimer: ReturnType<typeof setInterval> | null = null;
+let pendingWithdrawalStartupTimer: ReturnType<typeof setTimeout> | null = null;
 export function startPendingWithdrawalScheduler(): void {
   if (pendingWithdrawalSchedulerTimer) return;
   pendingWithdrawalSchedulerTimer = setInterval(() => {
     processDuePendingWithdrawals().catch(() => {});
   }, 15000);
-  setTimeout(() => {
-    processDuePendingWithdrawals().catch(() => {});
-  }, 3000);
+  pendingWithdrawalSchedulerTimer.unref?.();
+  if (config.enableBackgroundStrategyEngine) {
+    pendingWithdrawalStartupTimer = setTimeout(() => {
+      pendingWithdrawalStartupTimer = null;
+      processDuePendingWithdrawals().catch(() => {});
+    }, 3000);
+    pendingWithdrawalStartupTimer.unref?.();
+  }
+}
+
+export function stopPendingWithdrawalScheduler(): void {
+  if (pendingWithdrawalStartupTimer) {
+    clearTimeout(pendingWithdrawalStartupTimer);
+    pendingWithdrawalStartupTimer = null;
+  }
+  if (pendingWithdrawalSchedulerTimer) {
+    clearInterval(pendingWithdrawalSchedulerTimer);
+    pendingWithdrawalSchedulerTimer = null;
+  }
 }
 
 router.get('/cashier/withdraw/pending', requireDb, requireAuth, async (req: AuthRequest, res) => {

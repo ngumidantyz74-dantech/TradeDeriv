@@ -103,7 +103,11 @@ services:
       - key: DATABASE_URL_DIRECT
         sync: false
       - key: PG_POOL_MAX
-        sync: false
+        value: "5"
+      - key: ENABLE_BACKGROUND_STRATEGY_ENGINE
+        value: "false"
+      - key: FORCE_ALWAYS_ON_MARKET_DATA
+        value: "false"
       - key: CORS_ALLOWED_ORIGINS
         sync: false
       - key: DERIV_WS_APP_ID

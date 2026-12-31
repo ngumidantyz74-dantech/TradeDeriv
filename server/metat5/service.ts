@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { config } from '../config.ts';
 import { execute, query, queryOne, withTransaction } from '../db.ts';
@@ -35,8 +36,85 @@ export function registerBrokerEventPublisher(fn: BrokerEventPublisher): void {
   brokerEventPublisher = fn;
 }
 
+type LegacyColumnKind = 'uuid' | 'text' | 'missing';
+let cachedAccountUidKind: LegacyColumnKind | null = null;
+let cachedSsoJtiKind: LegacyColumnKind | null = null;
+
+async function resolveLegacyColumnKind(
+  client: PoolClient,
+  tableName: 'metat5_accounts' | 'metat5_sso_tickets',
+  columnName: 'account_uid' | 'jti'
+): Promise<LegacyColumnKind> {
+  if (tableName === 'metat5_accounts' && cachedAccountUidKind) return cachedAccountUidKind;
+  if (tableName === 'metat5_sso_tickets' && cachedSsoJtiKind) return cachedSsoJtiKind;
+
+  const res = await client.query<{ data_type: string }>(
+    `SELECT data_type
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = $1
+        AND column_name = $2
+      LIMIT 1`,
+    [tableName, columnName]
+  );
+  const dt = String(res.rows[0]?.data_type || '').toLowerCase();
+  const kind: LegacyColumnKind = !dt ? 'missing' : dt === 'uuid' ? 'uuid' : 'text';
+  if (tableName === 'metat5_accounts') cachedAccountUidKind = kind;
+  else cachedSsoJtiKind = kind;
+  return kind;
+}
+
+const ACCOUNT_CACHE_TTL_MS = 5_000;
+const userAccountsCache = new Map<number, { expiresAt: number; value: SerializedMetaT5Account[] }>();
+const userAccountsInFlight = new Map<number, Promise<SerializedMetaT5Account[]>>();
+
+type AccountByRefResult = {
+  account: SerializedMetaT5Account;
+  owner: {
+    userId: number;
+    email: string;
+    fullName: string;
+    country: string;
+    status: string;
+    emailVerified: boolean;
+    tradingSuspended: boolean;
+  };
+  balanceLockedByAdmin: boolean;
+};
+
+const accountByRefCache = new Map<string, { expiresAt: number; value: AccountByRefResult }>();
+const accountByRefInFlight = new Map<string, Promise<AccountByRefResult>>();
+
+export function invalidateMetaT5AccountCaches(opts?: { accountRef?: string; userId?: number }): void {
+  if (!opts || (!opts.accountRef && opts.userId === undefined)) {
+    userAccountsCache.clear();
+    accountByRefCache.clear();
+    return;
+  }
+  if (opts.userId !== undefined) {
+    userAccountsCache.delete(opts.userId);
+    for (const [ref, entry] of accountByRefCache.entries()) {
+      if (entry.value.owner.userId === opts.userId) {
+        accountByRefCache.delete(ref);
+      }
+    }
+  }
+  if (opts.accountRef) {
+    const ref = opts.accountRef.toUpperCase();
+    const existing = accountByRefCache.get(ref);
+    accountByRefCache.delete(ref);
+    if (existing) {
+      userAccountsCache.delete(existing.value.owner.userId);
+    }
+  }
+}
+
 function publishPostCommitBrokerEvents(events: PublishedBrokerEvent[]): void {
-  if (events.length === 0 || !brokerEventPublisher) return;
+  if (events.length === 0) return;
+  for (const evt of events) {
+    invalidateMetaT5AccountCaches({ accountRef: evt.accountRef, userId: evt.userId });
+  }
+  if (!brokerEventPublisher) return;
   try {
     brokerEventPublisher(events);
   } catch {
@@ -514,26 +592,54 @@ export async function resolveOrCreateMappingTx(
   const bucket = bucketForCfdAccount(connectedRow.account_type, connectedRow.platform);
   const leverage = bucket === 'mt5_gold' ? 500 : 1000;
   const accountRef = generateMetaT5AccountRef();
-  const inserted = await client.query<MetaT5AccountRow>(
-    `INSERT INTO metat5_accounts (
-      metat5_account_ref, user_id, connected_account_id, external_login_id,
-      account_type, wallet_bucket, currency, is_virtual, leverage, status,
-      allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0.00, 0.00, 0.00, 0.00, 0)
-    RETURNING *`,
-    [
-      accountRef,
-      userId,
-      connectedRow.id,
-      String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
-      String(connectedRow.account_type || 'CFDs | Standard'),
-      bucket,
-      String(connectedRow.currency || 'USD').toUpperCase(),
-      Boolean(connectedRow.is_virtual),
-      leverage,
-      connectedRow.status === 'active' ? 'active' : 'frozen',
-    ]
-  );
+  const accountUidKind = await resolveLegacyColumnKind(client, 'metat5_accounts', 'account_uid');
+  const includeAccountUid = accountUidKind !== 'missing';
+  const accountUidValue = accountUidKind === 'uuid' ? crypto.randomUUID() : accountRef;
+
+  const inserted = includeAccountUid
+    ? await client.query<MetaT5AccountRow>(
+        `INSERT INTO metat5_accounts (
+          account_uid, metat5_account_ref, user_id, connected_account_id, external_login_id,
+          account_type, wallet_bucket, currency, is_virtual, leverage, status,
+          allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.00, 0.00, 0.00, 0.00, 0)
+        RETURNING *`,
+        [
+          accountUidValue,
+          accountRef,
+          userId,
+          connectedRow.id,
+          String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
+          String(connectedRow.account_type || 'CFDs | Standard'),
+          bucket,
+          String(connectedRow.currency || 'USD').toUpperCase(),
+          Boolean(connectedRow.is_virtual),
+          leverage,
+          connectedRow.status === 'active' ? 'active' : 'frozen',
+        ]
+      )
+    : await client.query<MetaT5AccountRow>(
+        `INSERT INTO metat5_accounts (
+          metat5_account_ref, user_id, connected_account_id, external_login_id,
+          account_type, wallet_bucket, currency, is_virtual, leverage, status,
+          allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0.00, 0.00, 0.00, 0.00, 0)
+        RETURNING *`,
+        [
+          accountRef,
+          userId,
+          connectedRow.id,
+          String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
+          String(connectedRow.account_type || 'CFDs | Standard'),
+          bucket,
+          String(connectedRow.currency || 'USD').toUpperCase(),
+          Boolean(connectedRow.is_virtual),
+          leverage,
+          connectedRow.status === 'active' ? 'active' : 'frozen',
+        ]
+      );
+
+  invalidateMetaT5AccountCaches({ userId, accountRef });
 
   return {
     account: inserted.rows[0],
@@ -542,31 +648,44 @@ export async function resolveOrCreateMappingTx(
 }
 
 export async function listUserMetaT5Accounts(userId: number): Promise<SerializedMetaT5Account[]> {
-  const rows = await query<MetaT5AccountRow & { u_full_name: string }>(
+  const cached = userAccountsCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  const existing = userAccountsInFlight.get(userId);
+  if (existing) return existing;
+
+  const task = query<MetaT5AccountRow & { u_full_name: string }>(
     `SELECT m.*, u.full_name AS u_full_name
      FROM metat5_accounts m
      JOIN users u ON u.id = m.user_id
      WHERE m.user_id = $1
      ORDER BY m.is_virtual ASC, m.id ASC`,
     [userId]
-  );
-  return rows.map(serializeMetaT5Account);
+  )
+    .then((rows) => {
+      const serialized = rows.map(serializeMetaT5Account);
+      userAccountsCache.set(userId, { expiresAt: Date.now() + ACCOUNT_CACHE_TTL_MS, value: serialized });
+      return serialized;
+    })
+    .finally(() => {
+      userAccountsInFlight.delete(userId);
+    });
+
+  userAccountsInFlight.set(userId, task);
+  return task;
 }
 
-export async function getMetaT5AccountByRef(accountRef: string): Promise<{
-  account: SerializedMetaT5Account;
-  owner: {
-    userId: number;
-    email: string;
-    fullName: string;
-    country: string;
-    status: string;
-    emailVerified: boolean;
-    tradingSuspended: boolean;
-  };
-  balanceLockedByAdmin: boolean;
-}> {
-  const row = await queryOne<
+export async function getMetaT5AccountByRef(accountRef: string): Promise<AccountByRefResult> {
+  const key = String(accountRef || '').trim().toUpperCase();
+  const cached = accountByRefCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  const existing = accountByRefInFlight.get(key);
+  if (existing) return existing;
+
+  const task = queryOne<
     MetaT5AccountRow & {
       u_email: string;
       u_full_name: string;
@@ -585,24 +704,34 @@ export async function getMetaT5AccountByRef(accountRef: string): Promise<{
      JOIN users u ON u.id = m.user_id
      LEFT JOIN connected_accounts ca ON ca.id = m.connected_account_id
      WHERE m.metat5_account_ref = $1`,
-    [accountRef]
-  );
-  if (!row) {
-    throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
-  }
-  return {
-    account: serializeMetaT5Account(row),
-    owner: {
-      userId: Number(row.user_id),
-      email: row.u_email,
-      fullName: row.u_full_name,
-      country: row.u_country || 'Kenya',
-      status: row.u_status,
-      emailVerified: Boolean(row.u_email_verified),
-      tradingSuspended: Boolean(row.u_trading_suspended),
-    },
-    balanceLockedByAdmin: Boolean(row.ca_locked),
-  };
+    [key]
+  )
+    .then((row) => {
+      if (!row) {
+        throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
+      }
+      const result: AccountByRefResult = {
+        account: serializeMetaT5Account(row),
+        owner: {
+          userId: Number(row.user_id),
+          email: row.u_email,
+          fullName: row.u_full_name,
+          country: row.u_country || 'Kenya',
+          status: row.u_status,
+          emailVerified: Boolean(row.u_email_verified),
+          tradingSuspended: Boolean(row.u_trading_suspended),
+        },
+        balanceLockedByAdmin: Boolean(row.ca_locked),
+      };
+      accountByRefCache.set(key, { expiresAt: Date.now() + ACCOUNT_CACHE_TTL_MS, value: result });
+      return result;
+    })
+    .finally(() => {
+      accountByRefInFlight.delete(key);
+    });
+
+  accountByRefInFlight.set(key, task);
+  return task;
 }
 
 export async function issueMetaT5SsoTicket(params: {
@@ -669,23 +798,45 @@ export async function issueMetaT5SsoTicket(params: {
     const ticketId = generateUid('m5sso');
     const ttlSeconds = config.metat5.ssoTicketTtlSeconds;
 
-    const inserted = await client.query<{ expires_at: string }>(
-      `INSERT INTO metat5_sso_tickets (
-        ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref,
-        status, origin_ip, user_agent, expires_at
-      ) VALUES ($1, $2, $3, $4, $5, 'issued', $6, $7, NOW() + make_interval(secs => $8))
-      RETURNING expires_at`,
-      [
-        ticketId,
-        ticketHash,
-        params.userId,
-        account.id,
-        account.metat5_account_ref,
-        String(params.originIp || '').slice(0, 80),
-        String(params.userAgent || '').slice(0, 250),
-        ttlSeconds,
-      ]
-    );
+    const jti = crypto.randomUUID();
+    const ssoJtiKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'jti');
+    const inserted =
+      ssoJtiKind !== 'missing'
+        ? await client.query<{ expires_at: string }>(
+            `INSERT INTO metat5_sso_tickets (
+              jti, ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref,
+              status, origin_ip, user_agent, expires_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, 'issued', $7, $8, NOW() + make_interval(secs => $9))
+            RETURNING expires_at`,
+            [
+              jti,
+              ticketId,
+              ticketHash,
+              params.userId,
+              account.id,
+              account.metat5_account_ref,
+              String(params.originIp || '').slice(0, 80),
+              String(params.userAgent || '').slice(0, 250),
+              ttlSeconds,
+            ]
+          )
+        : await client.query<{ expires_at: string }>(
+            `INSERT INTO metat5_sso_tickets (
+              ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref,
+              status, origin_ip, user_agent, expires_at
+            ) VALUES ($1, $2, $3, $4, $5, 'issued', $6, $7, NOW() + make_interval(secs => $8))
+            RETURNING expires_at`,
+            [
+              ticketId,
+              ticketHash,
+              params.userId,
+              account.id,
+              account.metat5_account_ref,
+              String(params.originIp || '').slice(0, 80),
+              String(params.userAgent || '').slice(0, 250),
+              ttlSeconds,
+            ]
+          );
 
     const launchUrl = buildMetaT5LaunchUrl({
       baseUrl: config.metat5.baseUrl,
@@ -2110,6 +2261,8 @@ export async function syncMetaT5MarginAndEquity(params: {
       );
     }
 
+    invalidateMetaT5AccountCaches({ accountRef: account.metat5_account_ref, userId: Number(account.user_id) });
+
     return { status: 200, body: responseBody };
   });
 }
@@ -2510,6 +2663,8 @@ export async function updateMetaT5AccountStatus(params: {
       details: { previousStatus: account.status, nextStatus: params.status },
     });
 
+    invalidateMetaT5AccountCaches({ accountRef: account.metat5_account_ref, userId: Number(account.user_id) });
+
     return serializeMetaT5Account(updated.rows[0]);
   });
 }
@@ -2521,7 +2676,7 @@ export async function listLedgerEntries(params: {
   limit?: number;
   offset?: number;
 }) {
-  const limit = Math.min(200, Math.max(1, Math.trunc(params.limit || 50)));
+  const limit = Math.min(100, Math.max(1, Math.trunc(params.limit || 50)));
   const offset = Math.max(0, Math.trunc(params.offset || 0));
   const conds: string[] = [];
   const vals: unknown[] = [];
@@ -2846,6 +3001,7 @@ export async function verifyAndDebitAllocationInTx(
     );
   }
 
+  invalidateMetaT5AccountCaches({ userId: params.userId, accountRef: lastDebitedRef });
   return { ok: true, accountRef: lastDebitedRef };
 }
 
@@ -2989,5 +3145,6 @@ export async function syncAllocationInTx(
     );
   }
 
+  invalidateMetaT5AccountCaches({ userId: params.userId, accountRef: safeRef });
   return payload;
 }

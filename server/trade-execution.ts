@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { config } from './config.ts';
 import { query, queryOne, execute, addNotification, logSystemError, getCachedSetting } from './db.ts';
 import { decryptToken } from './crypto.ts';
 import { derivWs, derivRestRequest, OtpDerivClient, getActiveDerivAppId } from './deriv-client.ts';
@@ -3176,26 +3177,35 @@ async function evaluateMtmOrder(order: any, quotePrice: number): Promise<void> {
   }
 }
 
+let mtmStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let mtmSweepTimer: ReturnType<typeof setInterval> | null = null;
+
 export function startMtmPositionMonitor(): void {
-  // Initial one-time hydration after startup + recover any orphaned virtual digital orders
-  setTimeout(async () => {
-    await ensureOpenMtmCacheHydrated(true).catch(() => {});
-    try {
-      const staleVirtual = await query<{ id: number }>(
-        `SELECT id FROM virtual_orders
-         WHERE status = 'OPEN'
-           AND execution_mode = 'virtual'
-           AND contract_type NOT IN ('MULTUP','MULTDOWN','BUY','SELL','ACCU')
-           AND opened_at < NOW() - INTERVAL '8 seconds'
-         LIMIT 25`
-      );
-      for (const row of staleVirtual) {
-        settleVirtualDigitalOrder(Number(row.id)).catch(() => {});
+  if (mtmSweepTimer) return;
+
+  // Skip startup DB hydration when ENABLE_BACKGROUND_STRATEGY_ENGINE=false to avoid waking idle Neon DBs
+  if (config.enableBackgroundStrategyEngine) {
+    mtmStartupTimer = setTimeout(async () => {
+      mtmStartupTimer = null;
+      await ensureOpenMtmCacheHydrated(true).catch(() => {});
+      try {
+        const staleVirtual = await query<{ id: number }>(
+          `SELECT id FROM virtual_orders
+           WHERE status = 'OPEN'
+             AND execution_mode = 'virtual'
+             AND contract_type NOT IN ('MULTUP','MULTDOWN','BUY','SELL','ACCU')
+             AND opened_at < NOW() - INTERVAL '8 seconds'
+           LIMIT 25`
+        );
+        for (const row of staleVirtual) {
+          settleVirtualDigitalOrder(Number(row.id)).catch(() => {});
+        }
+      } catch {
+        // ignore while DB is waking up
       }
-    } catch {
-      // ignore while DB is waking up
-    }
-  }, 3000);
+    }, 3000);
+    mtmStartupTimer.unref?.();
+  }
 
   derivWs.onTick((tick) => {
     if (tick.source !== 'deriv_ws' && tick.source !== 'live_pulse') return;
@@ -3207,8 +3217,8 @@ export function startMtmPositionMonitor(): void {
     }
   });
 
-  // Periodic sweep guarantees MTM + SL/TP checks stay alive and rescues overdue virtual digital orders with zero idle DB queries
-  setInterval(async () => {
+  // Periodic sweep guarantees MTM + SL/TP checks stay alive for active in-memory orders without waking idle Neon DBs
+  mtmSweepTimer = setInterval(async () => {
     if (mtmSweepBusy) return;
     mtmSweepBusy = true;
     try {
@@ -3219,7 +3229,9 @@ export function startMtmPositionMonitor(): void {
           settleVirtualDigitalOrder(oid).catch(() => {});
         }
       }
-      await ensureOpenMtmCacheHydrated(false);
+      if (config.enableBackgroundStrategyEngine) {
+        await ensureOpenMtmCacheHydrated(false);
+      }
       if (openMtmOrdersCache.size === 0) return;
       for (const order of openMtmOrdersCache.values()) {
         await derivWs.ensureSymbolSubscribed(order.symbol);
@@ -3234,4 +3246,16 @@ export function startMtmPositionMonitor(): void {
       mtmSweepBusy = false;
     }
   }, 1500);
+  mtmSweepTimer.unref?.();
+}
+
+export function stopMtmPositionMonitor(): void {
+  if (mtmStartupTimer) {
+    clearTimeout(mtmStartupTimer);
+    mtmStartupTimer = null;
+  }
+  if (mtmSweepTimer) {
+    clearInterval(mtmSweepTimer);
+    mtmSweepTimer = null;
+  }
 }

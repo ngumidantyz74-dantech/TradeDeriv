@@ -65,11 +65,13 @@ export const CfdsHub: React.FC = () => {
     realServerRegion?: string;
     demoServerRegion?: string;
   } | null>(null);
+  const [wakingBroker, setWakingBroker] = useState(false);
   const launchingMetat5Ref = useRef(false);
 
   useEffect(() => {
     if (!user?.id) {
       setMetat5Config(null);
+      setWakingBroker(false);
       return;
     }
     let active = true;
@@ -79,9 +81,16 @@ export const CfdsHub: React.FC = () => {
       status?: string;
       terminalUrl?: string;
       broker?: { realServerRegion?: string; demoServerRegion?: string };
-    }>('/api/integrations/metat5/config')
+    }>('/api/integrations/metat5/config', {
+      retryOnColdStart: true,
+      maxRetries: 3,
+      onWaking: () => {
+        if (active) setWakingBroker(true);
+      },
+    })
       .then((res) => {
         if (!active) return;
+        setWakingBroker(false);
         const enabled = Boolean(res?.enabled && res?.terminalUrl);
         setMetat5Config({
           enabled,
@@ -93,6 +102,7 @@ export const CfdsHub: React.FC = () => {
       })
       .catch(() => {
         if (!active) return;
+        setWakingBroker(false);
         setMetat5Config({ enabled: false, terminalUrl: '', status: 'error' });
       });
     return () => {
@@ -111,7 +121,12 @@ export const CfdsHub: React.FC = () => {
           enabled?: boolean;
           terminalUrl?: string;
           broker?: { realServerRegion?: string; demoServerRegion?: string };
-        }>('/api/integrations/metat5/config').catch(() => null);
+        }>('/api/integrations/metat5/config', {
+          retryOnColdStart: true,
+          maxRetries: 3,
+          onWaking: () => setWakingBroker(true),
+        }).catch(() => null);
+        setWakingBroker(false);
         if (cfgRes) {
           const enabled = Boolean(cfgRes.enabled && cfgRes.terminalUrl);
           resolvedConfig = {
@@ -135,12 +150,19 @@ export const CfdsHub: React.FC = () => {
       }
       const res = await apiFetch<{ ok?: boolean; launchUrl?: string }>('/api/integrations/metat5/sso/tickets', {
         method: 'POST',
+        retryOnColdStart: true,
+        maxRetries: 3,
+        onWaking: () => {
+          setWakingBroker(true);
+          showToast('Waking broker service...', 'info');
+        },
         body: JSON.stringify({
           accountId: params.accountId && params.accountId > 0 ? params.accountId : undefined,
           isVirtual: accountMode === 'demo',
           preferredBucket: params.bucket,
         }),
       });
+      setWakingBroker(false);
       if (!res?.launchUrl) {
         throw new Error('METAT5 launch ticket was not returned.');
       }
@@ -151,6 +173,7 @@ export const CfdsHub: React.FC = () => {
       }
       window.location.assign(parsed.toString());
     } catch (err) {
+      setWakingBroker(false);
       showToast(err instanceof Error ? err.message : 'Unable to launch METAT5 terminal', 'error');
     } finally {
       launchingMetat5Ref.current = false;
@@ -513,13 +536,15 @@ export const CfdsHub: React.FC = () => {
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">METAT5 Terminal</span>
                   <span className="font-semibold">
-                    {metat5Config === null
-                      ? 'Checking…'
-                      : metat5Config.status === 'available'
-                        ? 'Available'
-                        : metat5Config.status === 'error'
-                          ? 'Status unavailable'
-                          : 'Unavailable (TradeDeriv fallback)'}
+                    {wakingBroker
+                      ? 'Waking broker service...'
+                      : metat5Config === null
+                        ? 'Checking…'
+                        : metat5Config.status === 'available'
+                          ? 'Available'
+                          : metat5Config.status === 'error'
+                            ? 'Status unavailable'
+                            : 'Unavailable (TradeDeriv fallback)'}
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-white/10">
@@ -533,13 +558,18 @@ export const CfdsHub: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={wakingBroker}
                 onClick={() => {
                   setDetailsModalOpen(false);
                   void launchCfdOrMetat5({ bucket: liveDetail.bucket, accountId: liveDetail.accountId });
                 }}
-                className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer"
+                className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] disabled:opacity-70 text-white font-semibold text-sm cursor-pointer"
               >
-                {metat5Config?.status === 'available' ? 'Open METAT5 Terminal' : 'Open Web Terminal'}
+                {wakingBroker
+                  ? 'Waking broker service...'
+                  : metat5Config?.status === 'available'
+                    ? 'Open METAT5 Terminal'
+                    : 'Open Web Terminal'}
               </button>
             </div>
           </div>

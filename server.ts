@@ -29,17 +29,19 @@ import {
   logSystemError,
   pruneStaleOperationalData,
   startLogRetentionScheduler,
+  stopLogRetentionScheduler,
+  closeDatabasePool,
   formatDatabaseErrorSummary,
   getDatabaseStats,
 } from './server/db.ts';
 import { derivWs } from './server/deriv-client.ts';
-import { startMtmPositionMonitor } from './server/trade-execution.ts';
+import { startMtmPositionMonitor, stopMtmPositionMonitor } from './server/trade-execution.ts';
 import { startDailyPnlEmailScheduler } from './server/daily-pnl-email.ts';
 import { restoreBotRunsOnStartup } from './server/bot-engine-service.ts';
 
 import authRoutes from './server/routes/auth.ts';
 import derivRoutes, { handleDerivOAuthCallback } from './server/routes/deriv.ts';
-import cashierRoutes, { startPendingWithdrawalScheduler } from './server/routes/cashier.ts';
+import cashierRoutes, { startPendingWithdrawalScheduler, stopPendingWithdrawalScheduler } from './server/routes/cashier.ts';
 import marketRoutes from './server/routes/market.ts';
 import ordersRoutes from './server/routes/orders.ts';
 import adminRoutes from './server/routes/admin.ts';
@@ -50,11 +52,13 @@ import {
   getActiveExposureSymbols,
   getBrokerEngineStats,
   startMetaT5BrokerMonitor,
+  stopMetaT5BrokerMonitor,
 } from './server/metat5/broker-engine.ts';
 import {
   createMetaT5BrokerWebSocketServer,
   getActiveMetaT5SubscribedSymbols,
   getMetaT5RealtimeStats,
+  shutdownMetaT5BrokerWebSocketServer,
 } from './server/metat5/realtime.ts';
 import {
   compressionAndBandwidthMiddleware,
@@ -74,31 +78,6 @@ import {
 import { getSessionRevokedBeforeEpoch, verifyActiveQuantumSession } from './server/rbac-device.ts';
 
 async function bootstrapServer() {
-  // Ensure database schema is ready; run optional bot recovery & log pruning independently so they cannot mask schema status or block auth
-  if (pool) {
-    ensureDatabaseSchema()
-      .catch((err) => {
-        console.error('[Startup] PostgreSQL schema initialization/validation error:', formatDatabaseErrorSummary(err));
-      })
-      .finally(() => {
-        restoreBotRunsOnStartup().catch((botErr) => {
-          console.warn('[Startup] Optional bot run recovery deferred:', formatDatabaseErrorSummary(botErr));
-        });
-        pruneStaleOperationalData(true).catch((pruneErr) => {
-          console.warn('[Startup] Optional log retention pruning deferred:', formatDatabaseErrorSummary(pruneErr));
-        });
-      });
-  } else {
-    console.warn('DATABASE_URL is not configured. Database-backed routes will return 503 until set.');
-  }
-
-  derivWs.startMarketFeed();
-  startMtmPositionMonitor();
-  startMetaT5BrokerMonitor();
-  startDailyPnlEmailScheduler();
-  startPendingWithdrawalScheduler();
-  startLogRetentionScheduler();
-
   const app = express();
   app.set('trust proxy', 1);
   const server = http.createServer(app);
@@ -529,10 +508,11 @@ async function bootstrapServer() {
   );
   app.use('/api/integrations/metat5', createSlidingRateLimiter(60 * 1000, 120, 'metat5_general'));
 
-  // Health & Public Settings
+  // Health & Public Settings (only wakes sleeping Neon DB when ?checkDb=1 or ?verbose=1 is requested)
   app.get('/api/health', async (req, res) => {
     const verbose = req.query.verbose === '1';
-    const database = await checkDatabaseHealth();
+    const allowWake = verbose || req.query.checkDb === '1';
+    const database = await checkDatabaseHealth(false, { allowWake });
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
@@ -1207,8 +1187,86 @@ async function bootstrapServer() {
     }
   });
 
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Shutdown] Received ${signal}, draining connections...`);
+
+    const forceExitTimer = setTimeout(() => {
+      console.warn('[Shutdown] Timed out after 8s; forcing exit.');
+      process.exit(1);
+    }, 8000);
+    forceExitTimer.unref?.();
+
+    clearInterval(wsHeartbeatInterval);
+    stopMetaT5BrokerMonitor();
+    stopMtmPositionMonitor();
+    stopPendingWithdrawalScheduler();
+    stopLogRetentionScheduler();
+    shutdownMetaT5BrokerWebSocketServer();
+    derivWs.stopMarketFeed();
+
+    for (const sock of wss.clients) {
+      try {
+        sock.terminate();
+      } catch {
+        // ignore WS terminate errors during shutdown
+      }
+    }
+    for (const sock of metat5Wss.clients) {
+      try {
+        sock.terminate();
+      } catch {
+        // ignore WS terminate errors during shutdown
+      }
+    }
+
+    server.close(async () => {
+      try {
+        await closeDatabasePool();
+      } catch {
+        // ignore pool close error during shutdown
+      }
+      clearTimeout(forceExitTimer);
+      console.log('[Shutdown] Clean exit complete.');
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+
   server.listen(config.port, '0.0.0.0', () => {
     console.log(`TradeDeriv server running on http://0.0.0.0:${config.port} (${config.nodeEnv})`);
+    // Defer all non-critical startup work until after port bind so Render port detection is instant
+    setImmediate(() => {
+      if (pool) {
+        ensureDatabaseSchema()
+          .catch((err) => {
+            console.error('[Startup] PostgreSQL schema initialization/validation error:', formatDatabaseErrorSummary(err));
+          })
+          .finally(() => {
+            if (config.enableBackgroundStrategyEngine) {
+              restoreBotRunsOnStartup().catch((botErr) => {
+                console.warn('[Startup] Optional bot run recovery deferred:', formatDatabaseErrorSummary(botErr));
+              });
+              pruneStaleOperationalData(true).catch((pruneErr) => {
+                console.warn('[Startup] Optional log retention pruning deferred:', formatDatabaseErrorSummary(pruneErr));
+              });
+            }
+          });
+      } else {
+        console.warn('DATABASE_URL is not configured. Database-backed routes will return 503 until set.');
+      }
+
+      derivWs.startMarketFeed();
+      startMtmPositionMonitor();
+      startMetaT5BrokerMonitor();
+      startDailyPnlEmailScheduler();
+      startPendingWithdrawalScheduler();
+      startLogRetentionScheduler();
+    });
   });
 }
 

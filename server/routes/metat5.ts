@@ -1,7 +1,15 @@
 import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { config } from '../config.ts';
-import { classifyDatabaseError, ensureDatabaseSchema, getCachedDatabaseHealth, getDatabaseStats, requireDb } from '../db.ts';
+import {
+  classifyDatabaseError,
+  ensureDatabaseSchema,
+  formatDatabaseErrorSummary,
+  getCachedDatabaseHealth,
+  getDatabaseStats,
+  getLastSchemaValidationReport,
+  requireDb,
+} from '../db.ts';
 import { derivWs } from '../deriv-client.ts';
 import { bandwidthMonitor, checkNotModified, computeWeakEtag, getActiveWsClientCount, getWsTopologyStats } from '../bandwidth-monitor.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
@@ -94,11 +102,31 @@ function sendMetaT5Error(res: Response, err: unknown): void {
     });
     return;
   }
-  console.error('[METAT5] Unexpected error:', err instanceof Error ? err.message : err);
-  res.status(500).json({
+  const dbInfo = classifyDatabaseError(err);
+  const summary = formatDatabaseErrorSummary(err);
+  console.error('[METAT5] Unexpected error:', {
+    pgCode: dbInfo.pgCode || null,
+    table: dbInfo.table || null,
+    column: dbInfo.column || null,
+    constraint: dbInfo.constraint || null,
+    classified: dbInfo.errorCode,
+    summary,
+  });
+  const status = dbInfo.httpStatus || 500;
+  const code =
+    dbInfo.httpStatus !== 500
+      ? dbInfo.errorCode
+      : dbInfo.pgCode
+        ? `PG_${dbInfo.pgCode}`
+        : 'INTERNAL_ERROR';
+  const message =
+    dbInfo.httpStatus !== 500
+      ? dbInfo.publicMessage
+      : 'Internal METAT5 integration error.';
+  res.status(status).json({
     ok: false,
-    error: 'Internal METAT5 integration error.',
-    code: 'INTERNAL_ERROR',
+    error: message,
+    code,
   });
 }
 
@@ -156,6 +184,7 @@ function buildPublicMetaT5Status() {
     },
     deriv: derivWs.getDiagnostics(false),
     database: getCachedDatabaseHealth(),
+    schemaValidation: getLastSchemaValidationReport(),
     dbStats: getDatabaseStats(),
     broker: getBrokerEngineStats(),
     realtime: getMetaT5RealtimeStats(),
@@ -171,18 +200,31 @@ function buildPublicMetaT5Status() {
 }
 
 // Public zero-DB readiness & integration contract status endpoints (no secrets, no DB queries)
-router.get(['/metat5/status', '/integrations/metat5/status'], (_req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.json(buildPublicMetaT5Status());
+router.get(['/metat5/status', '/integrations/metat5/status'], (req: Request, res: Response) => {
+  const payload = buildPublicMetaT5Status();
+  const { schemaValidation: _dupSchema, ...compactDbStats } = payload.dbStats as Record<string, unknown>;
+  const trimmedPayload = { ...payload, dbStats: compactDbStats };
+  const { timestamp: _ts, bandwidth: _bw, ...stable } = trimmedPayload;
+  const etag = computeWeakEtag(JSON.stringify(stable));
+  res.removeHeader('Pragma');
+  res.setHeader('Cache-Control', 'private, max-age=15, must-revalidate');
+  res.setHeader('ETag', etag);
+  if (checkNotModified(req, res, etag)) return;
+  res.json(trimmedPayload);
 });
 
-router.get(['/metat5/broker-info', '/integrations/metat5/broker-info'], (_req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=300');
-  res.json({
+router.get(['/metat5/broker-info', '/integrations/metat5/broker-info'], (req: Request, res: Response) => {
+  const payload = {
     ok: true,
     ...buildBrokerMetadata(),
     contractVersion: 'v2',
-  });
+  };
+  const etag = computeWeakEtag(JSON.stringify(payload));
+  res.removeHeader('Pragma');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('ETag', etag);
+  if (checkNotModified(req, res, etag)) return;
+  res.json(payload);
 });
 
 async function requireMetaT5ServiceAuth(
@@ -1490,7 +1532,7 @@ router.get(
       const deals = await listBrokerDeals({
         accountRef,
         userId: expectedUserId ?? undefined,
-        limit: Number(req.query.limit || 100),
+        limit: Number(req.query.limit || 50),
         offset: Number(req.query.offset || 0),
       });
       res.json({ ok: true, accountRef, deals });
@@ -1513,7 +1555,7 @@ router.get(
         accountRef,
         userId: expectedUserId ?? undefined,
         sinceSeq,
-        limit: Number(req.query.limit || 200),
+        limit: Number(req.query.limit || 100),
       });
       res.json({ ok: true, accountRef, sinceSeq, events });
     } catch (err) {

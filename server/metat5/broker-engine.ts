@@ -128,8 +128,22 @@ export interface SerializedBrokerDeal {
 export const brokerEventEmitter = new EventEmitter();
 brokerEventEmitter.setMaxListeners(50);
 
+const SNAPSHOT_CACHE_TTL_MS = 3_000;
+type BrokerSnapshotResult = Awaited<ReturnType<typeof getBrokerAccountSnapshotUncached>>;
+const snapshotCache = new Map<string, { expiresAt: number; value: BrokerSnapshotResult }>();
+const snapshotInFlight = new Map<string, Promise<BrokerSnapshotResult>>();
+
+export function invalidateBrokerSnapshotCache(accountRef?: string): void {
+  if (!accountRef) {
+    snapshotCache.clear();
+    return;
+  }
+  snapshotCache.delete(accountRef.toUpperCase());
+}
+
 function emitPostCommitEvents(events: PersistedBrokerEvent[]): void {
   for (const evt of events) {
+    invalidateBrokerSnapshotCache(evt.accountRef);
     brokerEventEmitter.emit('broker_event', evt);
   }
 }
@@ -471,6 +485,34 @@ function buildAccountSummaryPayload(
  * recent deals, margin metrics, and latest event sequence for WebSocket resync.
  */
 export async function getBrokerAccountSnapshot(accountRef: string, opts?: { userId?: number }) {
+  const key = String(accountRef || '').trim().toUpperCase();
+  const cached = snapshotCache.get(key);
+  let snapshot: BrokerSnapshotResult;
+  if (cached && cached.expiresAt > Date.now()) {
+    snapshot = cached.value;
+  } else {
+    let task = snapshotInFlight.get(key);
+    if (!task) {
+      task = getBrokerAccountSnapshotUncached(key)
+        .then((val) => {
+          snapshotCache.set(key, { expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS, value: val });
+          return val;
+        })
+        .finally(() => {
+          snapshotInFlight.delete(key);
+        });
+      snapshotInFlight.set(key, task);
+    }
+    snapshot = await task;
+  }
+
+  if (opts?.userId !== undefined && Number(snapshot.account.externalUserId) !== opts.userId) {
+    throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
+  }
+  return snapshot;
+}
+
+async function getBrokerAccountSnapshotUncached(accountRef: string) {
   const acctRow = await queryOne<MetaT5AccountRow & { u_full_name?: string | null }>(
     `SELECT m.*, u.full_name AS u_full_name
      FROM metat5_accounts m
@@ -480,9 +522,6 @@ export async function getBrokerAccountSnapshot(accountRef: string, opts?: { user
   );
   if (!acctRow) {
     throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
-  }
-  if (opts?.userId !== undefined && Number(acctRow.user_id) !== opts.userId) {
-    throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
   }
 
   const [positionsRows, ordersRows, dealsRows, maxSeqRow] = await Promise.all([
@@ -2252,7 +2291,7 @@ export async function listBrokerDeals(params: {
   if (params.userId !== undefined && Number(acct.user_id) !== params.userId) {
     throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
   }
-  const limit = Math.min(200, Math.max(1, Math.trunc(params.limit || 100)));
+  const limit = Math.min(100, Math.max(1, Math.trunc(params.limit || 50)));
   const offset = Math.max(0, Math.trunc(params.offset || 0));
   const rows = await query<any>(
     'SELECT * FROM metat5_deals WHERE metat5_account_ref = $1 ORDER BY id DESC LIMIT $2 OFFSET $3',
@@ -2275,7 +2314,7 @@ export async function listBrokerEvents(params: {
     throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
   }
   const sinceSeq = Math.max(0, Math.trunc(params.sinceSeq || 0));
-  const limit = Math.min(500, Math.max(1, Math.trunc(params.limit || 200)));
+  const limit = Math.min(200, Math.max(1, Math.trunc(params.limit || 100)));
   const rows = await query<any>(
     `SELECT event_seq, event_uid, metat5_account_ref, account_seq, user_id, event_type, payload_json, created_at
      FROM metat5_broker_events
@@ -2296,6 +2335,7 @@ export async function listBrokerEvents(params: {
   }));
 }
 
+let brokerStartupTimeout: ReturnType<typeof setTimeout> | null = null;
 let brokerMonitorTimer: ReturnType<typeof setInterval> | null = null;
 let brokerSwapTimer: ReturnType<typeof setInterval> | null = null;
 let monitorRunning = false;
@@ -2350,10 +2390,14 @@ async function refreshExposureHintFromDb(): Promise<void> {
 export function startMetaT5BrokerMonitor(): void {
   if (brokerMonitorTimer) return;
 
-  // Single non-blocking startup check for active open exposure (never runs a repeating idle loop)
-  setTimeout(() => {
-    refreshExposureHintFromDb().catch(() => {});
-  }, 5000).unref?.();
+  // Respect ENABLE_BACKGROUND_STRATEGY_ENGINE=false to avoid waking idle Neon DBs on startup
+  if (config.enableBackgroundStrategyEngine) {
+    brokerStartupTimeout = setTimeout(() => {
+      brokerStartupTimeout = null;
+      refreshExposureHintFromDb().catch(() => {});
+    }, 5000);
+    brokerStartupTimeout.unref?.();
+  }
 
   // Demand-driven risk/SL/TP/pending-order sweep every 5s ONLY when active exposure exists
   brokerMonitorTimer = setInterval(() => {
@@ -2393,6 +2437,10 @@ export function startMetaT5BrokerMonitor(): void {
 }
 
 export function stopMetaT5BrokerMonitor(): void {
+  if (brokerStartupTimeout) {
+    clearTimeout(brokerStartupTimeout);
+    brokerStartupTimeout = null;
+  }
   if (brokerMonitorTimer) {
     clearInterval(brokerMonitorTimer);
     brokerMonitorTimer = null;

@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 8);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 9);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -1112,6 +1112,131 @@ async function main() {
     } finally {
       await pgLegacy.close();
       fs.rmSync(tmpLegacy, { recursive: true, force: true });
+    }
+  });
+
+  await test('009 repairs legacy NOT NULL account_uid and jti columns (text variant, idempotent)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp009Text = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig009-text-'));
+    const pg009 = new PGlite(tmp009Text);
+    try {
+      await pg009.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          account_uid TEXT NOT NULL,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id)
+        );
+        CREATE TABLE metat5_sso_tickets (
+          id BIGSERIAL PRIMARY KEY,
+          jti TEXT NOT NULL,
+          ticket_id TEXT NOT NULL UNIQUE,
+          ticket_hash TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT NOT NULL
+        );
+        INSERT INTO users (email) VALUES ('mig009.text@example.com');
+        INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id)
+          VALUES ('LEGACY_UID_1', 'MT5A_LEGACY000001', 1);
+        INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id)
+          VALUES ('', 'MT5A_BLANKUID0002', 1);
+        INSERT INTO metat5_sso_tickets (jti, ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+          VALUES ('', 'm5sso_blank_1', 'hash_blank_1', 1, 1, 'MT5A_LEGACY000001');
+      `);
+
+      const mig009Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '009_metat5_legacy_account_uid_jti_repair.sql'),
+        'utf8'
+      );
+      await pg009.exec(mig009Sql);
+      // Re-run to verify idempotency
+      await pg009.exec(mig009Sql);
+
+      // Existing non-empty value preserved; blank value deterministically backfilled
+      const accts = await pg009.query<{ metat5_account_ref: string; account_uid: string }>(
+        `SELECT metat5_account_ref, account_uid FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(accts.rows[0].account_uid, 'LEGACY_UID_1');
+      assert.equal(accts.rows[1].account_uid, 'MT5A_BLANKUID0002');
+
+      // Blank jti backfilled with non-empty value
+      const tickets = await pg009.query<{ ticket_id: string; jti: string }>(
+        `SELECT ticket_id, jti FROM metat5_sso_tickets WHERE ticket_id = 'm5sso_blank_1'`
+      );
+      assert.ok(tickets.rows[0].jti.trim().length > 0);
+
+      // INSERT omitting account_uid and jti must now succeed via DEFAULT safeguards
+      const insAcct = await pg009.query<{ account_uid: string }>(
+        `INSERT INTO metat5_accounts (metat5_account_ref, user_id) VALUES ('MT5A_OMITTED00003', 1) RETURNING account_uid`
+      );
+      assert.ok(insAcct.rows[0].account_uid.trim().length > 0);
+
+      const insTicket = await pg009.query<{ jti: string }>(
+        `INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+         VALUES ('m5sso_omitted_2', 'hash_omitted_2', 1, 1, 'MT5A_LEGACY000001') RETURNING jti`
+      );
+      assert.ok(insTicket.rows[0].jti.trim().length > 0);
+
+      const migRow = await pg009.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '009_metat5_legacy_account_uid_jti_repair.sql'`
+      );
+      assert.equal(migRow.rows.length, 1);
+    } finally {
+      await pg009.close();
+      fs.rmSync(tmp009Text, { recursive: true, force: true });
+    }
+  });
+
+  await test('009 repairs legacy NOT NULL account_uid and jti columns (uuid variant)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp009Uuid = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig009-uuid-'));
+    const pg009 = new PGlite(tmp009Uuid);
+    try {
+      await pg009.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          account_uid UUID NOT NULL,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id)
+        );
+        CREATE TABLE metat5_sso_tickets (
+          id BIGSERIAL PRIMARY KEY,
+          jti UUID NOT NULL,
+          ticket_id TEXT NOT NULL UNIQUE,
+          ticket_hash TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT NOT NULL
+        );
+        INSERT INTO users (email) VALUES ('mig009.uuid@example.com');
+      `);
+
+      const mig009Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '009_metat5_legacy_account_uid_jti_repair.sql'),
+        'utf8'
+      );
+      await pg009.exec(mig009Sql);
+
+      // INSERT omitting uuid account_uid and jti succeeds via gen_random_uuid() default
+      const insAcct = await pg009.query<{ id: number; account_uid: string }>(
+        `INSERT INTO metat5_accounts (metat5_account_ref, user_id) VALUES ('MT5A_UUIDTEST0001', 1) RETURNING id, account_uid`
+      );
+      assert.match(insAcct.rows[0].account_uid, /^[0-9a-f-]{36}$/i);
+
+      const insTicket = await pg009.query<{ jti: string }>(
+        `INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+         VALUES ('m5sso_uuid_1', 'hash_uuid_1', 1, $1, 'MT5A_UUIDTEST0001') RETURNING jti`,
+        [insAcct.rows[0].id]
+      );
+      assert.match(insTicket.rows[0].jti, /^[0-9a-f-]{36}$/i);
+    } finally {
+      await pg009.close();
+      fs.rmSync(tmp009Uuid, { recursive: true, force: true });
     }
   });
 

@@ -147,7 +147,7 @@ const isPooledEndpoint = nonLocalDb && /-pooler\./i.test(config.databaseUrl);
 const directMigrationUrl = (process.env.DATABASE_URL_DIRECT || '').trim();
 let usingEmbeddedPglite = false;
 
-const defaultPoolMax = nonLocalDb ? 4 : 10;
+const defaultPoolMax = nonLocalDb ? 5 : 10;
 const configuredMax = Number(process.env.PG_POOL_MAX || defaultPoolMax);
 const resolvedPoolMax = Math.min(
   10,
@@ -383,6 +383,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '006_schema_compat_status_repair.sql', group: 'core', required: true },
   { version: '007_metat5_sso_tickets_id_repair.sql', group: 'broker', required: true },
   { version: '008_metat5_account_ref_and_transfer_audit.sql', group: 'broker', required: true },
+  { version: '009_metat5_legacy_account_uid_jti_repair.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {
@@ -560,6 +561,7 @@ const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
     table: 'metat5_accounts',
     columns: {
       id: ['integer'],
+      account_uid: ['text', 'character varying', 'uuid'],
       metat5_account_ref: ['text', 'character varying'],
       user_id: ['integer'],
       status: ['text', 'character varying'],
@@ -574,6 +576,7 @@ const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
     table: 'metat5_sso_tickets',
     columns: {
       id: ['integer'],
+      jti: ['text', 'character varying', 'uuid'],
       ticket_id: ['text', 'character varying'],
       ticket_hash: ['text', 'character varying'],
       status: ['text', 'character varying'],
@@ -2730,11 +2733,15 @@ export function getCachedDatabaseHealth() {
   return lastHealthCheckResult;
 }
 
-export async function checkDatabaseHealth(force = false): Promise<{
+export async function checkDatabaseHealth(
+  force = false,
+  opts?: { allowWake?: boolean }
+): Promise<{
   ok: boolean;
   configured: boolean;
   connected: boolean;
   latencyMs: number;
+  skippedWake?: boolean;
   schemaReady?: boolean;
   coreSchemaReady?: boolean;
   brokerSchemaReady?: boolean;
@@ -2747,6 +2754,28 @@ export async function checkDatabaseHealth(force = false): Promise<{
   }
   if (!force && lastHealthCheckResult && Date.now() - lastHealthCheckAt < 60_000) {
     return lastHealthCheckResult;
+  }
+  // On Render/Neon liveness probes, avoid waking a sleeping Neon compute instance unless explicitly requested
+  // or already initialized/active.
+  const allowWake = opts?.allowWake ?? force;
+  if (!allowWake && isNeonDb && !schemaReady) {
+    return {
+      ok: !lastSchemaErrorObj && !lastCoreSchemaErrorObj,
+      configured: true,
+      connected: Boolean(lastHealthCheckResult?.connected),
+      latencyMs: 0,
+      skippedWake: true,
+      schemaReady,
+      coreSchemaReady,
+      brokerSchemaReady,
+      isNeon: isNeonDb,
+      isPooled: isPooledEndpoint,
+      ...(lastSchemaErrorObj
+        ? { errorCode: classifyDatabaseError(lastSchemaErrorObj).errorCode }
+        : lastBrokerSchemaErrorObj
+          ? { errorCode: classifyDatabaseError(lastBrokerSchemaErrorObj).errorCode }
+          : {}),
+    };
   }
   const t0 = Date.now();
   try {
@@ -3090,14 +3119,38 @@ export async function pruneStaleOperationalData(force = false): Promise<{ pruned
   return { prunedRows };
 }
 
+let logRetentionTimer: ReturnType<typeof setInterval> | null = null;
+
 export function startLogRetentionScheduler(): void {
   if (logRetentionSchedulerStarted || !pool) return;
+  if (isNeonDb && !config.enableBackgroundStrategyEngine) {
+    // Avoid waking sleeping Neon compute every 30 minutes when idle
+    return;
+  }
   logRetentionSchedulerStarted = true;
 
-  const timer = setInterval(() => {
+  logRetentionTimer = setInterval(() => {
     pruneStaleOperationalData().catch(() => {});
   }, PRUNE_INTERVAL_MS);
-  if (typeof timer.unref === 'function') timer.unref();
+  if (typeof logRetentionTimer.unref === 'function') logRetentionTimer.unref();
+}
+
+export function stopLogRetentionScheduler(): void {
+  if (logRetentionTimer) {
+    clearInterval(logRetentionTimer);
+    logRetentionTimer = null;
+  }
+  logRetentionSchedulerStarted = false;
+}
+
+export async function closeDatabasePool(): Promise<void> {
+  stopLogRetentionScheduler();
+  if (!pool) return;
+  try {
+    await pool.end();
+  } catch (err) {
+    console.warn('[DB] Error closing database pool:', formatDatabaseErrorSummary(err));
+  }
 }
 
 export async function executeFreshStartDataWipe(
