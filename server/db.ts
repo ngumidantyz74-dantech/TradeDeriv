@@ -384,6 +384,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '007_metat5_sso_tickets_id_repair.sql', group: 'broker', required: true },
   { version: '008_metat5_account_ref_and_transfer_audit.sql', group: 'broker', required: true },
   { version: '009_metat5_legacy_account_uid_jti_repair.sql', group: 'broker', required: true },
+  { version: '010_metat5_sso_tickets_code_hash_repair.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {
@@ -702,31 +703,30 @@ export async function validateDatabaseSchema(
     : REQUIRED_SCHEMA_EXPECTATIONS;
   const tableNames = Array.from(new Set(expectations.map((e) => e.table)));
 
-  const [tablesRes, colsRes, constraintsRes, indexesRes] = await Promise.all([
-    executor.query<{ table_name: string }>(
-      `SELECT table_name FROM information_schema.tables
-       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-      [tableNames]
-    ),
-    executor.query<{ table_name: string; column_name: string; data_type: string }>(
-      `SELECT table_name, column_name, data_type FROM information_schema.columns
-       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-      [tableNames]
-    ),
-    executor.query<{ table_name: string; conname: string }>(
-      `SELECT rel.relname AS table_name, con.conname
-       FROM pg_constraint con
-       JOIN pg_class rel ON rel.oid = con.conrelid
-       JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-       WHERE nsp.nspname = current_schema() AND rel.relname = ANY($1::text[])`,
-      [tableNames]
-    ),
-    executor.query<{ tablename: string; indexname: string }>(
-      `SELECT tablename, indexname FROM pg_indexes
-       WHERE schemaname = current_schema() AND tablename = ANY($1::text[])`,
-      [tableNames]
-    ),
-  ]);
+  // Execute sequentially so passing a single PoolClient never triggers pg's overlapping query warning
+  const tablesRes = await executor.query<{ table_name: string }>(
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+    [tableNames]
+  );
+  const colsRes = await executor.query<{ table_name: string; column_name: string; data_type: string }>(
+    `SELECT table_name, column_name, data_type FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+    [tableNames]
+  );
+  const constraintsRes = await executor.query<{ table_name: string; conname: string }>(
+    `SELECT rel.relname AS table_name, con.conname
+     FROM pg_constraint con
+     JOIN pg_class rel ON rel.oid = con.conrelid
+     JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+     WHERE nsp.nspname = current_schema() AND rel.relname = ANY($1::text[])`,
+    [tableNames]
+  );
+  const indexesRes = await executor.query<{ tablename: string; indexname: string }>(
+    `SELECT tablename, indexname FROM pg_indexes
+     WHERE schemaname = current_schema() AND tablename = ANY($1::text[])`,
+    [tableNames]
+  );
 
   const presentTables = new Set(tablesRes.rows.map((r) => r.table_name));
   const columnTypeMap = new Map<string, string>();

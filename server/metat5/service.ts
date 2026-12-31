@@ -39,19 +39,27 @@ export function registerBrokerEventPublisher(fn: BrokerEventPublisher): void {
 type LegacyColumnKind = 'uuid' | 'text' | 'missing';
 let cachedAccountUidKind: LegacyColumnKind | null = null;
 let cachedSsoJtiKind: LegacyColumnKind | null = null;
+let cachedSsoCodeHashKind: LegacyColumnKind | null = null;
 
 async function resolveLegacyColumnKind(
   client: PoolClient,
   tableName: 'metat5_accounts' | 'metat5_sso_tickets',
-  columnName: 'account_uid' | 'jti'
+  columnName: 'account_uid' | 'jti' | 'code_hash'
 ): Promise<LegacyColumnKind> {
-  if (tableName === 'metat5_accounts' && cachedAccountUidKind) return cachedAccountUidKind;
-  if (tableName === 'metat5_sso_tickets' && cachedSsoJtiKind) return cachedSsoJtiKind;
+  if (tableName === 'metat5_accounts' && columnName === 'account_uid' && cachedAccountUidKind) {
+    return cachedAccountUidKind;
+  }
+  if (tableName === 'metat5_sso_tickets' && columnName === 'jti' && cachedSsoJtiKind) {
+    return cachedSsoJtiKind;
+  }
+  if (tableName === 'metat5_sso_tickets' && columnName === 'code_hash' && cachedSsoCodeHashKind) {
+    return cachedSsoCodeHashKind;
+  }
 
   const res = await client.query<{ data_type: string }>(
     `SELECT data_type
        FROM information_schema.columns
-      WHERE table_schema = 'public'
+      WHERE table_schema = current_schema()
         AND table_name = $1
         AND column_name = $2
       LIMIT 1`,
@@ -59,8 +67,9 @@ async function resolveLegacyColumnKind(
   );
   const dt = String(res.rows[0]?.data_type || '').toLowerCase();
   const kind: LegacyColumnKind = !dt ? 'missing' : dt === 'uuid' ? 'uuid' : 'text';
-  if (tableName === 'metat5_accounts') cachedAccountUidKind = kind;
-  else cachedSsoJtiKind = kind;
+  if (tableName === 'metat5_accounts' && columnName === 'account_uid') cachedAccountUidKind = kind;
+  else if (tableName === 'metat5_sso_tickets' && columnName === 'jti') cachedSsoJtiKind = kind;
+  else if (tableName === 'metat5_sso_tickets' && columnName === 'code_hash') cachedSsoCodeHashKind = kind;
   return kind;
 }
 
@@ -800,43 +809,48 @@ export async function issueMetaT5SsoTicket(params: {
 
     const jti = crypto.randomUUID();
     const ssoJtiKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'jti');
-    const inserted =
-      ssoJtiKind !== 'missing'
-        ? await client.query<{ expires_at: string }>(
-            `INSERT INTO metat5_sso_tickets (
-              jti, ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref,
-              status, origin_ip, user_agent, expires_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, 'issued', $7, $8, NOW() + make_interval(secs => $9))
-            RETURNING expires_at`,
-            [
-              jti,
-              ticketId,
-              ticketHash,
-              params.userId,
-              account.id,
-              account.metat5_account_ref,
-              String(params.originIp || '').slice(0, 80),
-              String(params.userAgent || '').slice(0, 250),
-              ttlSeconds,
-            ]
-          )
-        : await client.query<{ expires_at: string }>(
-            `INSERT INTO metat5_sso_tickets (
-              ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref,
-              status, origin_ip, user_agent, expires_at
-            ) VALUES ($1, $2, $3, $4, $5, 'issued', $6, $7, NOW() + make_interval(secs => $8))
-            RETURNING expires_at`,
-            [
-              ticketId,
-              ticketHash,
-              params.userId,
-              account.id,
-              account.metat5_account_ref,
-              String(params.originIp || '').slice(0, 80),
-              String(params.userAgent || '').slice(0, 250),
-              ttlSeconds,
-            ]
-          );
+    const ssoCodeHashKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'code_hash');
+
+    const insertCols: string[] = [];
+    const insertVals: unknown[] = [];
+    if (ssoJtiKind !== 'missing') {
+      insertCols.push('jti');
+      insertVals.push(jti);
+    }
+    if (ssoCodeHashKind !== 'missing') {
+      insertCols.push('code_hash');
+      insertVals.push(ticketHash);
+    }
+    insertCols.push(
+      'ticket_id',
+      'ticket_hash',
+      'user_id',
+      'metat5_account_id',
+      'metat5_account_ref',
+      'status',
+      'origin_ip',
+      'user_agent'
+    );
+    insertVals.push(
+      ticketId,
+      ticketHash,
+      params.userId,
+      account.id,
+      account.metat5_account_ref,
+      'issued',
+      String(params.originIp || '').slice(0, 80),
+      String(params.userAgent || '').slice(0, 250)
+    );
+    const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(', ');
+    const ttlParamIdx = insertVals.length + 1;
+    insertVals.push(ttlSeconds);
+
+    const inserted = await client.query<{ expires_at: string }>(
+      `INSERT INTO metat5_sso_tickets (${insertCols.join(', ')}, expires_at)
+       VALUES (${placeholders}, NOW() + make_interval(secs => $${ttlParamIdx}))
+       RETURNING expires_at`,
+      insertVals
+    );
 
     const launchUrl = buildMetaT5LaunchUrl({
       baseUrl: config.metat5.baseUrl,

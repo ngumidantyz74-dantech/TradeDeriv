@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 9);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 10);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -1237,6 +1237,108 @@ async function main() {
     } finally {
       await pg009.close();
       fs.rmSync(tmp009Uuid, { recursive: true, force: true });
+    }
+  });
+
+  await test('010 repairs legacy NOT NULL code_hash, jti default, and unused NOT NULL columns on metat5_sso_tickets (idempotent)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp010 = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig010-'));
+    const pg010 = new PGlite(tmp010);
+    try {
+      await pg010.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          account_uid TEXT NOT NULL,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id)
+        );
+        CREATE TABLE metat5_sso_tickets (
+          id BIGSERIAL PRIMARY KEY,
+          jti TEXT NOT NULL,
+          code_hash TEXT NOT NULL,
+          legacy_unused_col TEXT NOT NULL,
+          ticket_id TEXT NOT NULL UNIQUE,
+          ticket_hash TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT NOT NULL
+        );
+        INSERT INTO users (email) VALUES ('mig010@example.com');
+        INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id)
+          VALUES ('MT5A_MIG010000001', 'MT5A_MIG010000001', 1);
+        INSERT INTO metat5_sso_tickets (jti, code_hash, legacy_unused_col, ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+          VALUES
+            ('11111111-1111-4111-8111-111111111111', 'existing_code_hash_1', 'keep_me', 'm5sso_existing_1', 'ticket_hash_1', 1, 1, 'MT5A_MIG010000001'),
+            ('22222222-2222-4222-8222-222222222222', '', 'keep_me_2', 'm5sso_blank_2', 'ticket_hash_2', 1, 1, 'MT5A_MIG010000001');
+      `);
+
+      const mig010Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '010_metat5_sso_tickets_code_hash_repair.sql'),
+        'utf8'
+      );
+      await pg010.exec(mig010Sql);
+      // Re-run to verify idempotency
+      await pg010.exec(mig010Sql);
+
+      // Existing non-empty code_hash preserved; blank code_hash backfilled from ticket_hash
+      const rows = await pg010.query<{ ticket_id: string; code_hash: string }>(
+        `SELECT ticket_id, code_hash FROM metat5_sso_tickets ORDER BY id ASC`
+      );
+      assert.equal(rows.rows[0].code_hash, 'existing_code_hash_1');
+      assert.equal(rows.rows[1].code_hash, 'ticket_hash_2');
+
+      // Insert explicitly setting code_hash = ticketHash (omitting legacy_unused_col & jti) must succeed
+      const ins1 = await pg010.query<{ jti: string; code_hash: string }>(
+        `INSERT INTO metat5_sso_tickets (code_hash, ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+         VALUES ('sha256_new_ticket_3', 'm5sso_new_3', 'sha256_new_ticket_3', 1, 1, 'MT5A_MIG010000001')
+         RETURNING jti, code_hash`
+      );
+      assert.ok(ins1.rows[0].jti.trim().length > 0);
+      assert.equal(ins1.rows[0].code_hash, 'sha256_new_ticket_3');
+
+      // Insert omitting code_hash, jti, and legacy_unused_col must also never throw 23502
+      const ins2 = await pg010.query<{ jti: string; code_hash: string | null }>(
+        `INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref)
+         VALUES ('m5sso_new_4', 'sha256_new_ticket_4', 1, 1, 'MT5A_MIG010000001')
+         RETURNING jti, code_hash`
+      );
+      assert.ok(ins2.rows[0].jti.trim().length > 0);
+
+      const migRow = await pg010.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '010_metat5_sso_tickets_code_hash_repair.sql'`
+      );
+      assert.equal(migRow.rows.length, 1);
+    } finally {
+      await pg010.close();
+      fs.rmSync(tmp010, { recursive: true, force: true });
+    }
+  });
+
+  await test('validateDatabaseSchema executes catalog queries sequentially on a single PoolClient', async () => {
+    const client = await pool.connect();
+    try {
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      const origQuery = client.query.bind(client);
+      const wrappedClient = {
+        query: async (...args: any[]) => {
+          inFlight++;
+          if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+          try {
+            return await (origQuery as any)(...args);
+          } finally {
+            inFlight--;
+          }
+        },
+      } as any;
+
+      const report = await db.validateDatabaseSchema(wrappedClient, 'broker');
+      assert.equal(maxConcurrent, 1, `Expected sequential PoolClient queries, saw maxConcurrent=${maxConcurrent}`);
+      assert.equal(report.brokerOk, true);
+    } finally {
+      client.release();
     }
   });
 
