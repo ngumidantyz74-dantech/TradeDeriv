@@ -149,6 +149,7 @@ if (resolvedIsProduction) {
   const rawMt5LegacyTtl = (process.env.METAT5_SSO_TICKET_TTL_SEC || '').trim();
   const rawMt5CanonicalTtl = (process.env.METAT5_SSO_TICKET_TTL_SECONDS || '').trim();
   const rawMt5SsoSecret = (process.env.METAT5_SSO_SHARED_SECRET || '').trim();
+  const rawTradeDerivS2sSecret = (process.env.TRADE_DERIV_S2S_SECRET || '').trim();
 
   if (rawMt5LegacyUrl && !rawMt5Base) {
     console.warn(
@@ -168,6 +169,11 @@ if (resolvedIsProduction) {
   if (rawMt5Hmac && rawMt5SsoSecret && rawMt5Hmac === rawMt5SsoSecret) {
     console.warn(
       '[METAT5 CONFIG] METAT5_HMAC_SECRET and legacy METAT5_SSO_SHARED_SECRET share the same value. Keep distinct secrets separated.'
+    );
+  }
+  if (rawMt5Hmac && rawTradeDerivS2sSecret && rawMt5Hmac === rawTradeDerivS2sSecret) {
+    console.warn(
+      '[METAT5 CONFIG] METAT5_HMAC_SECRET and TRADE_DERIV_S2S_SECRET must have distinct values. Rotate one secret in Render environment settings.'
     );
   }
 }
@@ -305,6 +311,8 @@ export const config = {
     brokerCompanyName: (process.env.BROKER_COMPANY_NAME || 'DERIV SVG LLC').trim() || 'DERIV SVG LLC',
     realServerName: (process.env.BROKER_REAL_SERVER || 'Deriv-Server-02').trim() || 'Deriv-Server-02',
     demoServerName: (process.env.BROKER_DEMO_SERVER || 'Deriv-Demo').trim() || 'Deriv-Demo',
+    realServerRegion: (process.env.BROKER_REAL_SERVER_REGION || process.env.BROKER_SERVER_REGION || 'SVG').trim() || 'SVG',
+    demoServerRegion: (process.env.BROKER_DEMO_SERVER_REGION || process.env.BROKER_SERVER_REGION || 'SVG').trim() || 'SVG',
     get enabled(): boolean {
       return Boolean(
         (process.env.METAT5_BASE_URL || '').trim() &&

@@ -22,12 +22,12 @@ BEGIN
 
   -- Backfill only rows with NULL or blank metat5_account_ref using deterministic unique MT5A_<16-HEX>
   FOR rec IN
-    SELECT id, user_id, connected_account_id
+    SELECT id, user_id
     FROM metat5_accounts
     WHERE metat5_account_ref IS NULL OR BTRIM(metat5_account_ref) = ''
     ORDER BY id ASC
   LOOP
-    candidate_hash := UPPER(SUBSTRING(MD5('metat5_ref:' || rec.id::text || ':' || rec.user_id::text || ':' || COALESCE(rec.connected_account_id::text, '0')), 1, 16));
+    candidate_hash := UPPER(SUBSTRING(MD5('metat5_ref:' || rec.id::text || ':' || rec.user_id::text), 1, 16));
     new_ref := 'MT5A_' || candidate_hash;
     -- Resolve any theoretical hash collision deterministically
     WHILE EXISTS (SELECT 1 FROM metat5_accounts WHERE metat5_account_ref = new_ref) LOOP
@@ -80,56 +80,51 @@ BEGIN
 END $$;
 
 -- 2. Backfill any NULL/blank metat5_account_ref in child tables strictly from metat5_account_id
---    (Never guesses or associates with another customer's account.)
+--    when that column exists (dynamic EXECUTE avoids 42703 on legacy production tables that omit
+--    metat5_account_id). Never guesses or associates with another customer's account.
 DO $$
 DECLARE
-  has_ledger_null BOOLEAN := FALSE;
+  child_tbl TEXT;
+  child_tables TEXT[] := ARRAY[
+    'metat5_sso_tickets',
+    'metat5_reconciliations',
+    'metat5_orders',
+    'metat5_positions',
+    'metat5_ledger_entries'
+  ];
+  has_acct_id BOOLEAN := FALSE;
+  has_null_ref BOOLEAN := FALSE;
   has_ledger_trg BOOLEAN := FALSE;
 BEGIN
-  IF to_regclass(format('%I.%I', current_schema(), 'metat5_sso_tickets')) IS NOT NULL THEN
-    ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
-    UPDATE metat5_sso_tickets t
-    SET metat5_account_ref = a.metat5_account_ref
-    FROM metat5_accounts a
-    WHERE t.metat5_account_id = a.id
-      AND (t.metat5_account_ref IS NULL OR BTRIM(t.metat5_account_ref) = '');
-  END IF;
+  FOREACH child_tbl IN ARRAY child_tables LOOP
+    IF to_regclass(format('%I.%I', current_schema(), child_tbl)) IS NULL THEN
+      CONTINUE;
+    END IF;
 
-  IF to_regclass(format('%I.%I', current_schema(), 'metat5_reconciliations')) IS NOT NULL THEN
-    ALTER TABLE metat5_reconciliations ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
-    UPDATE metat5_reconciliations r
-    SET metat5_account_ref = a.metat5_account_ref
-    FROM metat5_accounts a
-    WHERE r.metat5_account_id = a.id
-      AND (r.metat5_account_ref IS NULL OR BTRIM(r.metat5_account_ref) = '');
-  END IF;
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT', child_tbl);
 
-  IF to_regclass(format('%I.%I', current_schema(), 'metat5_orders')) IS NOT NULL THEN
-    ALTER TABLE metat5_orders ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
-    UPDATE metat5_orders o
-    SET metat5_account_ref = a.metat5_account_ref
-    FROM metat5_accounts a
-    WHERE o.metat5_account_id = a.id
-      AND (o.metat5_account_ref IS NULL OR BTRIM(o.metat5_account_ref) = '');
-  END IF;
-
-  IF to_regclass(format('%I.%I', current_schema(), 'metat5_positions')) IS NOT NULL THEN
-    ALTER TABLE metat5_positions ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
-    UPDATE metat5_positions p
-    SET metat5_account_ref = a.metat5_account_ref
-    FROM metat5_accounts a
-    WHERE p.metat5_account_id = a.id
-      AND (p.metat5_account_ref IS NULL OR BTRIM(p.metat5_account_ref) = '');
-  END IF;
-
-  IF to_regclass(format('%I.%I', current_schema(), 'metat5_ledger_entries')) IS NOT NULL THEN
-    ALTER TABLE metat5_ledger_entries ADD COLUMN IF NOT EXISTS metat5_account_ref TEXT;
     SELECT EXISTS (
-      SELECT 1 FROM metat5_ledger_entries
-      WHERE metat5_account_ref IS NULL OR BTRIM(metat5_account_ref) = ''
-    ) INTO has_ledger_null;
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = child_tbl
+        AND column_name = 'metat5_account_id'
+    ) INTO has_acct_id;
 
-    IF has_ledger_null THEN
+    IF NOT has_acct_id THEN
+      CONTINUE;
+    END IF;
+
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM %I WHERE metat5_account_ref IS NULL OR BTRIM(metat5_account_ref) = '''')',
+      child_tbl
+    ) INTO has_null_ref;
+
+    IF NOT has_null_ref THEN
+      CONTINUE;
+    END IF;
+
+    IF child_tbl = 'metat5_ledger_entries' THEN
       SELECT EXISTS (
         SELECT 1 FROM pg_trigger t
         JOIN pg_class c ON c.oid = t.tgrelid
@@ -142,18 +137,18 @@ BEGIN
       IF has_ledger_trg THEN
         ALTER TABLE metat5_ledger_entries DISABLE TRIGGER trg_metat5_ledger_no_update;
       END IF;
-
-      UPDATE metat5_ledger_entries l
-      SET metat5_account_ref = a.metat5_account_ref
-      FROM metat5_accounts a
-      WHERE l.metat5_account_id = a.id
-        AND (l.metat5_account_ref IS NULL OR BTRIM(l.metat5_account_ref) = '');
-
-      IF has_ledger_trg THEN
-        ALTER TABLE metat5_ledger_entries ENABLE TRIGGER trg_metat5_ledger_no_update;
-      END IF;
     END IF;
-  END IF;
+
+    EXECUTE format(
+      'UPDATE %I c SET metat5_account_ref = a.metat5_account_ref FROM metat5_accounts a WHERE c.metat5_account_id = a.id AND (c.metat5_account_ref IS NULL OR BTRIM(c.metat5_account_ref) = '''')',
+      child_tbl
+    );
+
+    IF child_tbl = 'metat5_ledger_entries' AND has_ledger_trg THEN
+      ALTER TABLE metat5_ledger_entries ENABLE TRIGGER trg_metat5_ledger_no_update;
+      has_ledger_trg := FALSE;
+    END IF;
+  END LOOP;
 END $$;
 
 -- 3. Add auditable transfer columns to metat5_ledger_entries and expand entry_type CHECK constraint

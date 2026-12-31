@@ -100,4 +100,14 @@ services:
         value: "true"
       - key: METAT5_STRICT_DERIV_QUOTES
         value: "false"
-
+      - key: BROKER_COMPANY_NAME
+        value: DERIV SVG LLC
+      - key: BROKER_REAL_SERVER
+        value: Deriv-Server-02
+      - key: BROKER_DEMO_SERVER
+        value: Deriv-Demo
+      - key: BROKER_SERVER_REGION
+        value: SVG
+      # Optional: if configured in Render, keep TRADE_DERIV_S2S_SECRET distinct from METAT5_HMAC_SECRET
+      - key: TRADE_DERIV_S2S_SECRET
+        sync: false

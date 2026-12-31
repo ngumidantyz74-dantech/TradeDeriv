@@ -129,6 +129,8 @@ function buildBrokerMetadata() {
     brokerName: config.metat5.brokerCompanyName,
     realServer: config.metat5.realServerName,
     demoServer: config.metat5.demoServerName,
+    realServerRegion: config.metat5.realServerRegion,
+    demoServerRegion: config.metat5.demoServerRegion,
   };
 }
 
@@ -356,7 +358,7 @@ router.get('/integrations/metat5/config', requireAuth, (_req: AuthRequest, res: 
   });
 });
 
-router.get('/integrations/metat5/accounts', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.get('/integrations/metat5/accounts', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const accounts = await listUserMetaT5Accounts(req.user!.id);
     res.json({ ok: true, broker: buildBrokerMetadata(), accounts });
@@ -365,7 +367,7 @@ router.get('/integrations/metat5/accounts', requireDb, requireAuth, async (req: 
   }
 });
 
-router.post('/integrations/metat5/sso/tickets', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.post('/integrations/metat5/sso/tickets', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
@@ -404,8 +406,8 @@ router.post('/integrations/metat5/sso/tickets', requireDb, requireAuth, async (r
 
 router.post(
   '/integrations/metat5/sso/tickets/:ticketId/revoke',
-  requireDb,
   requireAuth,
+  requireDb,
   async (req: AuthRequest, res: Response) => {
     try {
       const ticketId = String(req.params.ticketId || '').trim();
@@ -441,11 +443,46 @@ function normalizeTransferType(raw: unknown): NormalizedTransferType | null {
 }
 
 function parseOptionalAccountRef(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new MetaT5Error(400, 'INVALID_ACCOUNT_REF', 'METAT5 account reference must be a string.');
+  }
   const trimmed = raw.trim();
   if (!trimmed) return null;
   return assertValidAccountRef(trimmed);
 }
+
+function parseOptionalEnvironment(body: Record<string, unknown>): boolean | undefined {
+  const rawEnv = body.environment ?? body.accountMode ?? body.mode;
+  let envIsVirtual: boolean | undefined;
+  if (rawEnv !== undefined && rawEnv !== null && rawEnv !== '') {
+    if (typeof rawEnv !== 'string') {
+      throw new MetaT5Error(400, 'INVALID_ENVIRONMENT', 'environment must be "real" or "demo".');
+    }
+    const norm = rawEnv.trim().toLowerCase();
+    if (norm === 'real' || norm === 'live') envIsVirtual = false;
+    else if (norm === 'demo' || norm === 'virtual') envIsVirtual = true;
+    else {
+      throw new MetaT5Error(400, 'INVALID_ENVIRONMENT', 'environment must be "real" or "demo".');
+    }
+  }
+  if (body.isVirtual !== undefined && body.isVirtual !== null) {
+    if (typeof body.isVirtual !== 'boolean') {
+      throw new MetaT5Error(400, 'INVALID_ENVIRONMENT', 'isVirtual must be a boolean.');
+    }
+    if (envIsVirtual !== undefined && envIsVirtual !== body.isVirtual) {
+      throw new MetaT5Error(
+        400,
+        'INVALID_ENVIRONMENT',
+        'Conflicting environment and isVirtual values in transfer request.'
+      );
+    }
+    envIsVirtual = body.isVirtual;
+  }
+  return envIsVirtual;
+}
+
+const VALID_CURRENCY_RE = /^[A-Z]{3,6}$/;
 
 async function handleUnifiedTransfer(params: {
   actorType: 'user' | 'service';
@@ -453,7 +490,7 @@ async function handleUnifiedTransfer(params: {
   userId?: number;
   req: Request;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
-  const body = params.req.body || {};
+  const body = (params.req.body && typeof params.req.body === 'object' ? params.req.body : {}) as Record<string, unknown>;
   const transferType = normalizeTransferType(body.transferType ?? body.direction ?? body.type);
   if (!transferType) {
     throw new MetaT5Error(
@@ -463,8 +500,19 @@ async function handleUnifiedTransfer(params: {
     );
   }
 
+  const expectedIsVirtual = parseOptionalEnvironment(body);
   const idempotencyKey = getIdempotencyKey(params.req);
-  const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase() : undefined;
+  let currency: string | undefined;
+  if (body.currency !== undefined && body.currency !== null && body.currency !== '') {
+    if (typeof body.currency !== 'string') {
+      throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid ISO currency code.');
+    }
+    const normalizedCurrency = body.currency.trim().toUpperCase();
+    if (!VALID_CURRENCY_RE.test(normalizedCurrency)) {
+      throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid 3-6 letter ISO currency code.');
+    }
+    currency = normalizedCurrency;
+  }
   const referenceId = typeof body.referenceId === 'string' ? body.referenceId : undefined;
   const note = typeof body.note === 'string' ? body.note.slice(0, 200) : undefined;
   const ipAddress = getClientIp(params.req);
@@ -481,7 +529,8 @@ async function handleUnifiedTransfer(params: {
       userId: params.userId,
       connectedAccountId,
       accountRef,
-      isVirtual: body.isVirtual === true,
+      isVirtual: expectedIsVirtual === true,
+      expectedIsVirtual,
       amount: body.amount,
       currency,
       sourceBucket,
@@ -504,6 +553,7 @@ async function handleUnifiedTransfer(params: {
       userId: params.userId,
       connectedAccountId,
       accountRef,
+      expectedIsVirtual,
       amount: body.amount,
       currency,
       destinationBucket,
@@ -538,7 +588,7 @@ async function handleUnifiedTransfer(params: {
   });
 }
 
-router.post('/integrations/metat5/allocations', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.post('/integrations/metat5/allocations', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
@@ -568,7 +618,7 @@ router.post('/integrations/metat5/allocations', requireDb, requireAuth, async (r
   }
 });
 
-router.post('/integrations/metat5/withdrawals', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.post('/integrations/metat5/withdrawals', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
@@ -597,7 +647,7 @@ router.post('/integrations/metat5/withdrawals', requireDb, requireAuth, async (r
   }
 });
 
-router.post('/integrations/metat5/transfers', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.post('/integrations/metat5/transfers', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const result = await handleUnifiedTransfer({
       actorType: 'user',
@@ -611,7 +661,7 @@ router.post('/integrations/metat5/transfers', requireDb, requireAuth, async (req
   }
 });
 
-router.get('/integrations/metat5/ledger', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+router.get('/integrations/metat5/ledger', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
     const accountRefRaw = typeof req.query.accountRef === 'string' ? req.query.accountRef.trim() : '';
     let accountRef: string | undefined;
@@ -1053,8 +1103,8 @@ router.post(
 // 3. Mint short-lived /ws/metat5 stream token for authenticated TRADE DERIV user
 router.post(
   '/integrations/metat5/accounts/:accountRef/stream-token',
-  requireDb,
   requireAuth,
+  requireDb,
   async (req: AuthRequest, res: Response) => {
     try {
       const userId = req.user!.id;

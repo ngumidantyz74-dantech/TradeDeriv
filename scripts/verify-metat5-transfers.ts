@@ -222,6 +222,8 @@ async function main() {
       assert.equal(info.brokerName, 'DERIV SVG LLC');
       assert.equal(info.realServer, 'Deriv-Server-02');
       assert.equal(info.demoServer, 'Deriv-Demo');
+      assert.equal(info.realServerRegion, 'SVG');
+      assert.equal(info.demoServerRegion, 'SVG');
 
       const statusRes = await fetch(`${baseUrl}/api/metat5/status`);
       assert.equal(statusRes.status, 200);
@@ -229,6 +231,8 @@ async function main() {
       assert.equal(status.brokerIdentity.companyName, 'DERIV SVG LLC');
       assert.equal(status.brokerIdentity.realServer, 'Deriv-Server-02');
       assert.equal(status.brokerIdentity.demoServer, 'Deriv-Demo');
+      assert.equal(status.brokerIdentity.realServerRegion, 'SVG');
+      assert.equal(status.brokerIdentity.demoServerRegion, 'SVG');
     });
 
     await test('2. assertValidPersistedAccountRef rejects NULL/blank refs explicitly with 422', async () => {
@@ -733,16 +737,32 @@ async function main() {
       assert.equal(acctRes.status, 200);
       assert.equal(acctRes.json.broker.companyName, 'DERIV SVG LLC');
       assert.equal(acctRes.json.broker.server, 'Deriv-Server-02');
+      assert.equal(acctRes.json.broker.serverRegion, 'SVG');
+      assert.equal(acctRes.json.broker.environment, 'real');
+      assert.equal(acctRes.json.account.serverRegion, 'SVG');
+      assert.equal(acctRes.json.account.environment, 'real');
       assert.equal(acctRes.json.account.accountHolderName, 'Alice Trader');
       assert.equal(acctRes.json.account.accountNumber, 'MT5-R-1001');
       assert.equal(acctRes.json.account.allocatedBalance, 75);
 
-      // Snapshot returns DERIV SVG LLC broker + live holder name
+      // Snapshot returns DERIV SVG LLC broker + region + environment + live holder name
       const snapRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/snapshot`);
       assert.equal(snapRes.status, 200);
       assert.equal(snapRes.json.broker.companyName, 'DERIV SVG LLC');
+      assert.equal(snapRes.json.broker.serverRegion, 'SVG');
+      assert.equal(snapRes.json.broker.environment, 'real');
+      assert.equal(snapRes.json.account.serverRegion, 'SVG');
+      assert.equal(snapRes.json.account.environment, 'real');
       assert.equal(snapRes.json.account.accountHolderName, 'Alice Trader');
       assert.equal(snapRes.json.account.allocatedBalance, 75);
+
+      // Demo account lookup returns demo environment & Deriv-Demo
+      const demoAcctRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceDemoRef}`);
+      assert.equal(demoAcctRes.status, 200);
+      assert.equal(demoAcctRes.json.broker.server, 'Deriv-Demo');
+      assert.equal(demoAcctRes.json.broker.serverRegion, 'SVG');
+      assert.equal(demoAcctRes.json.broker.environment, 'demo');
+      assert.equal(demoAcctRes.json.account.environment, 'demo');
 
       // Transfer history lists allocation, withdrawal, transfer_out entries
       const histRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/transfers?limit=20`);
@@ -760,6 +780,182 @@ async function main() {
       const evtTypes = new Set(evtRes.json.events.map((e: any) => e.eventType));
       assert.ok(evtTypes.has('ledger.entry'));
       assert.ok(evtTypes.has('account.updated'));
+    });
+
+    await test('13. Reject invalid environment, environment mismatch, invalid currency, and bad account refs with zero mutation', async () => {
+      const before = await dbMod.queryOne<any>(
+        'SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1',
+        [aliceStd1Ref]
+      );
+
+      const badEnv = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          environment: 'staging',
+          amount: 10,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'bad-env-001' }
+      );
+      assert.equal(badEnv.status, 400);
+      assert.equal(badEnv.json.code, 'INVALID_ENVIRONMENT');
+
+      const conflictEnv = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          environment: 'real',
+          isVirtual: true,
+          amount: 10,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'conflict-env-001' }
+      );
+      assert.equal(conflictEnv.status, 400);
+      assert.equal(conflictEnv.json.code, 'INVALID_ENVIRONMENT');
+
+      const envMismatch = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          externalUserId: alice.id,
+          destinationAccountRef: aliceStd1Ref,
+          environment: 'demo',
+          amount: 10,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'env-mismatch-001' } }
+      );
+      assert.equal(envMismatch.status, 400);
+      assert.equal(envMismatch.json.code, 'ENVIRONMENT_MISMATCH');
+
+      const badCurrency = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          amount: 10,
+          currency: 'INVALID_123',
+        },
+        { 'Idempotency-Key': 'bad-currency-001' }
+      );
+      assert.equal(badCurrency.status, 400);
+      assert.equal(badCurrency.json.code, 'INVALID_CURRENCY');
+
+      const badRef = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_wallet',
+          externalUserId: alice.id,
+          sourceAccountRef: 'NOT_A_VALID_REF',
+          amount: 10,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'bad-ref-001' } }
+      );
+      assert.equal(badRef.status, 400);
+      assert.equal(badRef.json.code, 'INVALID_ACCOUNT_REF');
+
+      const missingRef = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_wallet',
+          externalUserId: alice.id,
+          sourceAccountRef: 'MT5A_0000000000000000',
+          amount: 10,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'missing-ref-001' } }
+      );
+      assert.equal(missingRef.status, 404);
+      assert.equal(missingRef.json.code, 'ACCOUNT_NOT_FOUND');
+
+      const after = await dbMod.queryOne<any>(
+        'SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1',
+        [aliceStd1Ref]
+      );
+      assert.equal(Number(after.allocated_balance), Number(before.allocated_balance));
+    });
+
+    await test('14. Strict auth boundary: customer endpoints reject HMAC-only; S2S endpoints reject customer JWT', async () => {
+      const unauthAccts = await fetch(`${baseUrl}/api/integrations/metat5/accounts`);
+      assert.equal(unauthAccts.status, 401);
+
+      const hmacOnUserAccts = await svcReq('GET', '/api/integrations/metat5/accounts');
+      assert.equal(hmacOnUserAccts.status, 401);
+
+      const hmacOnUserTransfer = await svcReq('POST', '/api/integrations/metat5/transfers', {
+        transferType: 'wallet_to_metat5',
+        destinationAccountRef: aliceStd1Ref,
+        amount: 5,
+        currency: 'USD',
+      });
+      assert.equal(hmacOnUserTransfer.status, 401);
+
+      const userAccts = await userReq(aliceToken, 'GET', '/api/integrations/metat5/accounts');
+      assert.equal(userAccts.status, 200);
+      assert.ok(Array.isArray(userAccts.json.accounts) && userAccts.json.accounts.length >= 4);
+      const stdAcct = userAccts.json.accounts.find((a: any) => a.metat5AccountRef === aliceStd1Ref);
+      assert.equal(stdAcct.broker, 'DERIV SVG LLC');
+      assert.equal(stdAcct.server, 'Deriv-Server-02');
+      assert.equal(stdAcct.serverRegion, 'SVG');
+      assert.equal(stdAcct.environment, 'real');
+
+      const s2sStreamTokenWithUser = await userReq(aliceToken, 'POST', '/api/integrations/metat5/stream/token', {
+        externalUserId: alice.id,
+        accountRef: aliceStd1Ref,
+      });
+      assert.equal(s2sStreamTokenWithUser.status, 401);
+
+      const s2sEventsWithUser = await userReq(
+        aliceToken,
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/events?sinceSeq=0`
+      );
+      assert.equal(s2sEventsWithUser.status, 401);
+
+      const s2sTransferWithUser = await userReq(aliceToken, 'POST', '/api/integrations/metat5/s2s/transfers', {
+        transferType: 'wallet_to_metat5',
+        externalUserId: alice.id,
+        destinationAccountRef: aliceStd1Ref,
+        amount: 5,
+        currency: 'USD',
+      });
+      assert.equal(s2sTransferWithUser.status, 401);
+
+      const s2sTransfersHistWithUser = await userReq(
+        aliceToken,
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/transfers`
+      );
+      assert.equal(s2sTransfersHistWithUser.status, 401);
+
+      const streamOk = await svcReq('POST', '/api/integrations/metat5/stream/token', {
+        externalUserId: alice.id,
+        accountRef: aliceStd1Ref,
+      });
+      assert.equal(streamOk.status, 200);
+      assert.ok(typeof streamOk.json.token === 'string' && streamOk.json.token.length > 20);
+      assert.ok(streamOk.json.expiresAt);
+      assert.ok(streamOk.json.expiresInSeconds > 0);
+
+      const streamWrongOwner = await svcReq('POST', '/api/integrations/metat5/stream/token', {
+        externalUserId: bob.id,
+        accountRef: aliceStd1Ref,
+      });
+      assert.equal(streamWrongOwner.status, 403);
     });
   } finally {
     if (server) {

@@ -553,6 +553,8 @@ export async function getBrokerAccountSnapshot(accountRef: string, opts?: { user
       brokerName: brokerIdentity.brokerName,
       server: brokerIdentity.server,
       serverName: brokerIdentity.serverName,
+      serverRegion: brokerIdentity.serverRegion,
+      environment: brokerIdentity.environment,
     },
     account: {
       ...serializeMetaT5Account(acctRow),

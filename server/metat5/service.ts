@@ -49,14 +49,23 @@ export function getBrokerIdentityForAccount(isVirtual: boolean): {
   brokerName: string;
   server: string;
   serverName: string;
+  serverRegion: string;
+  environment: 'real' | 'demo';
 } {
   const companyName = config.metat5.brokerCompanyName || 'DERIV SVG LLC';
-  const server = isVirtual ? config.metat5.demoServerName || 'Deriv-Demo' : config.metat5.realServerName || 'Deriv-Server-02';
+  const server = isVirtual
+    ? config.metat5.demoServerName || 'Deriv-Demo'
+    : config.metat5.realServerName || 'Deriv-Server-02';
+  const serverRegion = isVirtual
+    ? config.metat5.demoServerRegion || 'SVG'
+    : config.metat5.realServerRegion || 'SVG';
   return {
     companyName,
     brokerName: companyName,
     server,
     serverName: server,
+    serverRegion,
+    environment: isVirtual ? 'demo' : 'real',
   };
 }
 
@@ -208,6 +217,8 @@ export interface SerializedMetaT5Account {
   brokerName: string;
   server: string;
   serverName: string;
+  serverRegion: string;
+  environment: 'real' | 'demo';
   allocatedBalance: number;
   balance: number;
   reservedMargin: number;
@@ -255,6 +266,8 @@ export function serializeMetaT5Account(
     brokerName: brokerInfo.companyName,
     server: brokerInfo.server,
     serverName: brokerInfo.server,
+    serverRegion: brokerInfo.serverRegion,
+    environment: brokerInfo.environment,
     allocatedBalance: allocated,
     balance: allocated,
     reservedMargin: fromCents(reservedCents),
@@ -936,6 +949,7 @@ export async function allocateFundsToMetaT5Account(params: {
   connectedAccountId?: number | null;
   accountRef?: string | null;
   isVirtual?: boolean;
+  expectedIsVirtual?: boolean;
   amount: unknown;
   currency?: string;
   sourceBucket?: MetaT5WalletBucket;
@@ -1010,6 +1024,13 @@ export async function allocateFundsToMetaT5Account(params: {
     });
 
     const safeAccountRef = assertValidPersistedAccountRef(account, 'wallet-to-METAT5 transfer');
+    if (params.expectedIsVirtual !== undefined && Boolean(account.is_virtual) !== params.expectedIsVirtual) {
+      throw new MetaT5Error(
+        400,
+        'ENVIRONMENT_MISMATCH',
+        `Requested environment (${params.expectedIsVirtual ? 'demo' : 'real'}) does not match account ${safeAccountRef} (${account.is_virtual ? 'demo' : 'real'}).`
+      );
+    }
     const currency = assertCurrencyMatches(requestedCurrency, account.currency || 'USD', 'wallet-to-METAT5 transfer');
 
     if (account.status !== 'active') {
@@ -1250,6 +1271,7 @@ export async function withdrawFundsFromMetaT5Account(params: {
   userId?: number;
   connectedAccountId?: number | null;
   accountRef?: string | null;
+  expectedIsVirtual?: boolean;
   amount: unknown;
   currency?: string;
   destinationBucket?: MetaT5WalletBucket;
@@ -1322,6 +1344,13 @@ export async function withdrawFundsFromMetaT5Account(params: {
     });
 
     const safeAccountRef = assertValidPersistedAccountRef(account, 'METAT5-to-wallet transfer');
+    if (params.expectedIsVirtual !== undefined && Boolean(account.is_virtual) !== params.expectedIsVirtual) {
+      throw new MetaT5Error(
+        400,
+        'ENVIRONMENT_MISMATCH',
+        `Requested environment (${params.expectedIsVirtual ? 'demo' : 'real'}) does not match account ${safeAccountRef} (${account.is_virtual ? 'demo' : 'real'}).`
+      );
+    }
     const currency = assertCurrencyMatches(requestedCurrency, account.currency || 'USD', 'METAT5-to-wallet transfer');
 
     if (account.status !== 'active') {

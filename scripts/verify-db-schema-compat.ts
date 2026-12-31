@@ -1067,6 +1067,54 @@ async function main() {
     }
   });
 
+  await test('008 succeeds on legacy production metat5_orders/positions missing metat5_account_id (code 42703 regression)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmpLegacy = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig008-legacy-'));
+    const pgLegacy = new PGlite(tmpLegacy);
+    try {
+      await pgLegacy.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), metat5_account_ref TEXT);
+        -- Exact production-like metat5_orders with metat5_account_ref and NO metat5_account_id column
+        CREATE TABLE metat5_orders (
+          id BIGSERIAL PRIMARY KEY,
+          order_uid TEXT NOT NULL UNIQUE,
+          metat5_account_ref TEXT,
+          user_id INTEGER NOT NULL REFERENCES users(id)
+        );
+        CREATE TABLE metat5_positions (
+          id BIGSERIAL PRIMARY KEY,
+          position_uid TEXT NOT NULL UNIQUE,
+          metat5_account_ref TEXT,
+          user_id INTEGER NOT NULL REFERENCES users(id)
+        );
+        INSERT INTO users (email) VALUES ('prod.legacy@example.com');
+        INSERT INTO metat5_accounts (user_id, metat5_account_ref) VALUES (1, 'MT5A_PRODLEGACY0001');
+        INSERT INTO metat5_orders (order_uid, metat5_account_ref, user_id) VALUES ('ord_legacy_1', 'MT5A_PRODLEGACY0001', 1);
+      `);
+
+      const mig008Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '008_metat5_account_ref_and_transfer_audit.sql'),
+        'utf8'
+      );
+      await pgLegacy.exec(mig008Sql);
+
+      const ord = await pgLegacy.query<{ metat5_account_ref: string }>(
+        `SELECT metat5_account_ref FROM metat5_orders WHERE order_uid = 'ord_legacy_1'`
+      );
+      assert.equal(ord.rows[0].metat5_account_ref, 'MT5A_PRODLEGACY0001');
+
+      const migRow = await pgLegacy.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '008_metat5_account_ref_and_transfer_audit.sql'`
+      );
+      assert.equal(migRow.rows.length, 1);
+    } finally {
+      await pgLegacy.close();
+      fs.rmSync(tmpLegacy, { recursive: true, force: true });
+    }
+  });
+
   await pool.end();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 

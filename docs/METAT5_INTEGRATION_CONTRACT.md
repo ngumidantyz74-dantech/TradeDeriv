@@ -46,12 +46,13 @@
 | `BROKER_COMPANY_NAME` | Optional | `DERIV SVG LLC` | Official displayed broker company name returned in account, snapshot, and broker-info responses. |
 | `BROKER_REAL_SERVER` | Optional | `Deriv-Server-02` | Displayed server name for real CFD accounts. |
 | `BROKER_DEMO_SERVER` | Optional | `Deriv-Demo` | Displayed server name for demo CFD accounts. |
+| `BROKER_SERVER_REGION` | Optional | `SVG` | Default server region returned on broker metadata and account snapshots (`BROKER_REAL_SERVER_REGION` and `BROKER_DEMO_SERVER_REGION` override per mode). |
 | `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`001`–`008`, including `007_metat5_sso_tickets_id_repair.sql` and `008_metat5_account_ref_and_transfer_audit.sql`). |
 | `PG_POOL_MAX` | Optional | `4` (remote) / `10` (local) | Bounded runtime pool size (`2..10`). Lower values minimize Neon idle compute-hours and connections. |
 | `FORCE_SCHEMA_SYNC` | Optional | `false` | Set `true` only once to bypass the `schema_migrations` fast-path check and force DDL re-verification. |
 
-> **Legacy / Unused Environment Variables (Do Not Confuse with Canonical Names):**
-> `METAT5_URL`, `METAT5_SSO_ISSUER`, `METAT5_SSO_AUDIENCE`, `METAT5_SSO_SHARED_SECRET`, `METAT5_SSO_TICKET_TTL_SEC`, and `METAT5_FEE_BPS` are **not read by runtime routes** (only stored in legacy config properties). Always configure **`METAT5_BASE_URL`**, **`METAT5_HMAC_SECRET`**, **`METAT5_SERVICE_KEY_ID`**, **`METAT5_SSO_CALLBACK_PATH`**, and **`METAT5_SSO_TICKET_TTL_SECONDS`**. Keep `METAT5_HMAC_SECRET` completely distinct from `METAT5_SSO_SHARED_SECRET` (TradeDeriv uses opaque single-use SHA-256-hashed SSO tickets redeemed over HMAC-signed S2S requests — not a shared SSO JWT secret). WebSocket `/ws/metat5` stream tokens use a domain-separated key derived via `HMAC-SHA256(METAT5_HMAC_SECRET, "metat5-broker-stream-v2")`.
+> **Legacy / Unused Environment Variables & Distinct-Secret Rule:**
+> `METAT5_URL`, `METAT5_SSO_ISSUER`, `METAT5_SSO_AUDIENCE`, `METAT5_SSO_SHARED_SECRET`, `METAT5_SSO_TICKET_TTL_SEC`, and `METAT5_FEE_BPS` are **not read by runtime routes** (only stored in legacy config properties). Always configure **`METAT5_BASE_URL`**, **`METAT5_HMAC_SECRET`**, **`METAT5_SERVICE_KEY_ID`**, **`METAT5_SSO_CALLBACK_PATH`**, and **`METAT5_SSO_TICKET_TTL_SECONDS`**. Keep **`METAT5_HMAC_SECRET`** strictly distinct from both **`TRADE_DERIV_S2S_SECRET`** and legacy **`METAT5_SSO_SHARED_SECRET`** (startup emits a warning if shared values are detected, without ever printing secret contents). TradeDeriv uses opaque single-use SHA-256-hashed SSO tickets redeemed over HMAC-signed S2S requests — not a shared SSO JWT secret. WebSocket `/ws/metat5` stream tokens use a domain-separated key derived via `HMAC-SHA256(METAT5_HMAC_SECRET, "metat5-broker-stream-v2")`.
 
 ### METAT5 (Separate Render Service)
 | Variable | Required | Description |
@@ -120,14 +121,14 @@ Canonical string to sign (UTF-8, `\n`-joined):
 ### A0. Public Zero-DB Readiness Endpoint (No Auth, No DB Queries)
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/metat5/status` (alias: `/api/integrations/metat5/status`) | Returns `contractVersion: "v2"`, `enabled`, `authLoginPath`, `ssoRedeemPath`, `wsPath`, `brokerIdentity` (`DERIV SVG LLC`, `Deriv-Server-02`, `Deriv-Demo`), `brokerRiskPolicy`, `deriv` diagnostics, cached `database` health, `dbStats`, `broker` monitor stats, `realtime` WS counts, and compact `bandwidth` totals. Never exposes secrets and never triggers DB queries or migrations. |
-| `GET` | `/api/metat5/broker-info` (alias: `/api/integrations/metat5/broker-info`) | Public zero-DB metadata returning `{ ok, companyName: "DERIV SVG LLC", brokerName: "DERIV SVG LLC", realServer: "Deriv-Server-02", demoServer: "Deriv-Demo", contractVersion: "v2" }`. |
+| `GET` | `/api/metat5/status` (alias: `/api/integrations/metat5/status`) | Returns `contractVersion: "v2"`, `enabled`, `authLoginPath`, `ssoRedeemPath`, `wsPath`, `brokerIdentity` (`DERIV SVG LLC`, `Deriv-Server-02`, `Deriv-Demo`, `realServerRegion: "SVG"`, `demoServerRegion: "SVG"`), `brokerRiskPolicy`, `deriv` diagnostics, cached `database` health, `dbStats`, `broker` monitor stats, `realtime` WS counts, and compact `bandwidth` totals. Never exposes secrets and never triggers DB queries or migrations. |
+| `GET` | `/api/metat5/broker-info` (alias: `/api/integrations/metat5/broker-info`) | Public zero-DB metadata returning `{ ok, companyName: "DERIV SVG LLC", brokerName: "DERIV SVG LLC", realServer: "Deriv-Server-02", demoServer: "Deriv-Demo", realServerRegion: "SVG", demoServerRegion: "SVG", contractVersion: "v2" }`. |
 
 ### A. User-Authenticated Endpoints (TRADE DERIV session cookie)
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/integrations/metat5/config` | Integration status (`enabled`, `terminalUrl`, `callbackPath`, `ticketTtlSeconds`, `broker`). |
-| `GET` | `/api/integrations/metat5/accounts` | Lists user's mapped CFD accounts with live balances, `accountHolderName`, `accountNumber`, `broker` (`DERIV SVG LLC`), and `server`. |
+| `GET` | `/api/integrations/metat5/accounts` | Lists user's mapped CFD accounts with live balances, `accountHolderName`, `accountNumber`, `broker` (`DERIV SVG LLC`), `server`, `serverRegion` (`SVG`), and `environment` (`real`/`demo`). |
 | `POST` | `/api/integrations/metat5/sso/tickets` | Issues single-use SSO launch ticket. |
 | `POST` | `/api/integrations/metat5/sso/tickets/:ticketId/revoke` | Revokes caller's unredeemed ticket. |
 | `POST` | `/api/integrations/metat5/accounts/:accountRef/stream-token` | Mints short-lived `/ws/metat5` stream token strictly for caller's owned account. |
