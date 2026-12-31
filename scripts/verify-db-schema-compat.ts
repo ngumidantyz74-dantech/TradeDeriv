@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 7);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 8);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -912,6 +912,159 @@ async function main() {
     assert.equal(connInfo.httpStatus, 503);
     assert.equal(connInfo.errorCode, 'DATABASE_UNAVAILABLE');
     assert.match(connInfo.publicMessage, /neon wakeup/i);
+  });
+
+  await test('008 repairs NULL/blank metat5_account_ref, keeps valid refs, adds audit cols, and re-enables ledger immutability trigger', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp008 = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig008-repair-'));
+    const pg008 = new PGlite(tmp008);
+    try {
+      await pg008.exec(`
+        CREATE TABLE schema_migrations (
+          version TEXT PRIMARY KEY,
+          checksum TEXT,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE connected_accounts (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id));
+        CREATE TABLE cashier_transactions (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          tx_type TEXT,
+          amount NUMERIC(18,2),
+          reference_id TEXT,
+          status TEXT DEFAULT 'completed'
+        );
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          connected_account_id INTEGER REFERENCES connected_accounts(id),
+          metat5_account_ref TEXT,
+          allocated_balance NUMERIC(18,2) NOT NULL DEFAULT 0.00
+        );
+        CREATE TABLE metat5_sso_tickets (
+          id SERIAL PRIMARY KEY,
+          ticket_id TEXT UNIQUE NOT NULL,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT
+        );
+        CREATE TABLE metat5_reconciliations (
+          id SERIAL PRIMARY KEY,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT
+        );
+        CREATE TABLE metat5_orders (
+          id SERIAL PRIMARY KEY,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT
+        );
+        CREATE TABLE metat5_positions (
+          id SERIAL PRIMARY KEY,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT
+        );
+        CREATE TABLE metat5_ledger_entries (
+          id SERIAL PRIMARY KEY,
+          entry_uid TEXT UNIQUE NOT NULL,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id),
+          metat5_account_ref TEXT,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          entry_type TEXT NOT NULL CHECK (entry_type IN ('allocation', 'withdrawal', 'realized_pnl', 'margin_reserve', 'margin_release', 'commission', 'swap', 'stop_out', 'adjustment')),
+          amount NUMERIC(18,2) NOT NULL
+        );
+
+        CREATE OR REPLACE FUNCTION metat5_prevent_mutation() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'append-only table % cannot be modified', TG_TABLE_NAME;
+        END;
+        $$ LANGUAGE plpgsql;
+
+        CREATE TRIGGER trg_metat5_ledger_no_update
+        BEFORE UPDATE ON metat5_ledger_entries
+        FOR EACH ROW EXECUTE FUNCTION metat5_prevent_mutation();
+
+        INSERT INTO users (email) VALUES ('a@example.com'), ('b@example.com');
+        INSERT INTO connected_accounts (user_id) VALUES (1), (1), (2);
+        INSERT INTO metat5_accounts (user_id, connected_account_id, metat5_account_ref, allocated_balance) VALUES
+          (1, 1, 'MT5A_VALID0000000001', 100.00),
+          (1, 2, NULL, 50.00),
+          (2, 3, '   ', 75.00);
+        INSERT INTO metat5_sso_tickets (ticket_id, metat5_account_id, metat5_account_ref) VALUES
+          ('tkt_null_ref', 2, NULL),
+          ('tkt_valid_ref', 1, 'MT5A_VALID0000000001');
+        INSERT INTO metat5_ledger_entries (entry_uid, metat5_account_id, metat5_account_ref, user_id, entry_type, amount) VALUES
+          ('led_null', 2, NULL, 1, 'allocation', 50.00),
+          ('led_blank', 3, '', 2, 'allocation', 75.00),
+          ('led_valid', 1, 'MT5A_VALID0000000001', 1, 'allocation', 100.00);
+      `);
+
+      const mig008Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '008_metat5_account_ref_and_transfer_audit.sql'),
+        'utf8'
+      );
+      await pg008.exec(mig008Sql);
+
+      // Valid ref preserved untouched; NULL and blank backfilled with unique MT5A_<16-HEX>
+      const accts = await pg008.query<{ id: number; metat5_account_ref: string; allocated_balance: string }>(
+        `SELECT id, metat5_account_ref, allocated_balance FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(accts.rows[0].metat5_account_ref, 'MT5A_VALID0000000001');
+      assert.match(accts.rows[1].metat5_account_ref, /^MT5A_[0-9A-F]{16}$/);
+      assert.match(accts.rows[2].metat5_account_ref, /^MT5A_[0-9A-F]{16}$/);
+      assert.notEqual(accts.rows[1].metat5_account_ref, accts.rows[2].metat5_account_ref);
+      assert.equal(Number(accts.rows[1].allocated_balance), 50);
+
+      // Child tables backfilled strictly by metat5_account_id
+      const tkt = await pg008.query<{ metat5_account_ref: string }>(
+        `SELECT metat5_account_ref FROM metat5_sso_tickets WHERE ticket_id = 'tkt_null_ref'`
+      );
+      assert.equal(tkt.rows[0].metat5_account_ref, accts.rows[1].metat5_account_ref);
+
+      const led = await pg008.query<{ entry_uid: string; metat5_account_ref: string }>(
+        `SELECT entry_uid, metat5_account_ref FROM metat5_ledger_entries ORDER BY entry_uid ASC`
+      );
+      assert.equal(led.rows.find((r) => r.entry_uid === 'led_null')?.metat5_account_ref, accts.rows[1].metat5_account_ref);
+      assert.equal(led.rows.find((r) => r.entry_uid === 'led_blank')?.metat5_account_ref, accts.rows[2].metat5_account_ref);
+      assert.equal(led.rows.find((r) => r.entry_uid === 'led_valid')?.metat5_account_ref, 'MT5A_VALID0000000001');
+
+      // Ledger immutability trigger MUST be active again after migration
+      await assert.rejects(
+        () => pg008.query(`UPDATE metat5_ledger_entries SET amount = 999 WHERE entry_uid = 'led_valid'`),
+        /append-only/i
+      );
+
+      // NULL insert into metat5_accounts.metat5_account_ref MUST be rejected
+      await assert.rejects(
+        () => pg008.query(`INSERT INTO metat5_accounts (user_id, metat5_account_ref) VALUES (1, NULL)`),
+        /null|not-null/i
+      );
+
+      // transfer_in & transfer_out entry types MUST be allowed
+      await pg008.query(
+        `INSERT INTO metat5_ledger_entries (entry_uid, metat5_account_id, metat5_account_ref, user_id, entry_type, amount, source_account, destination_account, transfer_status)
+         VALUES ('led_tin', 1, 'MT5A_VALID0000000001', 1, 'transfer_in', 25.00, $1, 'MT5A_VALID0000000001', 'completed')`,
+        [accts.rows[1].metat5_account_ref]
+      );
+
+      // Idempotency: re-running 008 changes nothing
+      await pg008.exec(mig008Sql);
+      const acctsReRun = await pg008.query<{ id: number; metat5_account_ref: string }>(
+        `SELECT id, metat5_account_ref FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.deepEqual(
+        acctsReRun.rows.map((r) => r.metat5_account_ref),
+        accts.rows.map((r) => r.metat5_account_ref)
+      );
+
+      // Schema validator confirms no missing columns on repaired tables
+      const queryable = { query: (text: string, values?: unknown[]) => pg008.query(text, values as any[]) } as any;
+      const report = await db.validateDatabaseSchema(queryable, 'broker');
+      assert.ok(!report.missingColumns.some((c: string) => c.startsWith('metat5_ledger_entries.')));
+      assert.ok(!report.missingColumns.includes('metat5_reconciliations.metat5_account_ref'));
+    } finally {
+      await pg008.close();
+      fs.rmSync(tmp008, { recursive: true, force: true });
+    }
   });
 
   await pool.end();

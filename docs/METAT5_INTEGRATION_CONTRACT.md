@@ -43,7 +43,10 @@
 | `METAT5_SWAP_ENABLED` | Optional | `true` | Enables idempotent daily UTC swap rollover. |
 | `METAT5_STRICT_DERIV_QUOTES` | Optional | `false` | When `true`, rejects non-`deriv_ws` quotes (`live_pulse`/`cached`) for order execution. |
 | `DERIV_WS_URL` | Optional | `wss://api.derivws.com/trading/v1/options/ws/public` | Official Deriv public market-data WebSocket endpoint (strictly rejects deprecated `red.derivws.com`; secondary fallback `wss://ws.derivws.com/websockets/v3`). Used strictly for public market data/charts — never CFD execution or account authentication. |
-| `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`001`–`007`, including `007_metat5_sso_tickets_id_repair.sql`). |
+| `BROKER_COMPANY_NAME` | Optional | `DERIV SVG LLC` | Official displayed broker company name returned in account, snapshot, and broker-info responses. |
+| `BROKER_REAL_SERVER` | Optional | `Deriv-Server-02` | Displayed server name for real CFD accounts. |
+| `BROKER_DEMO_SERVER` | Optional | `Deriv-Demo` | Displayed server name for demo CFD accounts. |
+| `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`001`–`008`, including `007_metat5_sso_tickets_id_repair.sql` and `008_metat5_account_ref_and_transfer_audit.sql`). |
 | `PG_POOL_MAX` | Optional | `4` (remote) / `10` (local) | Bounded runtime pool size (`2..10`). Lower values minimize Neon idle compute-hours and connections. |
 | `FORCE_SCHEMA_SYNC` | Optional | `false` | Set `true` only once to bypass the `schema_migrations` fast-path check and force DDL re-verification. |
 
@@ -117,19 +120,21 @@ Canonical string to sign (UTF-8, `\n`-joined):
 ### A0. Public Zero-DB Readiness Endpoint (No Auth, No DB Queries)
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/metat5/status` (alias: `/api/integrations/metat5/status`) | Returns `contractVersion: "v2"`, `enabled`, `authLoginPath`, `ssoRedeemPath`, `wsPath`, `brokerRiskPolicy`, `deriv` diagnostics, cached `database` health, `dbStats`, `broker` monitor stats, `realtime` WS counts, and compact `bandwidth` totals. Never exposes secrets and never triggers DB queries or migrations. |
+| `GET` | `/api/metat5/status` (alias: `/api/integrations/metat5/status`) | Returns `contractVersion: "v2"`, `enabled`, `authLoginPath`, `ssoRedeemPath`, `wsPath`, `brokerIdentity` (`DERIV SVG LLC`, `Deriv-Server-02`, `Deriv-Demo`), `brokerRiskPolicy`, `deriv` diagnostics, cached `database` health, `dbStats`, `broker` monitor stats, `realtime` WS counts, and compact `bandwidth` totals. Never exposes secrets and never triggers DB queries or migrations. |
+| `GET` | `/api/metat5/broker-info` (alias: `/api/integrations/metat5/broker-info`) | Public zero-DB metadata returning `{ ok, companyName: "DERIV SVG LLC", brokerName: "DERIV SVG LLC", realServer: "Deriv-Server-02", demoServer: "Deriv-Demo", contractVersion: "v2" }`. |
 
 ### A. User-Authenticated Endpoints (TRADE DERIV session cookie)
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/integrations/metat5/config` | Integration status (`enabled`, `terminalUrl`, `callbackPath`, `ticketTtlSeconds`). |
-| `GET` | `/api/integrations/metat5/accounts` | Lists user's mapped CFD accounts and live balances. |
+| `GET` | `/api/integrations/metat5/config` | Integration status (`enabled`, `terminalUrl`, `callbackPath`, `ticketTtlSeconds`, `broker`). |
+| `GET` | `/api/integrations/metat5/accounts` | Lists user's mapped CFD accounts with live balances, `accountHolderName`, `accountNumber`, `broker` (`DERIV SVG LLC`), and `server`. |
 | `POST` | `/api/integrations/metat5/sso/tickets` | Issues single-use SSO launch ticket. |
 | `POST` | `/api/integrations/metat5/sso/tickets/:ticketId/revoke` | Revokes caller's unredeemed ticket. |
 | `POST` | `/api/integrations/metat5/accounts/:accountRef/stream-token` | Mints short-lived `/ws/metat5` stream token strictly for caller's owned account. |
-| `POST` | `/api/integrations/metat5/allocations` | Atomic, idempotent wallet → CFD allocation. |
-| `POST` | `/api/integrations/metat5/withdrawals` | Atomic, idempotent CFD → wallet withdrawal. |
-| `GET` | `/api/integrations/metat5/ledger` | Paginated append-only ledger entries for caller. |
+| `POST` | `/api/integrations/metat5/allocations` | Atomic, idempotent wallet → CFD allocation (validates `currency` and non-null `metat5_account_ref`). |
+| `POST` | `/api/integrations/metat5/withdrawals` | Atomic, idempotent CFD → wallet withdrawal (validates `currency` and reserved margin). |
+| `POST` | `/api/integrations/metat5/transfers` | Unified atomic, idempotent transfer (`wallet_to_metat5`, `metat5_to_wallet`, `metat5_to_metat5`). |
+| `GET` | `/api/integrations/metat5/ledger` | Paginated append-only ledger entries for caller (includes `transactionId`, `sourceAccount`, `destinationAccount`, `transferStatus`, `completedAt`). |
 | `POST` | `/api/auth/refresh` | Renews authenticated TradeDeriv customer session cookie (7-day sliding TTL; `GET /api/auth/me` also auto-renews when `< 3.5d` remain). |
 
 ### B. Service-to-Service Endpoints (HMAC-SHA256 required — verified before DB access)
@@ -159,10 +164,12 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | `GET` | `/api/integrations/metat5/accounts/:accountRef/events?sinceSeq=` | **v2** | Persisted event catch-up for gapless disconnect recovery. |
 | `POST` | `/api/integrations/metat5/accounts/:accountRef/risk-check` | **v2** | Triggers synchronous SL/TP, pending-order & stop-out evaluation. |
 | `POST` | `/api/integrations/metat5/rollover/swap` | **v2** | Triggers idempotent daily UTC swap rollover (`rolloverDate?`, `accountRef?`). |
-| `POST` | `/api/integrations/metat5/accounts/:accountRef/allocations` | v1 | Atomic, idempotent allocation from real wallet. |
-| `POST` | `/api/integrations/metat5/accounts/:accountRef/withdrawals` | v1 | Atomic, idempotent withdrawal back to wallet. |
+| `POST` | `/api/integrations/metat5/accounts/:accountRef/allocations` | v1 | Atomic, idempotent allocation from wallet (`currency` validated). |
+| `POST` | `/api/integrations/metat5/accounts/:accountRef/withdrawals` | v1 | Atomic, idempotent withdrawal back to wallet (`currency` validated). |
+| `POST` | `/api/integrations/metat5/s2s/transfers` | **v2** | Unified HMAC-signed atomic transfer (`wallet_to_metat5`, `metat5_to_wallet`, `metat5_to_metat5`). |
+| `GET` | `/api/integrations/metat5/accounts/:accountRef/transfers` | **v2** | Transfer history filtered to `allocation`, `withdrawal`, `transfer_in`, `transfer_out`. |
 | `POST` | `/api/integrations/metat5/accounts/:accountRef/margin-sync` | v1 | Monotonic margin/equity sync (legacy compatibility). |
-| `POST` | `/api/integrations/metat5/accounts/:accountRef/reconcile` | v1 | Reconciles reported balance against append-only ledger sum (`allocation`, `withdrawal`, `realized_pnl`, `commission`, `swap`, `stop_out`). |
+| `POST` | `/api/integrations/metat5/accounts/:accountRef/reconcile` | v1 | Reconciles reported balance against append-only ledger sum (`allocation`, `withdrawal`, `transfer_in`, `transfer_out`, `realized_pnl`, `commission`, `swap`, `stop_out`). |
 | `POST` | `/api/integrations/metat5/accounts/:accountRef/status` | v1 | Sets status (`active` / `frozen`) without overriding admin locks. |
 | `GET` | `/api/integrations/metat5/accounts/:accountRef/ledger` | v1 | Paginated append-only ledger entries. |
 | `GET` | `/api/integrations/metat5/reconciliation/reports` | v1 | Recent reconciliation reports. |

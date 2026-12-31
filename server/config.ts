@@ -302,6 +302,9 @@ export const config = {
     })(),
     swapEnabled: String(process.env.METAT5_SWAP_ENABLED ?? 'true').toLowerCase() !== 'false',
     strictDerivQuotes: String(process.env.METAT5_STRICT_DERIV_QUOTES ?? 'false').toLowerCase() === 'true',
+    brokerCompanyName: (process.env.BROKER_COMPANY_NAME || 'DERIV SVG LLC').trim() || 'DERIV SVG LLC',
+    realServerName: (process.env.BROKER_REAL_SERVER || 'Deriv-Server-02').trim() || 'Deriv-Server-02',
+    demoServerName: (process.env.BROKER_DEMO_SERVER || 'Deriv-Demo').trim() || 'Deriv-Demo',
     get enabled(): boolean {
       return Boolean(
         (process.env.METAT5_BASE_URL || '').trim() &&

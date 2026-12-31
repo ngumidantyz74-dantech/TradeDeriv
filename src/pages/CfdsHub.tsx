@@ -472,7 +472,7 @@ export const CfdsHub: React.FC = () => {
               <div className="space-y-3 text-xs">
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Broker</span>
-                  <span className="font-semibold">Deriv (SVG) Ltd</span>
+                  <span className="font-semibold">DERIV SVG LLC</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Server</span>

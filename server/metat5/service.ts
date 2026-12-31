@@ -4,6 +4,7 @@ import { execute, query, queryOne, withTransaction } from '../db.ts';
 import { generateUniqueAccountId } from '../client-ids.ts';
 import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import {
+  ACCOUNT_REF_RE,
   buildMetaT5LaunchUrl,
   computeRequestFingerprint,
   fromCents,
@@ -15,6 +16,138 @@ import {
   parseStrictMoneyAmount,
   toCents,
 } from './crypto.ts';
+
+export interface PublishedBrokerEvent {
+  eventSeq: number;
+  eventUid: string;
+  accountRef: string;
+  accountSeq: number;
+  userId: number;
+  eventType: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+type BrokerEventPublisher = (events: PublishedBrokerEvent[]) => void;
+let brokerEventPublisher: BrokerEventPublisher | null = null;
+
+export function registerBrokerEventPublisher(fn: BrokerEventPublisher): void {
+  brokerEventPublisher = fn;
+}
+
+function publishPostCommitBrokerEvents(events: PublishedBrokerEvent[]): void {
+  if (events.length === 0 || !brokerEventPublisher) return;
+  try {
+    brokerEventPublisher(events);
+  } catch {
+    // Non-fatal post-commit WS fan-out
+  }
+}
+
+export function getBrokerIdentityForAccount(isVirtual: boolean): {
+  companyName: string;
+  brokerName: string;
+  server: string;
+  serverName: string;
+} {
+  const companyName = config.metat5.brokerCompanyName || 'DERIV SVG LLC';
+  const server = isVirtual ? config.metat5.demoServerName || 'Deriv-Demo' : config.metat5.realServerName || 'Deriv-Server-02';
+  return {
+    companyName,
+    brokerName: companyName,
+    server,
+    serverName: server,
+  };
+}
+
+export function assertValidPersistedAccountRef(
+  account: { id?: number | string; metat5_account_ref?: string | null },
+  context = 'account operation'
+): string {
+  const ref = String(account?.metat5_account_ref || '').trim().toUpperCase();
+  if (!ref || !ACCOUNT_REF_RE.test(ref)) {
+    throw new MetaT5Error(
+      422,
+      'MISSING_ACCOUNT_REFERENCE',
+      `CFD account (id=${account?.id ?? 'unknown'}) is missing a valid persistent metat5_account_ref for ${context}. Run database migration 008 or resolve via the authenticated integration.`
+    );
+  }
+  return ref;
+}
+
+async function appendBrokerEventInServiceTx(
+  client: PoolClient,
+  params: {
+    accountId: number;
+    accountRef: string;
+    userId: number;
+    eventType: string;
+    payload: Record<string, unknown>;
+  }
+): Promise<PublishedBrokerEvent> {
+  const safeRef = assertValidPersistedAccountRef({ id: params.accountId, metat5_account_ref: params.accountRef }, 'event emission');
+  const seqRes = await client.query<{ account_event_seq: string | number }>(
+    `UPDATE metat5_accounts
+     SET account_event_seq = COALESCE(account_event_seq, 0) + 1
+     WHERE id = $1
+     RETURNING account_event_seq`,
+    [params.accountId]
+  );
+  const accountSeq = Number(seqRes.rows[0]?.account_event_seq || 1);
+  const eventUid = generateUid('m5evt');
+  const inserted = await client.query<{ event_seq: string | number; created_at: string }>(
+    `INSERT INTO metat5_broker_events (
+      event_uid, metat5_account_ref, account_seq, user_id, event_type, payload_json
+    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    RETURNING event_seq, created_at`,
+    [eventUid, safeRef, accountSeq, params.userId, params.eventType, JSON.stringify(params.payload)]
+  );
+  return {
+    eventSeq: Number(inserted.rows[0].event_seq),
+    eventUid,
+    accountRef: safeRef,
+    accountSeq,
+    userId: params.userId,
+    eventType: params.eventType,
+    payload: params.payload,
+    createdAt: inserted.rows[0].created_at,
+  };
+}
+
+function assertCurrencyMatches(requested: unknown, accountCurrency: string, context: string): string {
+  const acctCur = String(accountCurrency || 'USD').trim().toUpperCase();
+  if (requested === undefined || requested === null || String(requested).trim() === '') {
+    return acctCur;
+  }
+  const reqCur = String(requested).trim().toUpperCase();
+  if (!/^[A-Z]{3,6}$/.test(reqCur)) {
+    throw new MetaT5Error(400, 'INVALID_CURRENCY', `Invalid currency code "${reqCur}" for ${context}.`);
+  }
+  if (reqCur !== acctCur) {
+    throw new MetaT5Error(
+      400,
+      'CURRENCY_MISMATCH',
+      `Currency mismatch for ${context}: requested ${reqCur}, account currency is ${acctCur}.`
+    );
+  }
+  return acctCur;
+}
+
+async function syncWalletBucketFromConnectedAccountsTx(
+  client: PoolClient,
+  userId: number,
+  isVirtual: boolean,
+  bucket: 'mt5_standard' | 'mt5_gold',
+  wallets: Record<string, number>
+): Promise<void> {
+  const rows = await client.query<{ allocated_balance: string | number }>(
+    `SELECT allocated_balance FROM metat5_accounts
+     WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3`,
+    [userId, isVirtual, bucket]
+  );
+  const sumCents = rows.rows.reduce((s, r) => s + toCents(Number(r.allocated_balance || 0)), 0);
+  wallets[bucket] = fromCents(sumCents);
+}
 
 export class MetaT5Error extends Error {
   status: number;
@@ -59,15 +192,24 @@ export interface SerializedMetaT5Account {
   id: number;
   metat5AccountRef: string;
   externalUserId: number;
+  customerId: number;
   connectedAccountId: number | null;
+  accountId: number | null;
   externalLoginId: string;
+  accountNumber: string;
+  accountHolderName?: string;
   accountType: string;
   walletBucket: MetaT5WalletBucket;
   currency: string;
   isVirtual: boolean;
   leverage: number;
   status: MetaT5AccountStatus;
+  broker: string;
+  brokerName: string;
+  server: string;
+  serverName: string;
   allocatedBalance: number;
+  balance: number;
   reservedMargin: number;
   availableBalance: number;
   unrealizedPnl: number;
@@ -78,7 +220,9 @@ export interface SerializedMetaT5Account {
   updatedAt: string;
 }
 
-export function serializeMetaT5Account(row: MetaT5AccountRow): SerializedMetaT5Account {
+export function serializeMetaT5Account(
+  row: MetaT5AccountRow & { u_full_name?: string | null }
+): SerializedMetaT5Account {
   const allocatedCents = toCents(Number(row.allocated_balance || 0));
   const reservedCents = toCents(Number(row.reserved_margin || 0));
   const unrealizedCents = toCents(Number(row.unrealized_pnl || 0));
@@ -86,20 +230,33 @@ export function serializeMetaT5Account(row: MetaT5AccountRow): SerializedMetaT5A
   const availableCents = Math.max(0, allocatedCents - reservedCents);
   const bucket: MetaT5WalletBucket =
     row.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
+  const isVirtual = Boolean(row.is_virtual);
+  const brokerInfo = getBrokerIdentityForAccount(isVirtual);
+  const accountRef = String(row.metat5_account_ref || '').trim();
+  const allocated = fromCents(allocatedCents);
 
   return {
     id: Number(row.id),
-    metat5AccountRef: row.metat5_account_ref,
+    metat5AccountRef: accountRef,
     externalUserId: Number(row.user_id),
+    customerId: Number(row.user_id),
     connectedAccountId: row.connected_account_id ? Number(row.connected_account_id) : null,
+    accountId: row.connected_account_id ? Number(row.connected_account_id) : null,
     externalLoginId: row.external_login_id,
+    accountNumber: row.external_login_id,
+    ...(row.u_full_name ? { accountHolderName: String(row.u_full_name) } : {}),
     accountType: row.account_type,
     walletBucket: bucket,
     currency: row.currency || 'USD',
-    isVirtual: Boolean(row.is_virtual),
+    isVirtual,
     leverage: Number(row.leverage || 1000),
     status: row.status,
-    allocatedBalance: fromCents(allocatedCents),
+    broker: brokerInfo.companyName,
+    brokerName: brokerInfo.companyName,
+    server: brokerInfo.server,
+    serverName: brokerInfo.server,
+    allocatedBalance: allocated,
+    balance: allocated,
     reservedMargin: fromCents(reservedCents),
     availableBalance: fromCents(availableCents),
     unrealizedPnl: fromCents(unrealizedCents),
@@ -255,6 +412,7 @@ export async function resolveOrCreateMappingTx(
     if (Number(existing.user_id) !== userId) {
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
     }
+    assertValidPersistedAccountRef(existing, 'account lookup');
     let locked = false;
     if (existing.connected_account_id) {
       const caRes = await client.query<{ balance_locked_by_admin: boolean }>(
@@ -304,6 +462,7 @@ export async function resolveOrCreateMappingTx(
         [userId, wantVirtual]
       );
       if (existingMapRes.rows[0]) {
+        assertValidPersistedAccountRef(existingMapRes.rows[0], 'account resolution');
         return { account: existingMapRes.rows[0], balanceLockedByAdmin: false };
       }
 
@@ -330,6 +489,7 @@ export async function resolveOrCreateMappingTx(
     [connectedRow.id]
   );
   if (mappedRes.rows[0]) {
+    assertValidPersistedAccountRef(mappedRes.rows[0], 'connected account mapping');
     return {
       account: mappedRes.rows[0],
       balanceLockedByAdmin: Boolean(connectedRow.balance_locked_by_admin),
@@ -369,8 +529,12 @@ export async function resolveOrCreateMappingTx(
 }
 
 export async function listUserMetaT5Accounts(userId: number): Promise<SerializedMetaT5Account[]> {
-  const rows = await query<MetaT5AccountRow>(
-    'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
+  const rows = await query<MetaT5AccountRow & { u_full_name: string }>(
+    `SELECT m.*, u.full_name AS u_full_name
+     FROM metat5_accounts m
+     JOIN users u ON u.id = m.user_id
+     WHERE m.user_id = $1
+     ORDER BY m.is_virtual ASC, m.id ASC`,
     [userId]
   );
   return rows.map(serializeMetaT5Account);
@@ -644,7 +808,7 @@ export async function redeemMetaT5SsoTicket(params: {
       details: { ticketId: ticket.ticket_id },
     });
 
-    const serializedAccount = serializeMetaT5Account(account);
+    const serializedAccount = serializeMetaT5Account({ ...account, u_full_name: user.full_name });
 
     return {
       ticketId: ticket.ticket_id,
@@ -738,6 +902,10 @@ export async function checkIdempotencyTx(
   idempotencyKey: string,
   fingerprint: string
 ): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  // Serialize concurrent identical (scope, idempotencyKey) calls before checking the table,
+  // because SELECT ... FOR UPDATE does not lock non-existent rows under race conditions.
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${scope}:${idempotencyKey}`]);
+
   const res = await client.query<{
     request_fingerprint: string;
     response_status: number;
@@ -769,6 +937,7 @@ export async function allocateFundsToMetaT5Account(params: {
   accountRef?: string | null;
   isVirtual?: boolean;
   amount: unknown;
+  currency?: string;
   sourceBucket?: MetaT5WalletBucket;
   idempotencyKey: unknown;
   referenceId?: string;
@@ -777,7 +946,7 @@ export async function allocateFundsToMetaT5Account(params: {
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const amount = parseStrictMoneyAmount(params.amount);
   if (amount === null) {
-    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Amount must be a positive USD value between 0.01 and 1,000,000.00.');
+    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Amount must be a positive value between 0.01 and 1,000,000.00.');
   }
   const amountCents = toCents(amount);
   const idempotencyKey = assertIdempotencyKey(params.idempotencyKey);
@@ -785,6 +954,10 @@ export async function allocateFundsToMetaT5Account(params: {
     params.sourceBucket === 'mt5_standard' || params.sourceBucket === 'mt5_gold'
       ? params.sourceBucket
       : 'main_usd';
+  const requestedCurrency =
+    params.currency !== undefined && params.currency !== null && String(params.currency).trim() !== ''
+      ? String(params.currency).trim().toUpperCase()
+      : null;
 
   const fingerprint = computeRequestFingerprint({
     op: 'allocation',
@@ -792,10 +965,13 @@ export async function allocateFundsToMetaT5Account(params: {
     accountRef: params.accountRef ?? null,
     connectedAccountId: params.connectedAccountId ?? null,
     amount,
+    currency: requestedCurrency,
     sourceBucket,
   });
 
-  return withTransaction(async (client) => {
+  const eventsToPublish: PublishedBrokerEvent[] = [];
+
+  const result = await withTransaction(async (client) => {
     const replay = await checkIdempotencyTx(client, 'allocation', idempotencyKey, fingerprint);
     if (replay) return replay;
 
@@ -816,7 +992,7 @@ export async function allocateFundsToMetaT5Account(params: {
     }
 
     const userRes = await client.query<any>(
-      `SELECT id, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended,
+      `SELECT id, full_name, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended,
               virtual_workspace_balance, real_wallets_json, demo_wallets_json
        FROM users WHERE id = $1 FOR UPDATE`,
       [resolvedUserId]
@@ -833,6 +1009,9 @@ export async function allocateFundsToMetaT5Account(params: {
       isVirtual: params.isVirtual,
     });
 
+    const safeAccountRef = assertValidPersistedAccountRef(account, 'wallet-to-METAT5 transfer');
+    const currency = assertCurrencyMatches(requestedCurrency, account.currency || 'USD', 'wallet-to-METAT5 transfer');
+
     if (account.status !== 'active') {
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', `CFD account is ${account.status} and cannot receive allocations.`);
     }
@@ -843,7 +1022,11 @@ export async function allocateFundsToMetaT5Account(params: {
     const isVirtual = Boolean(account.is_virtual);
     const wallets = parseWalletJson(isVirtual ? user.demo_wallets_json : user.real_wallets_json);
     const walletCol = isVirtual ? 'demo_wallets_json' : 'real_wallets_json';
-    const walletBalanceCents = toCents(Number(wallets[sourceBucket] || 0));
+    const walletBalanceCents = toCents(
+      isVirtual && sourceBucket === 'main_usd'
+        ? Number(user.virtual_workspace_balance ?? wallets.main_usd ?? 0)
+        : Number(wallets[sourceBucket] || 0)
+    );
 
     if (walletBalanceCents < amountCents) {
       await appendMetaT5AuditLog(client, {
@@ -851,16 +1034,16 @@ export async function allocateFundsToMetaT5Account(params: {
         actorType: params.actorType,
         actorId: params.actorId,
         userId: resolvedUserId,
-        accountRef: account.metat5_account_ref,
+        accountRef: safeAccountRef,
         ipAddress: params.ipAddress,
         outcome: 'rejected',
         reason: 'INSUFFICIENT_WALLET_BALANCE',
-        details: { amount, sourceBucket, availableWallet: fromCents(walletBalanceCents), isVirtual },
+        details: { amount, currency, sourceBucket, availableWallet: fromCents(walletBalanceCents), isVirtual },
       });
       throw new MetaT5Error(
         409,
         'INSUFFICIENT_WALLET_BALANCE',
-        `Insufficient ${isVirtual ? 'demo' : 'real'} ${sourceBucket} balance (${fromCents(walletBalanceCents).toFixed(2)} USD available).`
+        `Insufficient ${isVirtual ? 'demo' : 'real'} ${sourceBucket} balance (${fromCents(walletBalanceCents).toFixed(2)} ${currency} available).`
       );
     }
 
@@ -869,13 +1052,6 @@ export async function allocateFundsToMetaT5Account(params: {
       isVirtual && sourceBucket === 'main_usd'
         ? wallets.main_usd
         : Number(user.virtual_workspace_balance || 0);
-
-    await client.query(
-      isVirtual
-        ? `UPDATE users SET ${walletCol} = $1, virtual_workspace_balance = $2, updated_at = NOW() WHERE id = $3`
-        : `UPDATE users SET ${walletCol} = $1, updated_at = NOW() WHERE id = $2`,
-      isVirtual ? [JSON.stringify(wallets), nextVirtualWorkspace, resolvedUserId] : [JSON.stringify(wallets), resolvedUserId]
-    );
 
     const beforeCents = toCents(Number(account.allocated_balance || 0));
     const afterCents = beforeCents + amountCents;
@@ -899,28 +1075,44 @@ export async function allocateFundsToMetaT5Account(params: {
       );
     }
 
+    const destBucket: 'mt5_standard' | 'mt5_gold' =
+      account.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
+    await syncWalletBucketFromConnectedAccountsTx(client, resolvedUserId, isVirtual, destBucket, wallets);
+
+    await client.query(
+      isVirtual
+        ? `UPDATE users SET ${walletCol} = $1, virtual_workspace_balance = $2, updated_at = NOW() WHERE id = $3`
+        : `UPDATE users SET ${walletCol} = $1, updated_at = NOW() WHERE id = $2`,
+      isVirtual ? [JSON.stringify(wallets), nextVirtualWorkspace, resolvedUserId] : [JSON.stringify(wallets), resolvedUserId]
+    );
+
     const referenceId = (params.referenceId || generateUid('M5ALLOC')).slice(0, 120);
     const entryUid = generateUid('m5led');
+    const sourceAccount = `wallet:${isVirtual ? 'demo' : 'real'}:${sourceBucket}`;
+    const destinationAccount = safeAccountRef;
     const ledgerRes = await client.query<any>(
       `INSERT INTO metat5_ledger_entries (
         entry_uid, metat5_account_id, metat5_account_ref, user_id,
         entry_type, direction, amount, signed_amount,
         balance_before, balance_after, reserved_margin_before, reserved_margin_after,
-        currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
-        actor_type, actor_id, metadata_json
-      ) VALUES ($1, $2, $3, $4, 'allocation', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
+        currency, source_bucket, source_account, destination_account, transfer_status,
+        idempotency_key, request_fingerprint, reference_id,
+        actor_type, actor_id, metadata_json, completed_at
+      ) VALUES ($1, $2, $3, $4, 'allocation', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, 'completed', $13, $14, $15, $16, $17, $18::jsonb, NOW())
       RETURNING *`,
       [
         entryUid,
         account.id,
-        account.metat5_account_ref,
+        safeAccountRef,
         resolvedUserId,
         amount.toFixed(2),
         fromCents(beforeCents).toFixed(2),
         fromCents(afterCents).toFixed(2),
         fromCents(reservedCents).toFixed(2),
-        account.currency || 'USD',
+        currency,
         sourceBucket,
+        sourceAccount,
+        destinationAccount,
         idempotencyKey,
         fingerprint,
         referenceId,
@@ -933,17 +1125,20 @@ export async function allocateFundsToMetaT5Account(params: {
     await client.query(
       `INSERT INTO cashier_transactions (
         user_id, tx_type, method, provider, account_from, account_to,
-        amount, currency, fee, reference_id, status, account_mode, metadata_json
-      ) VALUES ($1, 'transfer', 'METAT5 Allocation', 'metat5', $2, $3, $4, $5, 0, $6, 'completed', $7, $8::jsonb)`,
+        amount, currency, fee, reference_id, idempotency_key, metat5_account_ref,
+        status, account_mode, metadata_json, completed_at
+      ) VALUES ($1, 'transfer', 'METAT5 Allocation', 'metat5', $2, $3, $4, $5, 0, $6, $7, $8, 'completed', $9, $10::jsonb, NOW())`,
       [
         resolvedUserId,
         sourceBucket,
-        account.metat5_account_ref,
+        safeAccountRef,
         amount,
-        account.currency || 'USD',
+        currency,
         referenceId,
+        `alloc:${idempotencyKey}`,
+        safeAccountRef,
         isVirtual ? 'demo' : 'real',
-        JSON.stringify({ entryUid, idempotencyKey }),
+        JSON.stringify({ entryUid, idempotencyKey, sourceAccount, destinationAccount }),
       ]
     );
 
@@ -952,32 +1147,87 @@ export async function allocateFundsToMetaT5Account(params: {
       actorType: params.actorType,
       actorId: params.actorId,
       userId: resolvedUserId,
-      accountRef: account.metat5_account_ref,
+      accountRef: safeAccountRef,
       ipAddress: params.ipAddress,
       outcome: 'success',
-      details: { amount, sourceBucket, referenceId, entryUid, isVirtual },
+      details: { amount, currency, sourceBucket, sourceAccount, destinationAccount, referenceId, entryUid, isVirtual },
     });
+
+    const serializedAccount = serializeMetaT5Account({ ...updatedAcct, u_full_name: user.full_name });
+    const ledRow = ledgerRes.rows[0];
+    const completedAt = ledRow.completed_at || ledRow.created_at;
+
+    eventsToPublish.push(
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(account.id),
+        accountRef: safeAccountRef,
+        userId: resolvedUserId,
+        eventType: 'ledger.entry',
+        payload: {
+          entryUid,
+          entryType: 'allocation',
+          direction: 'credit',
+          amount,
+          currency,
+          sourceAccount,
+          destinationAccount,
+          referenceId,
+          balanceAfter: serializedAccount.allocatedBalance,
+        },
+      }),
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(account.id),
+        accountRef: safeAccountRef,
+        userId: resolvedUserId,
+        eventType: 'account.updated',
+        payload: {
+          accountRef: safeAccountRef,
+          allocatedBalance: serializedAccount.allocatedBalance,
+          availableBalance: serializedAccount.availableBalance,
+          reservedMargin: serializedAccount.reservedMargin,
+          equity: serializedAccount.equity,
+          currency,
+          reason: 'allocation',
+        },
+      })
+    );
 
     const responseBody = {
       ok: true,
       idempotentReplay: false,
+      transactionId: entryUid,
       referenceId,
       entryUid,
-      account: serializeMetaT5Account(updatedAcct),
+      customerId: resolvedUserId,
+      metat5AccountRef: safeAccountRef,
+      sourceAccount,
+      destinationAccount,
+      amount,
+      currency,
+      status: 'completed',
+      createdAt: ledRow.created_at,
+      completedAt,
+      account: serializedAccount,
       sourceWallet: {
         bucket: sourceBucket,
         isVirtual,
+        currency,
         balanceAfter: wallets[sourceBucket],
       },
       ledgerEntry: {
-        entryUid: ledgerRes.rows[0].entry_uid,
-        entryType: ledgerRes.rows[0].entry_type,
-        direction: ledgerRes.rows[0].direction,
-        amount: Number(ledgerRes.rows[0].amount),
-        balanceBefore: Number(ledgerRes.rows[0].balance_before),
-        balanceAfter: Number(ledgerRes.rows[0].balance_after),
-        referenceId: ledgerRes.rows[0].reference_id,
-        createdAt: ledgerRes.rows[0].created_at,
+        entryUid: ledRow.entry_uid,
+        entryType: ledRow.entry_type,
+        direction: ledRow.direction,
+        amount: Number(ledRow.amount),
+        currency: ledRow.currency,
+        sourceAccount,
+        destinationAccount,
+        status: 'completed',
+        balanceBefore: Number(ledRow.balance_before),
+        balanceAfter: Number(ledRow.balance_after),
+        referenceId: ledRow.reference_id,
+        createdAt: ledRow.created_at,
+        completedAt,
       },
     };
 
@@ -989,6 +1239,9 @@ export async function allocateFundsToMetaT5Account(params: {
 
     return { status: 200, body: responseBody };
   });
+
+  publishPostCommitBrokerEvents(eventsToPublish);
+  return result;
 }
 
 export async function withdrawFundsFromMetaT5Account(params: {
@@ -998,6 +1251,7 @@ export async function withdrawFundsFromMetaT5Account(params: {
   connectedAccountId?: number | null;
   accountRef?: string | null;
   amount: unknown;
+  currency?: string;
   destinationBucket?: MetaT5WalletBucket;
   idempotencyKey: unknown;
   referenceId?: string;
@@ -1006,7 +1260,7 @@ export async function withdrawFundsFromMetaT5Account(params: {
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const amount = parseStrictMoneyAmount(params.amount);
   if (amount === null) {
-    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Amount must be a positive USD value between 0.01 and 1,000,000.00.');
+    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Amount must be a positive value between 0.01 and 1,000,000.00.');
   }
   const amountCents = toCents(amount);
   const idempotencyKey = assertIdempotencyKey(params.idempotencyKey);
@@ -1014,6 +1268,10 @@ export async function withdrawFundsFromMetaT5Account(params: {
     params.destinationBucket === 'mt5_standard' || params.destinationBucket === 'mt5_gold'
       ? params.destinationBucket
       : 'main_usd';
+  const requestedCurrency =
+    params.currency !== undefined && params.currency !== null && String(params.currency).trim() !== ''
+      ? String(params.currency).trim().toUpperCase()
+      : null;
 
   const fingerprint = computeRequestFingerprint({
     op: 'withdrawal',
@@ -1021,10 +1279,13 @@ export async function withdrawFundsFromMetaT5Account(params: {
     accountRef: params.accountRef ?? null,
     connectedAccountId: params.connectedAccountId ?? null,
     amount,
+    currency: requestedCurrency,
     destinationBucket,
   });
 
-  return withTransaction(async (client) => {
+  const eventsToPublish: PublishedBrokerEvent[] = [];
+
+  const result = await withTransaction(async (client) => {
     const replay = await checkIdempotencyTx(client, 'withdrawal', idempotencyKey, fingerprint);
     if (replay) return replay;
 
@@ -1044,7 +1305,7 @@ export async function withdrawFundsFromMetaT5Account(params: {
     }
 
     const userRes = await client.query<any>(
-      `SELECT id, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended,
+      `SELECT id, full_name, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended,
               virtual_workspace_balance, real_wallets_json, demo_wallets_json
        FROM users WHERE id = $1 FOR UPDATE`,
       [resolvedUserId]
@@ -1059,6 +1320,9 @@ export async function withdrawFundsFromMetaT5Account(params: {
       connectedAccountId: params.connectedAccountId,
       accountRef: params.accountRef,
     });
+
+    const safeAccountRef = assertValidPersistedAccountRef(account, 'METAT5-to-wallet transfer');
+    const currency = assertCurrencyMatches(requestedCurrency, account.currency || 'USD', 'METAT5-to-wallet transfer');
 
     if (account.status !== 'active') {
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', `CFD account is ${account.status}; withdrawals are restricted.`);
@@ -1077,12 +1341,13 @@ export async function withdrawFundsFromMetaT5Account(params: {
         actorType: params.actorType,
         actorId: params.actorId,
         userId: resolvedUserId,
-        accountRef: account.metat5_account_ref,
+        accountRef: safeAccountRef,
         ipAddress: params.ipAddress,
         outcome: 'rejected',
         reason: 'INSUFFICIENT_AVAILABLE_BALANCE',
         details: {
           amount,
+          currency,
           allocatedBalance: fromCents(beforeCents),
           reservedMargin: fromCents(reservedCents),
           availableBalance: fromCents(availableCents),
@@ -1091,7 +1356,7 @@ export async function withdrawFundsFromMetaT5Account(params: {
       throw new MetaT5Error(
         409,
         'INSUFFICIENT_AVAILABLE_BALANCE',
-        `Requested withdrawal exceeds available free balance (${fromCents(availableCents).toFixed(2)} USD available after ${fromCents(reservedCents).toFixed(2)} USD reserved margin).`
+        `Requested withdrawal exceeds available free balance (${fromCents(availableCents).toFixed(2)} ${currency} available after ${fromCents(reservedCents).toFixed(2)} ${currency} reserved margin).`
       );
     }
 
@@ -1118,7 +1383,17 @@ export async function withdrawFundsFromMetaT5Account(params: {
     const isVirtual = Boolean(account.is_virtual);
     const wallets = parseWalletJson(isVirtual ? user.demo_wallets_json : user.real_wallets_json);
     const walletCol = isVirtual ? 'demo_wallets_json' : 'real_wallets_json';
-    wallets[destinationBucket] = fromCents(toCents(Number(wallets[destinationBucket] || 0)) + amountCents);
+    const currentDestCents = toCents(
+      isVirtual && destinationBucket === 'main_usd'
+        ? Number(user.virtual_workspace_balance ?? wallets.main_usd ?? 0)
+        : Number(wallets[destinationBucket] || 0)
+    );
+    wallets[destinationBucket] = fromCents(currentDestCents + amountCents);
+    const sourceBucketKey: 'mt5_standard' | 'mt5_gold' =
+      account.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
+    if (destinationBucket !== sourceBucketKey) {
+      await syncWalletBucketFromConnectedAccountsTx(client, resolvedUserId, isVirtual, sourceBucketKey, wallets);
+    }
     const nextVirtualWorkspace =
       isVirtual && destinationBucket === 'main_usd'
         ? wallets.main_usd
@@ -1134,28 +1409,33 @@ export async function withdrawFundsFromMetaT5Account(params: {
     const referenceId = (params.referenceId || generateUid('M5WDR')).slice(0, 120);
     const entryUid = generateUid('m5led');
     const signedAmount = (-amount).toFixed(2);
+    const sourceAccount = safeAccountRef;
+    const destinationAccount = `wallet:${isVirtual ? 'demo' : 'real'}:${destinationBucket}`;
 
     const ledgerRes = await client.query<any>(
       `INSERT INTO metat5_ledger_entries (
         entry_uid, metat5_account_id, metat5_account_ref, user_id,
         entry_type, direction, amount, signed_amount,
         balance_before, balance_after, reserved_margin_before, reserved_margin_after,
-        currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
-        actor_type, actor_id, metadata_json
-      ) VALUES ($1, $2, $3, $4, 'withdrawal', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
+        currency, source_bucket, source_account, destination_account, transfer_status,
+        idempotency_key, request_fingerprint, reference_id,
+        actor_type, actor_id, metadata_json, completed_at
+      ) VALUES ($1, $2, $3, $4, 'withdrawal', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, 'completed', $14, $15, $16, $17, $18, $19::jsonb, NOW())
       RETURNING *`,
       [
         entryUid,
         account.id,
-        account.metat5_account_ref,
+        safeAccountRef,
         resolvedUserId,
         amount.toFixed(2),
         signedAmount,
         fromCents(beforeCents).toFixed(2),
         fromCents(afterCents).toFixed(2),
         fromCents(reservedCents).toFixed(2),
-        account.currency || 'USD',
+        currency,
         destinationBucket,
+        sourceAccount,
+        destinationAccount,
         idempotencyKey,
         fingerprint,
         referenceId,
@@ -1168,17 +1448,20 @@ export async function withdrawFundsFromMetaT5Account(params: {
     await client.query(
       `INSERT INTO cashier_transactions (
         user_id, tx_type, method, provider, account_from, account_to,
-        amount, currency, fee, reference_id, status, account_mode, metadata_json
-      ) VALUES ($1, 'transfer', 'METAT5 Withdrawal', 'metat5', $2, $3, $4, $5, 0, $6, 'completed', $7, $8::jsonb)`,
+        amount, currency, fee, reference_id, idempotency_key, metat5_account_ref,
+        status, account_mode, metadata_json, completed_at
+      ) VALUES ($1, 'transfer', 'METAT5 Withdrawal', 'metat5', $2, $3, $4, $5, 0, $6, $7, $8, 'completed', $9, $10::jsonb, NOW())`,
       [
         resolvedUserId,
-        account.metat5_account_ref,
+        safeAccountRef,
         destinationBucket,
         amount,
-        account.currency || 'USD',
+        currency,
         referenceId,
+        `wdr:${idempotencyKey}`,
+        safeAccountRef,
         isVirtual ? 'demo' : 'real',
-        JSON.stringify({ entryUid, idempotencyKey }),
+        JSON.stringify({ entryUid, idempotencyKey, sourceAccount, destinationAccount }),
       ]
     );
 
@@ -1187,32 +1470,87 @@ export async function withdrawFundsFromMetaT5Account(params: {
       actorType: params.actorType,
       actorId: params.actorId,
       userId: resolvedUserId,
-      accountRef: account.metat5_account_ref,
+      accountRef: safeAccountRef,
       ipAddress: params.ipAddress,
       outcome: 'success',
-      details: { amount, destinationBucket, referenceId, entryUid, isVirtual },
+      details: { amount, currency, destinationBucket, sourceAccount, destinationAccount, referenceId, entryUid, isVirtual },
     });
+
+    const serializedAccount = serializeMetaT5Account({ ...updatedAcct, u_full_name: user.full_name });
+    const ledRow = ledgerRes.rows[0];
+    const completedAt = ledRow.completed_at || ledRow.created_at;
+
+    eventsToPublish.push(
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(account.id),
+        accountRef: safeAccountRef,
+        userId: resolvedUserId,
+        eventType: 'ledger.entry',
+        payload: {
+          entryUid,
+          entryType: 'withdrawal',
+          direction: 'debit',
+          amount,
+          currency,
+          sourceAccount,
+          destinationAccount,
+          referenceId,
+          balanceAfter: serializedAccount.allocatedBalance,
+        },
+      }),
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(account.id),
+        accountRef: safeAccountRef,
+        userId: resolvedUserId,
+        eventType: 'account.updated',
+        payload: {
+          accountRef: safeAccountRef,
+          allocatedBalance: serializedAccount.allocatedBalance,
+          availableBalance: serializedAccount.availableBalance,
+          reservedMargin: serializedAccount.reservedMargin,
+          equity: serializedAccount.equity,
+          currency,
+          reason: 'withdrawal',
+        },
+      })
+    );
 
     const responseBody = {
       ok: true,
       idempotentReplay: false,
+      transactionId: entryUid,
       referenceId,
       entryUid,
-      account: serializeMetaT5Account(updatedAcct),
+      customerId: resolvedUserId,
+      metat5AccountRef: safeAccountRef,
+      sourceAccount,
+      destinationAccount,
+      amount,
+      currency,
+      status: 'completed',
+      createdAt: ledRow.created_at,
+      completedAt,
+      account: serializedAccount,
       destinationWallet: {
         bucket: destinationBucket,
         isVirtual,
+        currency,
         balanceAfter: wallets[destinationBucket],
       },
       ledgerEntry: {
-        entryUid: ledgerRes.rows[0].entry_uid,
-        entryType: ledgerRes.rows[0].entry_type,
-        direction: ledgerRes.rows[0].direction,
-        amount: Number(ledgerRes.rows[0].amount),
-        balanceBefore: Number(ledgerRes.rows[0].balance_before),
-        balanceAfter: Number(ledgerRes.rows[0].balance_after),
-        referenceId: ledgerRes.rows[0].reference_id,
-        createdAt: ledgerRes.rows[0].created_at,
+        entryUid: ledRow.entry_uid,
+        entryType: ledRow.entry_type,
+        direction: ledRow.direction,
+        amount: Number(ledRow.amount),
+        currency: ledRow.currency,
+        sourceAccount,
+        destinationAccount,
+        status: 'completed',
+        balanceBefore: Number(ledRow.balance_before),
+        balanceAfter: Number(ledRow.balance_after),
+        referenceId: ledRow.reference_id,
+        createdAt: ledRow.created_at,
+        completedAt,
       },
     };
 
@@ -1224,6 +1562,384 @@ export async function withdrawFundsFromMetaT5Account(params: {
 
     return { status: 200, body: responseBody };
   });
+
+  publishPostCommitBrokerEvents(eventsToPublish);
+  return result;
+}
+
+export async function transferBetweenMetaT5Accounts(params: {
+  actorType: 'user' | 'service' | 'admin';
+  actorId: string;
+  userId?: number;
+  sourceAccountRef?: string | null;
+  sourceConnectedAccountId?: number | null;
+  destinationAccountRef?: string | null;
+  destinationConnectedAccountId?: number | null;
+  amount: unknown;
+  currency?: string;
+  idempotencyKey: unknown;
+  referenceId?: string;
+  note?: string;
+  ipAddress?: string;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const amount = parseStrictMoneyAmount(params.amount);
+  if (amount === null) {
+    throw new MetaT5Error(400, 'INVALID_AMOUNT', 'Amount must be a positive value between 0.01 and 1,000,000.00.');
+  }
+  const amountCents = toCents(amount);
+  const idempotencyKey = assertIdempotencyKey(params.idempotencyKey);
+  const srcRefInput = params.sourceAccountRef ? String(params.sourceAccountRef).trim().toUpperCase() : null;
+  const dstRefInput = params.destinationAccountRef ? String(params.destinationAccountRef).trim().toUpperCase() : null;
+  if (!srcRefInput && !params.sourceConnectedAccountId) {
+    throw new MetaT5Error(400, 'MISSING_SOURCE_ACCOUNT', 'A valid source account reference or account ID is required.');
+  }
+  if (!dstRefInput && !params.destinationConnectedAccountId) {
+    throw new MetaT5Error(400, 'MISSING_DESTINATION_ACCOUNT', 'A valid destination account reference or account ID is required.');
+  }
+  if (srcRefInput && dstRefInput && srcRefInput === dstRefInput) {
+    throw new MetaT5Error(400, 'SAME_ACCOUNT_TRANSFER', 'Source and destination accounts must be different.');
+  }
+  const requestedCurrency =
+    params.currency !== undefined && params.currency !== null && String(params.currency).trim() !== ''
+      ? String(params.currency).trim().toUpperCase()
+      : null;
+
+  const fingerprint = computeRequestFingerprint({
+    op: 'transfer_a2a',
+    userId: params.userId ?? null,
+    sourceAccountRef: srcRefInput,
+    sourceConnectedAccountId: params.sourceConnectedAccountId ?? null,
+    destinationAccountRef: dstRefInput,
+    destinationConnectedAccountId: params.destinationConnectedAccountId ?? null,
+    amount,
+    currency: requestedCurrency,
+  });
+
+  const eventsToPublish: PublishedBrokerEvent[] = [];
+
+  const result = await withTransaction(async (client) => {
+    const replay = await checkIdempotencyTx(client, 'transfer_a2a', idempotencyKey, fingerprint);
+    if (replay) return replay;
+
+    // Resolve row IDs first without locking so we can lock accounts in deterministic ASC id order (deadlock-free)
+    const lookupAcct = async (ref: string | null, connId?: number | null, label = 'account') => {
+      const r = ref
+        ? await client.query<{ id: number; user_id: number }>('SELECT id, user_id FROM metat5_accounts WHERE metat5_account_ref = $1', [ref])
+        : await client.query<{ id: number; user_id: number }>('SELECT id, user_id FROM metat5_accounts WHERE connected_account_id = $1', [connId]);
+      if (!r.rows[0]) {
+        throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', `Mapped METAT5 ${label} account not found.`);
+      }
+      return r.rows[0];
+    };
+
+    const srcMeta = await lookupAcct(srcRefInput, params.sourceConnectedAccountId, 'source');
+    const dstMeta = await lookupAcct(dstRefInput, params.destinationConnectedAccountId, 'destination');
+    if (Number(srcMeta.id) === Number(dstMeta.id)) {
+      throw new MetaT5Error(400, 'SAME_ACCOUNT_TRANSFER', 'Source and destination accounts must be different.');
+    }
+    if (Number(srcMeta.user_id) !== Number(dstMeta.user_id)) {
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Cannot transfer between accounts belonging to different customers.');
+    }
+    const ownerUserId = Number(srcMeta.user_id);
+    if (params.userId !== undefined && params.userId !== ownerUserId) {
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Accounts do not belong to the authenticated customer.');
+    }
+
+    const userRes = await client.query<any>(
+      `SELECT id, full_name, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended,
+              real_wallets_json, demo_wallets_json
+       FROM users WHERE id = $1 FOR UPDATE`,
+      [ownerUserId]
+    );
+    const user = userRes.rows[0];
+    if (!user) throw new MetaT5Error(404, 'USER_NOT_FOUND', 'User account not found.');
+    assertUserCanTransact(user, 'allocate');
+
+    const lockIds = [Number(srcMeta.id), Number(dstMeta.id)].sort((a, b) => a - b);
+    const lockedRes = await client.query<MetaT5AccountRow>(
+      'SELECT * FROM metat5_accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE',
+      [lockIds]
+    );
+    const srcAcct = lockedRes.rows.find((r) => Number(r.id) === Number(srcMeta.id))!;
+    const dstAcct = lockedRes.rows.find((r) => Number(r.id) === Number(dstMeta.id))!;
+
+    const safeSrcRef = assertValidPersistedAccountRef(srcAcct, 'account-to-account transfer (source)');
+    const safeDstRef = assertValidPersistedAccountRef(dstAcct, 'account-to-account transfer (destination)');
+
+    if (Boolean(srcAcct.is_virtual) !== Boolean(dstAcct.is_virtual)) {
+      throw new MetaT5Error(400, 'CROSS_MODE_TRANSFER_NOT_ALLOWED', 'Transfers between demo and real CFD accounts are not allowed.');
+    }
+    const srcCur = String(srcAcct.currency || 'USD').toUpperCase();
+    const dstCur = String(dstAcct.currency || 'USD').toUpperCase();
+    if (srcCur !== dstCur) {
+      throw new MetaT5Error(400, 'CURRENCY_MISMATCH', `Cannot transfer between ${srcCur} and ${dstCur} accounts.`);
+    }
+    const currency = assertCurrencyMatches(requestedCurrency, srcCur, 'account-to-account transfer');
+
+    if (srcAcct.status !== 'active' || dstAcct.status !== 'active') {
+      throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', 'Both source and destination CFD accounts must be active.');
+    }
+
+    const connIds = [srcAcct.connected_account_id, dstAcct.connected_account_id].filter((x): x is number => Boolean(x));
+    if (connIds.length > 0) {
+      const caLock = await client.query<{ id: number; balance_locked_by_admin: boolean }>(
+        'SELECT id, COALESCE(balance_locked_by_admin, FALSE) AS balance_locked_by_admin FROM connected_accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE',
+        [connIds]
+      );
+      if (caLock.rows.some((r) => r.balance_locked_by_admin)) {
+        throw new MetaT5Error(403, 'ACCOUNT_LOCKED_BY_ADMIN', 'One of the CFD accounts is locked by administration.');
+      }
+    }
+
+    const srcBeforeCents = toCents(Number(srcAcct.allocated_balance || 0));
+    const srcReservedCents = toCents(Number(srcAcct.reserved_margin || 0));
+    const srcAvailCents = Math.max(0, srcBeforeCents - srcReservedCents);
+    if (amountCents > srcAvailCents) {
+      throw new MetaT5Error(
+        409,
+        'INSUFFICIENT_AVAILABLE_BALANCE',
+        `Insufficient free balance on ${safeSrcRef} (${fromCents(srcAvailCents).toFixed(2)} ${currency} available after ${fromCents(srcReservedCents).toFixed(2)} ${currency} reserved margin).`
+      );
+    }
+
+    const srcAfterCents = srcBeforeCents - amountCents;
+    const srcNextEquityCents = srcAfterCents + toCents(Number(srcAcct.unrealized_pnl || 0));
+    const dstBeforeCents = toCents(Number(dstAcct.allocated_balance || 0));
+    const dstReservedCents = toCents(Number(dstAcct.reserved_margin || 0));
+    const dstAfterCents = dstBeforeCents + amountCents;
+    const dstNextEquityCents = dstAfterCents + toCents(Number(dstAcct.unrealized_pnl || 0));
+
+    const updatedSrc = (
+      await client.query<MetaT5AccountRow>(
+        'UPDATE metat5_accounts SET allocated_balance = $1, equity = $2, updated_at = NOW() WHERE id = $3 RETURNING *',
+        [fromCents(srcAfterCents).toFixed(2), fromCents(srcNextEquityCents).toFixed(2), srcAcct.id]
+      )
+    ).rows[0];
+    const updatedDst = (
+      await client.query<MetaT5AccountRow>(
+        'UPDATE metat5_accounts SET allocated_balance = $1, equity = $2, updated_at = NOW() WHERE id = $3 RETURNING *',
+        [fromCents(dstAfterCents).toFixed(2), fromCents(dstNextEquityCents).toFixed(2), dstAcct.id]
+      )
+    ).rows[0];
+
+    if (srcAcct.connected_account_id) {
+      await client.query('UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2', [
+        fromCents(srcAfterCents),
+        srcAcct.connected_account_id,
+      ]);
+    }
+    if (dstAcct.connected_account_id) {
+      await client.query('UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2', [
+        fromCents(dstAfterCents),
+        dstAcct.connected_account_id,
+      ]);
+    }
+
+    const isVirtual = Boolean(srcAcct.is_virtual);
+    const wallets = parseWalletJson(isVirtual ? user.demo_wallets_json : user.real_wallets_json);
+    const walletCol = isVirtual ? 'demo_wallets_json' : 'real_wallets_json';
+    const srcBucket: 'mt5_standard' | 'mt5_gold' = srcAcct.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
+    const dstBucket: 'mt5_standard' | 'mt5_gold' = dstAcct.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
+    await syncWalletBucketFromConnectedAccountsTx(client, ownerUserId, isVirtual, srcBucket, wallets);
+    if (dstBucket !== srcBucket) {
+      await syncWalletBucketFromConnectedAccountsTx(client, ownerUserId, isVirtual, dstBucket, wallets);
+    }
+    await client.query(`UPDATE users SET ${walletCol} = $1, updated_at = NOW() WHERE id = $2`, [
+      JSON.stringify(wallets),
+      ownerUserId,
+    ]);
+
+    const referenceId = (params.referenceId || generateUid('M5XFER')).slice(0, 120);
+    const outEntryUid = generateUid('m5led');
+    const inEntryUid = generateUid('m5led');
+
+    const outLed = (
+      await client.query<any>(
+        `INSERT INTO metat5_ledger_entries (
+          entry_uid, metat5_account_id, metat5_account_ref, user_id,
+          entry_type, direction, amount, signed_amount,
+          balance_before, balance_after, reserved_margin_before, reserved_margin_after,
+          currency, source_bucket, source_account, destination_account, transfer_status,
+          idempotency_key, request_fingerprint, reference_id,
+          actor_type, actor_id, metadata_json, completed_at
+        ) VALUES ($1, $2, $3, $4, 'transfer_out', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, 'completed', $14, $15, $16, $17, $18, $19::jsonb, NOW())
+        RETURNING *`,
+        [
+          outEntryUid,
+          srcAcct.id,
+          safeSrcRef,
+          ownerUserId,
+          amount.toFixed(2),
+          (-amount).toFixed(2),
+          fromCents(srcBeforeCents).toFixed(2),
+          fromCents(srcAfterCents).toFixed(2),
+          fromCents(srcReservedCents).toFixed(2),
+          currency,
+          srcBucket,
+          safeSrcRef,
+          safeDstRef,
+          idempotencyKey,
+          fingerprint,
+          referenceId,
+          params.actorType,
+          params.actorId,
+          JSON.stringify({ note: params.note || '', counterpartyRef: safeDstRef, isVirtual }),
+        ]
+      )
+    ).rows[0];
+
+    const inLed = (
+      await client.query<any>(
+        `INSERT INTO metat5_ledger_entries (
+          entry_uid, metat5_account_id, metat5_account_ref, user_id,
+          entry_type, direction, amount, signed_amount,
+          balance_before, balance_after, reserved_margin_before, reserved_margin_after,
+          currency, source_bucket, source_account, destination_account, transfer_status,
+          idempotency_key, request_fingerprint, reference_id,
+          actor_type, actor_id, metadata_json, completed_at
+        ) VALUES ($1, $2, $3, $4, 'transfer_in', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, 'completed', $13, $14, $15, $16, $17, $18::jsonb, NOW())
+        RETURNING *`,
+        [
+          inEntryUid,
+          dstAcct.id,
+          safeDstRef,
+          ownerUserId,
+          amount.toFixed(2),
+          fromCents(dstBeforeCents).toFixed(2),
+          fromCents(dstAfterCents).toFixed(2),
+          fromCents(dstReservedCents).toFixed(2),
+          currency,
+          dstBucket,
+          safeSrcRef,
+          safeDstRef,
+          idempotencyKey,
+          fingerprint,
+          referenceId,
+          params.actorType,
+          params.actorId,
+          JSON.stringify({ note: params.note || '', counterpartyRef: safeSrcRef, isVirtual }),
+        ]
+      )
+    ).rows[0];
+
+    await client.query(
+      `INSERT INTO cashier_transactions (
+        user_id, tx_type, method, provider, account_from, account_to,
+        amount, currency, fee, reference_id, idempotency_key, metat5_account_ref,
+        status, account_mode, metadata_json, completed_at
+      ) VALUES ($1, 'transfer', 'METAT5 Account Transfer', 'metat5', $2, $3, $4, $5, 0, $6, $7, $8, 'completed', $9, $10::jsonb, NOW())`,
+      [
+        ownerUserId,
+        safeSrcRef,
+        safeDstRef,
+        amount,
+        currency,
+        referenceId,
+        `a2a:${idempotencyKey}`,
+        safeSrcRef,
+        isVirtual ? 'demo' : 'real',
+        JSON.stringify({ outEntryUid, inEntryUid, sourceAccountRef: safeSrcRef, destinationAccountRef: safeDstRef }),
+      ]
+    );
+
+    await appendMetaT5AuditLog(client, {
+      eventType: 'account_transfer',
+      actorType: params.actorType,
+      actorId: params.actorId,
+      userId: ownerUserId,
+      accountRef: safeSrcRef,
+      ipAddress: params.ipAddress,
+      outcome: 'success',
+      details: { amount, currency, sourceAccountRef: safeSrcRef, destinationAccountRef: safeDstRef, referenceId, outEntryUid, inEntryUid },
+    });
+
+    const serSrc = serializeMetaT5Account({ ...updatedSrc, u_full_name: user.full_name });
+    const serDst = serializeMetaT5Account({ ...updatedDst, u_full_name: user.full_name });
+
+    eventsToPublish.push(
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(srcAcct.id),
+        accountRef: safeSrcRef,
+        userId: ownerUserId,
+        eventType: 'account.updated',
+        payload: {
+          accountRef: safeSrcRef,
+          allocatedBalance: serSrc.allocatedBalance,
+          availableBalance: serSrc.availableBalance,
+          reservedMargin: serSrc.reservedMargin,
+          equity: serSrc.equity,
+          currency,
+          reason: 'transfer_out',
+        },
+      }),
+      await appendBrokerEventInServiceTx(client, {
+        accountId: Number(dstAcct.id),
+        accountRef: safeDstRef,
+        userId: ownerUserId,
+        eventType: 'account.updated',
+        payload: {
+          accountRef: safeDstRef,
+          allocatedBalance: serDst.allocatedBalance,
+          availableBalance: serDst.availableBalance,
+          reservedMargin: serDst.reservedMargin,
+          equity: serDst.equity,
+          currency,
+          reason: 'transfer_in',
+        },
+      })
+    );
+
+    const responseBody = {
+      ok: true,
+      idempotentReplay: false,
+      transactionId: referenceId,
+      referenceId,
+      outEntryUid,
+      inEntryUid,
+      customerId: ownerUserId,
+      metat5AccountRef: safeSrcRef,
+      sourceAccountRef: safeSrcRef,
+      destinationAccountRef: safeDstRef,
+      sourceAccount: safeSrcRef,
+      destinationAccount: safeDstRef,
+      amount,
+      currency,
+      status: 'completed',
+      createdAt: outLed.created_at,
+      completedAt: outLed.completed_at || outLed.created_at,
+      source: serSrc,
+      destination: serDst,
+      ledgerEntries: [
+        {
+          entryUid: outLed.entry_uid,
+          entryType: outLed.entry_type,
+          direction: outLed.direction,
+          amount: Number(outLed.amount),
+          balanceBefore: Number(outLed.balance_before),
+          balanceAfter: Number(outLed.balance_after),
+        },
+        {
+          entryUid: inLed.entry_uid,
+          entryType: inLed.entry_type,
+          direction: inLed.direction,
+          amount: Number(inLed.amount),
+          balanceBefore: Number(inLed.balance_before),
+          balanceAfter: Number(inLed.balance_after),
+        },
+      ],
+    };
+
+    await client.query(
+      `INSERT INTO metat5_idempotency_keys (scope, idempotency_key, request_fingerprint, response_status, response_body_json)
+       VALUES ('transfer_a2a', $1, $2, 200, $3::jsonb)`,
+      [idempotencyKey, fingerprint, JSON.stringify(responseBody)]
+    );
+
+    return { status: 200, body: responseBody };
+  });
+
+  publishPostCommitBrokerEvents(eventsToPublish);
+  return result;
 }
 
 export async function syncMetaT5MarginAndEquity(params: {
@@ -1397,7 +2113,7 @@ export async function reconcileMetaT5Account(params: {
       `SELECT COALESCE(SUM(signed_amount), 0) AS total
        FROM metat5_ledger_entries
        WHERE metat5_account_id = $1
-         AND entry_type IN ('allocation', 'withdrawal', 'realized_pnl', 'commission', 'swap', 'stop_out')`,
+         AND entry_type IN ('allocation', 'withdrawal', 'transfer_in', 'transfer_out', 'realized_pnl', 'commission', 'swap', 'stop_out')`,
       [account.id]
     );
     const openPosAggRes = await client.query<{
@@ -1643,8 +2359,8 @@ export async function verifyMetaT5DirectLogin(params: {
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
       [user.id]
     );
-    const accounts = accountsRes.rows.map(serializeMetaT5Account);
-    const primaryAccount = serializeMetaT5Account(primaryRow);
+    const accounts = accountsRes.rows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
+    const primaryAccount = serializeMetaT5Account({ ...primaryRow, u_full_name: user.full_name });
 
     await appendMetaT5AuditLog(client, {
       eventType: 'direct_login_verify',
@@ -1756,6 +2472,7 @@ export async function updateMetaT5AccountStatus(params: {
 export async function listLedgerEntries(params: {
   userId?: number;
   accountRef?: string;
+  entryTypes?: string[];
   limit?: number;
   offset?: number;
 }) {
@@ -1772,14 +2489,19 @@ export async function listLedgerEntries(params: {
     vals.push(params.accountRef);
     conds.push(`metat5_account_ref = $${vals.length}`);
   }
+  if (params.entryTypes && params.entryTypes.length > 0) {
+    vals.push(params.entryTypes);
+    conds.push(`entry_type = ANY($${vals.length}::text[])`);
+  }
   const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
   vals.push(limit, offset);
 
   const rows = await query<any>(
     `SELECT entry_uid, metat5_account_ref, user_id, entry_type, direction, amount, signed_amount,
             balance_before, balance_after, reserved_margin_before, reserved_margin_after,
-            currency, source_bucket, idempotency_key, reference_id, actor_type, actor_id,
-            metadata_json, created_at
+            currency, source_bucket, source_account, destination_account, transfer_status,
+            idempotency_key, reference_id, actor_type, actor_id,
+            metadata_json, created_at, completed_at
      FROM metat5_ledger_entries
      ${where}
      ORDER BY id DESC
@@ -1789,8 +2511,11 @@ export async function listLedgerEntries(params: {
 
   return rows.map((r) => ({
     entryUid: r.entry_uid,
+    transactionId: r.entry_uid,
     accountRef: r.metat5_account_ref,
+    metat5AccountRef: r.metat5_account_ref,
     userId: Number(r.user_id),
+    customerId: Number(r.user_id),
     entryType: r.entry_type,
     direction: r.direction,
     amount: Number(r.amount),
@@ -1801,12 +2526,16 @@ export async function listLedgerEntries(params: {
     reservedMarginAfter: Number(r.reserved_margin_after),
     currency: r.currency,
     sourceBucket: r.source_bucket,
+    sourceAccount: r.source_account || '',
+    destinationAccount: r.destination_account || '',
+    transferStatus: r.transfer_status || 'completed',
     idempotencyKey: r.idempotency_key,
     referenceId: r.reference_id,
     actorType: r.actor_type,
     actorId: r.actor_id,
     metadata: r.metadata_json || {},
     createdAt: r.created_at,
+    completedAt: r.completed_at || r.created_at,
   }));
 }
 
@@ -1863,6 +2592,8 @@ export interface CashierMetaT5TransferParams {
   userId: number;
   mode: 'real' | 'demo';
   bucket: 'mt5_standard' | 'mt5_gold';
+  connectedAccountId?: number | null;
+  accountRef?: string | null;
   amount: number;
   currency?: string;
   referenceId: string;
@@ -1879,7 +2610,7 @@ export interface CashierMetaT5TransferParams {
 export async function verifyAndDebitAllocationInTx(
   client: PoolClient,
   params: CashierMetaT5TransferParams
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; accountRef?: string }> {
   const amount = parseStrictMoneyAmount(params.amount);
   if (amount === null) {
     return { ok: false, error: 'Invalid transfer amount.' };
@@ -1893,12 +2624,16 @@ export async function verifyAndDebitAllocationInTx(
     userId: params.userId,
     isVirtual,
     bucket: params.bucket,
+    connectedAccountId: params.connectedAccountId ?? null,
+    accountRef: params.accountRef ?? null,
     amount,
+    currency,
     referenceId: params.referenceId,
   });
 
   if (idemKey) {
-    const existing = await client.query<{ request_fingerprint: string; response_body_json: { ok?: boolean; error?: string } }>(
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cashier_out:${idemKey}`]);
+    const existing = await client.query<{ request_fingerprint: string; response_body_json: { ok?: boolean; error?: string; accountRef?: string } }>(
       'SELECT request_fingerprint, response_body_json FROM metat5_idempotency_keys WHERE scope = $1 AND idempotency_key = $2 FOR UPDATE',
       ['cashier_out', idemKey]
     );
@@ -1909,29 +2644,51 @@ export async function verifyAndDebitAllocationInTx(
       return {
         ok: Boolean(existing.rows[0].response_body_json?.ok),
         error: existing.rows[0].response_body_json?.error,
+        accountRef: existing.rows[0].response_body_json?.accountRef,
       };
     }
   }
 
-  const mappedRes = await client.query<MetaT5AccountRow>(
-    `SELECT * FROM metat5_accounts
-     WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3
-     ORDER BY id ASC
-     FOR UPDATE`,
-    [params.userId, isVirtual, params.bucket]
-  );
+  let mappedRes;
+  if (params.accountRef) {
+    mappedRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND metat5_account_ref = $3
+       FOR UPDATE`,
+      [params.userId, isVirtual, params.accountRef]
+    );
+  } else if (params.connectedAccountId) {
+    mappedRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND connected_account_id = $3
+       FOR UPDATE`,
+      [params.userId, isVirtual, params.connectedAccountId]
+    );
+  } else {
+    mappedRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3
+       ORDER BY id ASC
+       FOR UPDATE`,
+      [params.userId, isVirtual, params.bucket]
+    );
+  }
 
   if (mappedRes.rows.length === 0) {
     return { ok: true };
   }
 
   for (const acct of mappedRes.rows) {
+    const safeRef = assertValidPersistedAccountRef(acct, 'cashier transfer debit');
+    if (String(acct.currency || 'USD').toUpperCase() !== currency) {
+      return { ok: false, error: `Currency mismatch: account ${safeRef} uses ${acct.currency || 'USD'}, not ${currency}.` };
+    }
     const allocCents = toCents(Number(acct.allocated_balance || 0));
     const reservedCents = toCents(Number(acct.reserved_margin || 0));
     if (acct.status !== 'active' && (allocCents > 0 || reservedCents > 0)) {
       return {
         ok: false,
-        error: `CFD account ${acct.metat5_account_ref} is ${acct.status}; transfers out are restricted.`,
+        error: `CFD account ${safeRef} is ${acct.status}; transfers out are restricted.`,
       };
     }
   }
@@ -1941,7 +2698,7 @@ export async function verifyAndDebitAllocationInTx(
 
   // If no funds are allocated or reserved in METAT5 yet, treat as an unallocated wallet transfer
   if (totalAllocCents === 0 && totalReservedCents === 0) {
-    return { ok: true };
+    return { ok: true, accountRef: mappedRes.rows[0].metat5_account_ref };
   }
 
   const totalFreeCents = Math.max(0, totalAllocCents - totalReservedCents);
@@ -1970,9 +2727,11 @@ export async function verifyAndDebitAllocationInTx(
 
   // Debit free balance across mapped accounts deterministically inside the same transaction
   let remainingCents = amountCents;
+  let lastDebitedRef: string | undefined;
   for (const acct of mappedRes.rows) {
     if (remainingCents <= 0) break;
     if (acct.status !== 'active') continue;
+    const safeRef = assertValidPersistedAccountRef(acct, 'cashier transfer debit');
     const beforeCents = toCents(Number(acct.allocated_balance || 0));
     const reservedCents = toCents(Number(acct.reserved_margin || 0));
     const freeCents = Math.max(0, beforeCents - reservedCents);
@@ -1994,13 +2753,14 @@ export async function verifyAndDebitAllocationInTx(
         entry_uid, metat5_account_id, metat5_account_ref, user_id,
         entry_type, direction, amount, signed_amount,
         balance_before, balance_after, reserved_margin_before, reserved_margin_after,
-        currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
-        actor_type, actor_id, metadata_json
-      ) VALUES ($1, $2, $3, $4, 'withdrawal', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, 'system', $15, $16::jsonb)`,
+        currency, source_bucket, source_account, destination_account, transfer_status,
+        idempotency_key, request_fingerprint, reference_id,
+        actor_type, actor_id, metadata_json, completed_at
+      ) VALUES ($1, $2, $3, $4, 'withdrawal', 'debit', $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, 'completed', $14, $15, $16, 'system', $17, $18::jsonb, NOW())`,
       [
         generateUid('m5led'),
         acct.id,
-        acct.metat5_account_ref,
+        safeRef,
         params.userId,
         takeAmt.toFixed(2),
         (-takeAmt).toFixed(2),
@@ -2009,6 +2769,8 @@ export async function verifyAndDebitAllocationInTx(
         fromCents(reservedCents).toFixed(2),
         currency,
         params.bucket,
+        safeRef,
+        `wallet:${isVirtual ? 'demo' : 'real'}`,
         idemKey || null,
         fingerprint,
         params.referenceId,
@@ -2022,11 +2784,12 @@ export async function verifyAndDebitAllocationInTx(
       actorType: 'system',
       actorId: params.actor,
       userId: params.userId,
-      accountRef: acct.metat5_account_ref,
+      accountRef: safeRef,
       outcome: 'success',
       details: { amount: takeAmt, referenceId: params.referenceId, bucket: params.bucket, isVirtual },
     });
 
+    lastDebitedRef = safeRef;
     remainingCents -= takeCents;
   }
 
@@ -2034,11 +2797,11 @@ export async function verifyAndDebitAllocationInTx(
     await client.query(
       `INSERT INTO metat5_idempotency_keys (scope, idempotency_key, request_fingerprint, response_status, response_body_json)
        VALUES ('cashier_out', $1, $2, 200, $3::jsonb)`,
-      [idemKey, fingerprint, JSON.stringify({ ok: true })]
+      [idemKey, fingerprint, JSON.stringify({ ok: true, accountRef: lastDebitedRef })]
     );
   }
 
-  return { ok: true };
+  return { ok: true, accountRef: lastDebitedRef };
 }
 
 /**
@@ -2063,11 +2826,15 @@ export async function syncAllocationInTx(
     userId: params.userId,
     isVirtual,
     bucket: params.bucket,
+    connectedAccountId: params.connectedAccountId ?? null,
+    accountRef: params.accountRef ?? null,
     amount,
+    currency,
     referenceId: params.referenceId,
   });
 
   if (idemKey) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cashier_in:${idemKey}`]);
     const existing = await client.query<{ request_fingerprint: string; response_body_json: { synced?: boolean; accountRef?: string } }>(
       'SELECT request_fingerprint, response_body_json FROM metat5_idempotency_keys WHERE scope = $1 AND idempotency_key = $2 FOR UPDATE',
       ['cashier_in', idemKey]
@@ -2083,19 +2850,39 @@ export async function syncAllocationInTx(
     }
   }
 
-  const acctRes = await client.query<MetaT5AccountRow>(
-    `SELECT * FROM metat5_accounts
-     WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3 AND status = 'active'
-     ORDER BY id ASC
-     LIMIT 1
-     FOR UPDATE`,
-    [params.userId, isVirtual, params.bucket]
-  );
+  let acctRes;
+  if (params.accountRef) {
+    acctRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND metat5_account_ref = $3 AND status = 'active'
+       LIMIT 1 FOR UPDATE`,
+      [params.userId, isVirtual, params.accountRef]
+    );
+  } else if (params.connectedAccountId) {
+    acctRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND connected_account_id = $3 AND status = 'active'
+       LIMIT 1 FOR UPDATE`,
+      [params.userId, isVirtual, params.connectedAccountId]
+    );
+  } else {
+    acctRes = await client.query<MetaT5AccountRow>(
+      `SELECT * FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3 AND status = 'active'
+       ORDER BY id ASC
+       LIMIT 1
+       FOR UPDATE`,
+      [params.userId, isVirtual, params.bucket]
+    );
+  }
 
   const acct = acctRes.rows[0];
   if (!acct) {
     return { synced: false };
   }
+
+  const safeRef = assertValidPersistedAccountRef(acct, 'cashier allocation sync');
+  assertCurrencyMatches(currency, acct.currency || 'USD', 'cashier allocation sync');
 
   const beforeCents = toCents(Number(acct.allocated_balance || 0));
   const afterCents = beforeCents + amountCents;
@@ -2113,13 +2900,14 @@ export async function syncAllocationInTx(
       entry_uid, metat5_account_id, metat5_account_ref, user_id,
       entry_type, direction, amount, signed_amount,
       balance_before, balance_after, reserved_margin_before, reserved_margin_after,
-      currency, source_bucket, idempotency_key, request_fingerprint, reference_id,
-      actor_type, actor_id, metadata_json
-    ) VALUES ($1, $2, $3, $4, 'allocation', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, 'system', $14, $15::jsonb)`,
+      currency, source_bucket, source_account, destination_account, transfer_status,
+      idempotency_key, request_fingerprint, reference_id,
+      actor_type, actor_id, metadata_json, completed_at
+    ) VALUES ($1, $2, $3, $4, 'allocation', 'credit', $5, $5, $6, $7, $8, $8, $9, $10, $11, $12, 'completed', $13, $14, $15, 'system', $16, $17::jsonb, NOW())`,
     [
       generateUid('m5led'),
       acct.id,
-      acct.metat5_account_ref,
+      safeRef,
       params.userId,
       amount.toFixed(2),
       fromCents(beforeCents).toFixed(2),
@@ -2127,6 +2915,8 @@ export async function syncAllocationInTx(
       fromCents(reservedCents).toFixed(2),
       currency,
       params.bucket,
+      `wallet:${isVirtual ? 'demo' : 'real'}`,
+      safeRef,
       idemKey || null,
       fingerprint,
       params.referenceId,
@@ -2140,12 +2930,12 @@ export async function syncAllocationInTx(
     actorType: 'system',
     actorId: params.actor,
     userId: params.userId,
-    accountRef: acct.metat5_account_ref,
+    accountRef: safeRef,
     outcome: 'success',
     details: { amount, referenceId: params.referenceId, bucket: params.bucket, isVirtual },
   });
 
-  const payload = { synced: true, accountRef: acct.metat5_account_ref };
+  const payload = { synced: true, accountRef: safeRef };
   if (idemKey) {
     await client.query(
       `INSERT INTO metat5_idempotency_keys (scope, idempotency_key, request_fingerprint, response_status, response_body_json)

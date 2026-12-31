@@ -19,8 +19,10 @@ import {
   assertIdempotencyKey,
   assertUserCanTransact,
   checkIdempotencyTx,
+  getBrokerIdentityForAccount,
   type MetaT5AccountRow,
   MetaT5Error,
+  registerBrokerEventPublisher,
   serializeMetaT5Account,
 } from './service.ts';
 
@@ -131,6 +133,8 @@ function emitPostCommitEvents(events: PersistedBrokerEvent[]): void {
     brokerEventEmitter.emit('broker_event', evt);
   }
 }
+
+registerBrokerEventPublisher(emitPostCommitEvents);
 
 function serializeOrder(row: any): SerializedBrokerOrder {
   return {
@@ -467,8 +471,11 @@ function buildAccountSummaryPayload(
  * recent deals, margin metrics, and latest event sequence for WebSocket resync.
  */
 export async function getBrokerAccountSnapshot(accountRef: string, opts?: { userId?: number }) {
-  const acctRow = await queryOne<MetaT5AccountRow>(
-    'SELECT * FROM metat5_accounts WHERE metat5_account_ref = $1',
+  const acctRow = await queryOne<MetaT5AccountRow & { u_full_name?: string | null }>(
+    `SELECT m.*, u.full_name AS u_full_name
+     FROM metat5_accounts m
+     JOIN users u ON u.id = m.user_id
+     WHERE m.metat5_account_ref = $1`,
     [accountRef]
   );
   if (!acctRow) {
@@ -538,7 +545,15 @@ export async function getBrokerAccountSnapshot(accountRef: string, opts?: { user
   const marginLevelPct =
     liveMarginCents > 0 ? Number(((equityCents / liveMarginCents) * 100).toFixed(2)) : null;
 
+  const brokerIdentity = getBrokerIdentityForAccount(Boolean(acctRow.is_virtual));
+
   return {
+    broker: {
+      companyName: brokerIdentity.companyName,
+      brokerName: brokerIdentity.brokerName,
+      server: brokerIdentity.server,
+      serverName: brokerIdentity.serverName,
+    },
     account: {
       ...serializeMetaT5Account(acctRow),
       reservedMargin: fromCents(liveMarginCents),

@@ -1,0 +1,786 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metat5-transfers-verify-'));
+const testSecret = crypto.randomBytes(32).toString('hex');
+const testKeyId = 'metat5-transfer-test-key';
+const testBaseUrl = 'https://metat5.onrender.com';
+
+// Configure isolated runtime BEFORE importing server modules
+process.env.NODE_ENV = 'test';
+process.env.DATABASE_URL = '';
+process.env.PGLITE_DATA_DIR = tmpDir;
+process.env.JWT_SECRET = `test_jwt_${crypto.randomBytes(24).toString('hex')}`;
+process.env.BOT_GATE_JWT_SECRET = `test_bot_${crypto.randomBytes(24).toString('hex')}`;
+process.env.TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+process.env.METAT5_BASE_URL = testBaseUrl;
+process.env.METAT5_HMAC_SECRET = testSecret;
+process.env.METAT5_SERVICE_KEY_ID = testKeyId;
+process.env.METAT5_SSO_CALLBACK_PATH = '/sso/callback';
+process.env.METAT5_SSO_TICKET_TTL_SECONDS = '90';
+process.env.BROKER_COMPANY_NAME = 'DERIV SVG LLC';
+process.env.BROKER_REAL_SERVER = 'Deriv-Server-02';
+process.env.BROKER_DEMO_SERVER = 'Deriv-Demo';
+
+let passed = 0;
+let failed = 0;
+
+async function test(name: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`PASS  ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`FAIL  ${name}`);
+    console.error('      ', err instanceof Error ? err.stack || err.message : err);
+  }
+}
+
+function makeNonce(): string {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+async function main() {
+  let server: http.Server | null = null;
+  let dbModule: typeof import('../server/db.ts') | null = null;
+
+  try {
+    const [dbMod, pwdMod, authMod, cryptoMod, metat5RoutesMod, cashierRoutesMod, serviceMod] = await Promise.all([
+      import('../server/db.ts'),
+      import('../server/password-hash.ts'),
+      import('../server/middleware/auth.ts'),
+      import('../server/metat5/crypto.ts'),
+      import('../server/routes/metat5.ts'),
+      import('../server/routes/cashier.ts'),
+      import('../server/metat5/service.ts'),
+    ]);
+
+    dbModule = dbMod;
+    await dbMod.ensureDatabaseSchema();
+
+    const app = express();
+    app.use(
+      express.json({
+        limit: '2mb',
+        verify: (req, _res, buf) => {
+          const url = (req as express.Request).originalUrl || '';
+          if (url.startsWith('/api/integrations/metat5')) {
+            (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+          }
+        },
+      })
+    );
+    app.use('/api', metat5RoutesMod.default);
+    app.use('/api', cashierRoutesMod.default);
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert(addr && typeof addr === 'object', 'Expected ephemeral server address');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    async function userReq(
+      token: string,
+      method: string,
+      reqPath: string,
+      body?: Record<string, unknown>,
+      extraHeaders: Record<string, string> = {}
+    ) {
+      const res = await fetch(`${baseUrl}${reqPath}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...extraHeaders,
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(10000),
+      });
+      const json = (await res.json()) as any;
+      return { status: res.status, json };
+    }
+
+    async function svcReq(
+      method: string,
+      reqPath: string,
+      body?: Record<string, unknown> | string,
+      opts: {
+        secret?: string;
+        keyId?: string;
+        timestamp?: string;
+        nonce?: string;
+        extraHeaders?: Record<string, string>;
+      } = {}
+    ) {
+      const rawBody =
+        body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
+      const timestamp = opts.timestamp ?? String(Math.floor(Date.now() / 1000));
+      const nonce = opts.nonce ?? makeNonce();
+      const signature = cryptoMod.signMetaT5Request({
+        secret: opts.secret ?? testSecret,
+        method,
+        pathWithQuery: reqPath,
+        timestamp,
+        nonce,
+        rawBody,
+      });
+
+      const res = await fetch(`${baseUrl}${reqPath}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-MetaT5-Key-Id': opts.keyId ?? testKeyId,
+          'X-MetaT5-Timestamp': timestamp,
+          'X-MetaT5-Nonce': nonce,
+          'X-MetaT5-Signature': signature,
+          ...(opts.extraHeaders || {}),
+        },
+        body: body === undefined ? undefined : rawBody,
+        signal: AbortSignal.timeout(10000),
+      });
+      const json = (await res.json()) as any;
+      return { status: res.status, json };
+    }
+
+    // Seed two real customers: Alice & Bob
+    const hash = await pwdMod.hashPasswordArgon2id('StrongPass!234');
+    const alice = await dbMod.queryOne<{ id: number; email: string; role: string }>(
+      `INSERT INTO users (email, full_name, password_hash, status, email_verified, role, virtual_workspace_balance, real_wallets_json, demo_wallets_json, trading_suspended)
+       VALUES ($1, $2, $3, 'active', TRUE, 'user', 500.00, $4::jsonb, $5::jsonb, FALSE)
+       RETURNING id, email, role`,
+      [
+        'alice.transfer@example.com',
+        'Alice Trader',
+        hash,
+        JSON.stringify({ main_usd: 1000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        JSON.stringify({ main_usd: 500, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+      ]
+    );
+    const bob = await dbMod.queryOne<{ id: number; email: string; role: string }>(
+      `INSERT INTO users (email, full_name, password_hash, status, email_verified, role, virtual_workspace_balance, real_wallets_json, demo_wallets_json, trading_suspended)
+       VALUES ($1, $2, $3, 'active', TRUE, 'user', 200.00, $4::jsonb, $5::jsonb, FALSE)
+       RETURNING id, email, role`,
+      [
+        'bob.transfer@example.com',
+        'Bob Trader',
+        hash,
+        JSON.stringify({ main_usd: 400, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        JSON.stringify({ main_usd: 200, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+      ]
+    );
+    assert(alice && bob, 'Seed users failed');
+
+    const aliceToken = authMod.signUserToken(alice);
+    const bobToken = authMod.signUserToken(bob);
+
+    // Create 3 real connected accounts for Alice (2 standard + 1 gold) and 1 for Bob
+    const aliceStd1 = await dbMod.queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+       VALUES ($1, 'MT5-R-1001', 'MT5-R-1001', 'Standard', 'mt5', 'USD', FALSE, 0.00, 0.00, 'active') RETURNING id`,
+      [alice.id]
+    );
+    const aliceStd2 = await dbMod.queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+       VALUES ($1, 'MT5-R-1002', 'MT5-R-1002', 'Standard 2', 'mt5', 'USD', FALSE, 0.00, 0.00, 'active') RETURNING id`,
+      [alice.id]
+    );
+    const aliceGold = await dbMod.queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+       VALUES ($1, 'MT5-G-2001', 'MT5-G-2001', 'Gold Swap-Free', 'mt5_gold', 'USD', FALSE, 0.00, 0.00, 'active') RETURNING id`,
+      [alice.id]
+    );
+    const aliceDemo = await dbMod.queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+       VALUES ($1, 'MT5-D-3001', 'MT5-D-3001', 'Demo Standard', 'mt5', 'USD', TRUE, 0.00, 0.00, 'active') RETURNING id`,
+      [alice.id]
+    );
+    const bobStd = await dbMod.queryOne<{ id: number }>(
+      `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+       VALUES ($1, 'MT5-R-9001', 'MT5-R-9001', 'Standard', 'mt5', 'USD', FALSE, 0.00, 0.00, 'active') RETURNING id`,
+      [bob.id]
+    );
+    assert(aliceStd1 && aliceStd2 && aliceGold && aliceDemo && bobStd);
+
+    // Explicitly create persistent METAT5 account mappings via wallet_to_metat5 / account listing
+    let aliceStd1Ref = '';
+    let aliceStd2Ref = '';
+    let aliceGoldRef = '';
+    let aliceDemoRef = '';
+    let bobStdRef = '';
+
+    await test('1. Public broker-info and status return DERIV SVG LLC and authoritative servers', async () => {
+      const infoRes = await fetch(`${baseUrl}/api/integrations/metat5/broker-info`);
+      assert.equal(infoRes.status, 200);
+      const info = (await infoRes.json()) as any;
+      assert.equal(info.companyName, 'DERIV SVG LLC');
+      assert.equal(info.brokerName, 'DERIV SVG LLC');
+      assert.equal(info.realServer, 'Deriv-Server-02');
+      assert.equal(info.demoServer, 'Deriv-Demo');
+
+      const statusRes = await fetch(`${baseUrl}/api/metat5/status`);
+      assert.equal(statusRes.status, 200);
+      const status = (await statusRes.json()) as any;
+      assert.equal(status.brokerIdentity.companyName, 'DERIV SVG LLC');
+      assert.equal(status.brokerIdentity.realServer, 'Deriv-Server-02');
+      assert.equal(status.brokerIdentity.demoServer, 'Deriv-Demo');
+    });
+
+    await test('2. assertValidPersistedAccountRef rejects NULL/blank refs explicitly with 422', async () => {
+      assert.throws(
+        () => serviceMod.assertValidPersistedAccountRef({ metat5_account_ref: null, id: 99 } as any),
+        (err: any) => err?.status === 422 && err?.code === 'MISSING_ACCOUNT_REFERENCE'
+      );
+      assert.throws(
+        () => serviceMod.assertValidPersistedAccountRef({ metat5_account_ref: '   ', id: 99 } as any),
+        (err: any) => err?.status === 422 && err?.code === 'MISSING_ACCOUNT_REFERENCE'
+      );
+      assert.equal(
+        serviceMod.assertValidPersistedAccountRef({ metat5_account_ref: 'mt5a_0123456789abcdef', id: 1 } as any),
+        'MT5A_0123456789ABCDEF'
+      );
+    });
+
+    await test('3. Wallet -> METAT5 transfer (real) resolves unique ref and writes full audit trail', async () => {
+      const res = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          connectedAccountId: aliceStd1.id,
+          sourceBucket: 'main_usd',
+          amount: 300,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'w2m-alice-std1-001' }
+      );
+      assert.equal(res.status, 200, JSON.stringify(res.json));
+      assert.equal(res.json.ok, true);
+      assert.equal(res.json.customerId, alice.id);
+      assert.match(res.json.metat5AccountRef, /^MT5A_[0-9A-F]{16}$/);
+      assert.equal(res.json.sourceAccount, 'wallet:real:main_usd');
+      assert.equal(res.json.destinationAccount, res.json.metat5AccountRef);
+      assert.equal(res.json.currency, 'USD');
+      assert.equal(res.json.status, 'completed');
+      assert.ok(res.json.transactionId);
+      assert.ok(res.json.completedAt);
+      assert.equal(res.json.account.broker, 'DERIV SVG LLC');
+      assert.equal(res.json.account.server, 'Deriv-Server-02');
+      assert.equal(res.json.account.accountHolderName, 'Alice Trader');
+      assert.equal(res.json.account.allocatedBalance, 300);
+      aliceStd1Ref = res.json.metat5AccountRef;
+
+      // Fund aliceStd2, aliceGold, aliceDemo, bobStd for subsequent tests
+      const r2 = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        { transferType: 'wallet_to_metat5', connectedAccountId: aliceStd2.id, amount: 100, currency: 'USD' },
+        { 'Idempotency-Key': 'w2m-alice-std2-001' }
+      );
+      assert.equal(r2.status, 200, JSON.stringify(r2.json));
+      aliceStd2Ref = r2.json.metat5AccountRef;
+      assert.notEqual(aliceStd2Ref, aliceStd1Ref);
+
+      const rGold = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        { transferType: 'wallet_to_metat5', connectedAccountId: aliceGold.id, amount: 150, currency: 'USD' },
+        { 'Idempotency-Key': 'w2m-alice-gold-001' }
+      );
+      assert.equal(rGold.status, 200, JSON.stringify(rGold.json));
+      aliceGoldRef = rGold.json.metat5AccountRef;
+
+      const rDemo = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        { transferType: 'wallet_to_metat5', connectedAccountId: aliceDemo.id, isVirtual: true, amount: 200, currency: 'USD' },
+        { 'Idempotency-Key': 'w2m-alice-demo-001' }
+      );
+      assert.equal(rDemo.status, 200, JSON.stringify(rDemo.json));
+      assert.equal(rDemo.json.account.server, 'Deriv-Demo');
+      assert.equal(rDemo.json.account.broker, 'DERIV SVG LLC');
+      aliceDemoRef = rDemo.json.metat5AccountRef;
+
+      const rBob = await userReq(
+        bobToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        { transferType: 'wallet_to_metat5', connectedAccountId: bobStd.id, amount: 100, currency: 'USD' },
+        { 'Idempotency-Key': 'w2m-bob-std-001' }
+      );
+      assert.equal(rBob.status, 200, JSON.stringify(rBob.json));
+      bobStdRef = rBob.json.metat5AccountRef;
+
+      // Alice real main_usd should be 1000 - 300 - 100 - 150 = 450
+      const u = await dbMod.queryOne<any>('SELECT real_wallets_json, demo_wallets_json FROM users WHERE id = $1', [alice.id]);
+      const rw = typeof u.real_wallets_json === 'string' ? JSON.parse(u.real_wallets_json) : u.real_wallets_json;
+      assert.equal(Number(rw.main_usd), 450);
+      assert.equal(Number(rw.mt5_standard), 400);
+      assert.equal(Number(rw.mt5_gold), 150);
+
+      // Cashier audit row must store non-null metat5_account_ref & idempotency_key
+      const ctx = await dbMod.queryOne<any>(
+        'SELECT metat5_account_ref, idempotency_key, completed_at FROM cashier_transactions WHERE idempotency_key = $1',
+        ['alloc:w2m-alice-std1-001']
+      );
+      assert.equal(ctx.metat5_account_ref, aliceStd1Ref);
+      assert.ok(ctx.completed_at);
+    });
+
+    await test('4. METAT5 -> Wallet withdrawal updates wallet, account, ledger, and broker events', async () => {
+      const res = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_wallet',
+          externalUserId: alice.id,
+          sourceAccountRef: aliceStd1Ref,
+          destinationBucket: 'main_usd',
+          amount: 50,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'm2w-alice-std1-001' } }
+      );
+      assert.equal(res.status, 200, JSON.stringify(res.json));
+      assert.equal(res.json.account.allocatedBalance, 250);
+      assert.equal(res.json.sourceAccount, aliceStd1Ref);
+      assert.equal(res.json.destinationAccount, 'wallet:real:main_usd');
+      assert.equal(res.json.status, 'completed');
+
+      const u = await dbMod.queryOne<any>('SELECT real_wallets_json FROM users WHERE id = $1', [alice.id]);
+      const rw = typeof u.real_wallets_json === 'string' ? JSON.parse(u.real_wallets_json) : u.real_wallets_json;
+      assert.equal(Number(rw.main_usd), 500);
+      assert.equal(Number(rw.mt5_standard), 350);
+    });
+
+    await test('5. Account-to-account (metat5_to_metat5) same-bucket & cross-bucket atomic transfers', async () => {
+      // Cross-bucket: aliceStd1 (250) -> aliceGold (150) : move 40 => 210 / 190
+      const crossRes = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          externalUserId: alice.id,
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceGoldRef,
+          amount: 40,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'a2a-cross-001' } }
+      );
+      assert.equal(crossRes.status, 200, JSON.stringify(crossRes.json));
+      assert.equal(crossRes.json.source.allocatedBalance, 210);
+      assert.equal(crossRes.json.destination.allocatedBalance, 190);
+      assert.equal(crossRes.json.sourceAccount, aliceStd1Ref);
+      assert.equal(crossRes.json.destinationAccount, aliceGoldRef);
+
+      // Same-bucket: aliceStd1 (210) -> aliceStd2 (100) : move 30 => 180 / 130
+      const sameRes = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd2Ref,
+          amount: 30,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'a2a-same-001' }
+      );
+      assert.equal(sameRes.status, 200, JSON.stringify(sameRes.json));
+      assert.equal(sameRes.json.source.allocatedBalance, 180);
+      assert.equal(sameRes.json.destination.allocatedBalance, 130);
+
+      // Reject cross-customer A2A
+      const crossUser = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          externalUserId: alice.id,
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: bobStdRef,
+          amount: 10,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'a2a-cross-user-001' } }
+      );
+      assert.equal(crossUser.status, 403);
+      assert.equal(crossUser.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // Reject cross-mode (real <-> demo)
+      const crossMode = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceDemoRef,
+          amount: 10,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'a2a-cross-mode-001' }
+      );
+      assert.equal(crossMode.status, 400);
+      assert.equal(crossMode.json.code, 'CROSS_MODE_TRANSFER_NOT_ALLOWED');
+
+      // Reject same-account transfer
+      const sameAcct = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd1Ref,
+          amount: 10,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'a2a-same-acct-001' }
+      );
+      assert.equal(sameAcct.status, 400);
+      assert.equal(sameAcct.json.code, 'SAME_ACCOUNT_TRANSFER');
+
+      // Reject currency mismatch
+      const currMismatch = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd2Ref,
+          amount: 10,
+          currency: 'EUR',
+        },
+        { 'Idempotency-Key': 'a2a-currency-001' }
+      );
+      assert.equal(currMismatch.status, 400);
+      assert.equal(currMismatch.json.code, 'CURRENCY_MISMATCH');
+    });
+
+    await test('6. Insufficient funds and negative/zero amounts rejected cleanly with zero mutation', async () => {
+      const before = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+
+      const insuf = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'metat5_to_metat5',
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd2Ref,
+          amount: 99999,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'a2a-insuf-001' }
+      );
+      assert.equal(insuf.status, 409);
+      assert.equal(insuf.json.code, 'INSUFFICIENT_AVAILABLE_BALANCE');
+
+      const neg = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          amount: -25,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'w2m-neg-001' }
+      );
+      assert.equal(neg.status, 400);
+      assert.equal(neg.json.code, 'INVALID_AMOUNT');
+
+      const after = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      assert.equal(Number(after.allocated_balance), Number(before.allocated_balance));
+    });
+
+    await test('7. Duplicate Idempotency-Key replays cleanly and conflicting payload returns 409', async () => {
+      const first = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          amount: 20,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'dup-key-test-001' }
+      );
+      assert.equal(first.status, 200);
+      assert.equal(first.json.idempotentReplay, false);
+      assert.equal(first.json.account.allocatedBalance, 200);
+
+      const replay = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          amount: 20,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'dup-key-test-001' }
+      );
+      assert.equal(replay.status, 200);
+      assert.equal(replay.json.idempotentReplay, true);
+      assert.equal(replay.json.transactionId, first.json.transactionId);
+
+      const conflict = await userReq(
+        aliceToken,
+        'POST',
+        '/api/integrations/metat5/transfers',
+        {
+          transferType: 'wallet_to_metat5',
+          destinationAccountRef: aliceStd1Ref,
+          amount: 25,
+          currency: 'USD',
+        },
+        { 'Idempotency-Key': 'dup-key-test-001' }
+      );
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.json.code, 'IDEMPOTENCY_KEY_CONFLICT');
+
+      const bal = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      assert.equal(Number(bal.allocated_balance), 200);
+    });
+
+    await test('8. Concurrent identical Idempotency-Key and competing debits preserve exact consistency', async () => {
+      // 4 parallel identical requests with same key -> exactly one debit (10)
+      const dupResults = await Promise.all(
+        [1, 2, 3, 4].map(() =>
+          userReq(
+            aliceToken,
+            'POST',
+            '/api/integrations/metat5/transfers',
+            {
+              transferType: 'metat5_to_metat5',
+              sourceAccountRef: aliceStd1Ref,
+              destinationAccountRef: aliceStd2Ref,
+              amount: 10,
+              currency: 'USD',
+            },
+            { 'Idempotency-Key': 'concurrent-idem-001' }
+          )
+        )
+      );
+      assert.ok(dupResults.every((r) => r.status === 200), JSON.stringify(dupResults.map((r) => r.status)));
+      assert.equal(dupResults.filter((r) => r.json.idempotentReplay === false).length, 1);
+      assert.equal(dupResults.filter((r) => r.json.idempotentReplay === true).length, 3);
+
+      // Balance now: std1 = 190, std2 = 140. Fire 3 competing withdrawals of 100 each from std1.
+      const raceResults = await Promise.all(
+        [1, 2, 3].map((i) =>
+          userReq(
+            aliceToken,
+            'POST',
+            '/api/integrations/metat5/transfers',
+            {
+              transferType: 'metat5_to_wallet',
+              sourceAccountRef: aliceStd1Ref,
+              destinationBucket: 'main_usd',
+              amount: 100,
+              currency: 'USD',
+            },
+            { 'Idempotency-Key': `concurrent-debit-00${i}` }
+          )
+        )
+      );
+      const okCount = raceResults.filter((r) => r.status === 200).length;
+      const failCount = raceResults.filter((r) => r.status === 409).length;
+      assert.equal(okCount, 1, JSON.stringify(raceResults));
+      assert.equal(failCount, 2, JSON.stringify(raceResults));
+
+      const std1After = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      assert.equal(Number(std1After.allocated_balance), 90);
+    });
+
+    await test('9. Cashier POST /cashier/transfer handles Idempotency-Key, distinct same-bucket A2A, and persists refs', async () => {
+      const c1 = await userReq(
+        aliceToken,
+        'POST',
+        '/api/cashier/transfer',
+        {
+          account_from: 'Standard',
+          account_to: 'Standard 2',
+          account_from_id: aliceStd1.id,
+          account_to_id: aliceStd2.id,
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd2Ref,
+          amount: 15,
+          currency: 'USD',
+          accountMode: 'real',
+        },
+        { 'Idempotency-Key': 'cashier-idem-a2a-001' }
+      );
+      assert.equal(c1.status, 200, JSON.stringify(c1.json));
+      assert.equal(c1.json.idempotentReplay, false);
+      assert.equal(c1.json.sourceAccountRef, aliceStd1Ref);
+      assert.equal(c1.json.destinationAccountRef, aliceStd2Ref);
+
+      // Replay returns exact same transaction with 0 double-debit
+      const cReplay = await userReq(
+        aliceToken,
+        'POST',
+        '/api/cashier/transfer',
+        {
+          account_from: 'Standard',
+          account_to: 'Standard 2',
+          account_from_id: aliceStd1.id,
+          account_to_id: aliceStd2.id,
+          sourceAccountRef: aliceStd1Ref,
+          destinationAccountRef: aliceStd2Ref,
+          amount: 15,
+          currency: 'USD',
+          accountMode: 'real',
+        },
+        { 'Idempotency-Key': 'cashier-idem-a2a-001' }
+      );
+      assert.equal(cReplay.status, 200);
+      assert.equal(cReplay.json.idempotentReplay, true);
+      assert.equal(cReplay.json.transaction.reference_id, c1.json.transaction.reference_id);
+
+      // Conflicting payload with same key -> 409
+      const cConflict = await userReq(
+        aliceToken,
+        'POST',
+        '/api/cashier/transfer',
+        {
+          account_from: 'Standard',
+          account_to: 'Standard 2',
+          account_from_id: aliceStd1.id,
+          account_to_id: aliceStd2.id,
+          amount: 25,
+          currency: 'USD',
+          accountMode: 'real',
+        },
+        { 'Idempotency-Key': 'cashier-idem-a2a-001' }
+      );
+      assert.equal(cConflict.status, 409);
+      assert.equal(cConflict.json.code, 'IDEMPOTENCY_KEY_CONFLICT');
+
+      const std1Bal = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      const std2Bal = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd2Ref]);
+      assert.equal(Number(std1Bal.allocated_balance), 75);
+      assert.equal(Number(std2Bal.allocated_balance), 155);
+    });
+
+    await test('10. Database rollback safety when ledger/operation fails mid-transaction', async () => {
+      const beforeStd1 = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      const beforeStd2 = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd2Ref]);
+
+      // Attempt A2A inside a transaction and throw after updating source balance
+      await assert.rejects(
+        () =>
+          dbMod.withTransaction(async (client) => {
+            await client.query(
+              'UPDATE metat5_accounts SET allocated_balance = allocated_balance - 50 WHERE metat5_account_ref = $1',
+              [aliceStd1Ref]
+            );
+            throw new Error('simulated_mid_transfer_failure');
+          }),
+        /simulated_mid_transfer_failure/
+      );
+
+      const afterStd1 = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd1Ref]);
+      const afterStd2 = await dbMod.queryOne<any>('SELECT allocated_balance FROM metat5_accounts WHERE metat5_account_ref = $1', [aliceStd2Ref]);
+      assert.equal(Number(afterStd1.allocated_balance), Number(beforeStd1.allocated_balance));
+      assert.equal(Number(afterStd2.allocated_balance), Number(beforeStd2.allocated_balance));
+    });
+
+    await test('11. Reconciliation drift is 0.00 across all Alice accounts after mixed transfers', async () => {
+      for (const ref of [aliceStd1Ref, aliceStd2Ref, aliceGoldRef, aliceDemoRef]) {
+        const acctRow = await dbMod.queryOne<any>(
+          'SELECT allocated_balance, reserved_margin, equity FROM metat5_accounts WHERE metat5_account_ref = $1',
+          [ref]
+        );
+        const rec = await svcReq('POST', `/api/integrations/metat5/accounts/${ref}/reconcile`, {
+          reportedBalance: Number(acctRow.allocated_balance),
+          reportedReservedMargin: Number(acctRow.reserved_margin),
+          reportedEquity: Number(acctRow.equity),
+          reportedOpenPositionsCount: 0,
+        });
+        assert.equal(rec.status, 200, JSON.stringify(rec.json));
+        assert.equal(rec.json.status, 'matched', `Drift on ${ref}: ${JSON.stringify(rec.json)}`);
+        assert.equal(Number(rec.json.driftAmount), 0);
+      }
+    });
+
+    await test('12. Live account info, HMAC enforcement, transfer history, and event catch-up', async () => {
+      // Invalid HMAC rejected with 401
+      const badHmac = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/transfers`, undefined, {
+        secret: 'wrong_secret_0000000000000000000000000000000000000000000000000000',
+      });
+      assert.equal(badHmac.status, 401);
+
+      // Account lookup returns live holder name, account number, DERIV SVG LLC & Deriv-Server-02
+      const acctRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}`);
+      assert.equal(acctRes.status, 200);
+      assert.equal(acctRes.json.broker.companyName, 'DERIV SVG LLC');
+      assert.equal(acctRes.json.broker.server, 'Deriv-Server-02');
+      assert.equal(acctRes.json.account.accountHolderName, 'Alice Trader');
+      assert.equal(acctRes.json.account.accountNumber, 'MT5-R-1001');
+      assert.equal(acctRes.json.account.allocatedBalance, 75);
+
+      // Snapshot returns DERIV SVG LLC broker + live holder name
+      const snapRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/snapshot`);
+      assert.equal(snapRes.status, 200);
+      assert.equal(snapRes.json.broker.companyName, 'DERIV SVG LLC');
+      assert.equal(snapRes.json.account.accountHolderName, 'Alice Trader');
+      assert.equal(snapRes.json.account.allocatedBalance, 75);
+
+      // Transfer history lists allocation, withdrawal, transfer_out entries
+      const histRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/transfers?limit=20`);
+      assert.equal(histRes.status, 200);
+      assert.equal(histRes.json.broker.companyName, 'DERIV SVG LLC');
+      assert.ok(histRes.json.transfers.length >= 4);
+      const types = new Set(histRes.json.transfers.map((t: any) => t.entryType));
+      assert.ok(types.has('allocation'));
+      assert.ok(types.has('withdrawal'));
+      assert.ok(types.has('transfer_out'));
+
+      // Persisted broker events captured ledger.entry & account.updated for transfers
+      const evtRes = await svcReq('GET', `/api/integrations/metat5/accounts/${aliceStd1Ref}/events?sinceSeq=0`);
+      assert.equal(evtRes.status, 200);
+      const evtTypes = new Set(evtRes.json.events.map((e: any) => e.eventType));
+      assert.ok(evtTypes.has('ledger.entry'));
+      assert.ok(evtTypes.has('account.updated'));
+    });
+  } finally {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    if (dbModule?.pool) {
+      await dbModule.pool.end();
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log(`\nMETAT5 Transfer Verification Results: ${passed} passed, ${failed} failed`);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  try {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  } catch {
+    // ignore cleanup error
+  }
+  process.exit(1);
+});

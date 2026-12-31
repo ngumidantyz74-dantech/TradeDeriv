@@ -13,7 +13,10 @@ import {
 import { requireAuth, invalidateAuthUserCache, type AuthRequest } from '../middleware/auth.ts';
 import { derivWs, derivRestRequest } from '../deriv-client.ts';
 import { parseBoundedInt } from '../validation.ts';
+import { computeRequestFingerprint } from '../metat5/crypto.ts';
 import {
+  assertIdempotencyKey,
+  MetaT5Error,
   syncAllocationInTx,
   verifyAndDebitAllocationInTx,
 } from '../metat5/service.ts';
@@ -2216,17 +2219,49 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
     account_to = 'MT5 Standard',
     account_from_id = null,
     account_to_id = null,
+    sourceAccountRef: bodySourceAccountRef = null,
+    destinationAccountRef: bodyDestAccountRef = null,
+    account_from_ref = null,
+    account_to_ref = null,
     amount,
-    currency = 'USD',
+    currency: rawCurrency = 'USD',
     accountMode = 'demo',
+    idempotencyKey: bodyIdempotencyKey = '',
   } = req.body || {};
+
+  const currency = String(rawCurrency || 'USD').trim().toUpperCase();
+  if (!/^[A-Z]{3,6}$/.test(currency)) {
+    res.status(400).json({ error: 'Invalid currency code', code: 'INVALID_CURRENCY' });
+    return;
+  }
+
+  const rawIdemKey = String(req.get('idempotency-key') || bodyIdempotencyKey || '').trim();
+  let idempotencyKey: string | null = null;
+  if (rawIdemKey) {
+    try {
+      idempotencyKey = assertIdempotencyKey(rawIdemKey);
+    } catch (err) {
+      if (err instanceof MetaT5Error) {
+        res.status(err.status).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(400).json({ error: 'Invalid Idempotency-Key', code: 'INVALID_IDEMPOTENCY_KEY' });
+      return;
+    }
+  }
+
+  const explicitSourceRef = String(bodySourceAccountRef || account_from_ref || '').trim().toUpperCase() || null;
+  const explicitDestRef = String(bodyDestAccountRef || account_to_ref || '').trim().toUpperCase() || null;
 
   const mode: ModeKey = accountMode === 'real' ? 'real' : 'demo';
   const fromBucket = normalizeWalletBucket(account_from);
   const toBucket = normalizeWalletBucket(account_to);
   const fromAccId = account_from_id ? Number(account_from_id) : null;
   const toAccId = account_to_id ? Number(account_to_id) : null;
-  const isDistinctAccountIdTransfer = Boolean(fromAccId && toAccId && fromAccId !== toAccId);
+  const isDistinctAccountIdTransfer = Boolean(
+    (fromAccId && toAccId && fromAccId !== toAccId) ||
+    (explicitSourceRef && explicitDestRef && explicitSourceRef !== explicitDestRef)
+  );
 
   if (fromBucket === toBucket && !isDistinctAccountIdTransfer) {
     res.status(400).json({ error: 'Source and destination wallets must be different' });
@@ -2244,8 +2279,24 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
     return;
   }
 
+  const transferFingerprint = idempotencyKey
+    ? computeRequestFingerprint({
+        op: 'cashier_transfer',
+        userId: req.user!.id,
+        mode,
+        fromBucket,
+        toBucket,
+        fromAccId,
+        toAccId,
+        explicitSourceRef,
+        explicitDestRef,
+        amount: Number(amt.toFixed(2)),
+        currency,
+      })
+    : null;
+
   // Attempt upstream Deriv platform transfer if a Real Deriv token is linked
-  if (mode === 'real') {
+  if (mode === 'real' && !idempotencyKey) {
     const token = await getUserAuthToken(req.user!.id);
     if (token) {
       try {
@@ -2272,8 +2323,59 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
   }
 
   const client = await pool.connect();
+  let clientReleased = false;
+  const releaseClient = () => {
+    if (!clientReleased) {
+      clientReleased = true;
+      client.release();
+    }
+  };
   try {
     await client.query('BEGIN');
+
+    if (idempotencyKey) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `cashier_transfer:${req.user!.id}:${idempotencyKey}`,
+      ]);
+      const existingTxRes = await client.query<any>(
+        `SELECT ${CASHIER_TX_COLS}, idempotency_key, metat5_account_ref, completed_at, metadata_json
+         FROM cashier_transactions
+         WHERE user_id = $1 AND idempotency_key = $2
+         LIMIT 1`,
+        [req.user!.id, idempotencyKey]
+      );
+      const existingTx = existingTxRes.rows[0];
+      if (existingTx) {
+        const storedMeta = parseJsonObj(existingTx.metadata_json, {} as Record<string, any>);
+        const storedFp = storedMeta?.requestFingerprint;
+        if (storedFp && transferFingerprint && storedFp !== transferFingerprint) {
+          await client.query('ROLLBACK');
+          res.status(409).json({
+            error: 'Idempotency-Key was already used with different transfer parameters.',
+            code: 'IDEMPOTENCY_KEY_CONFLICT',
+          });
+          return;
+        }
+        const replayUserRes = await client.query<any>(
+          'SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1',
+          [req.user!.id]
+        );
+        const replayUser = replayUserRes.rows[0];
+        await client.query('COMMIT');
+        releaseClient();
+        const { metadata_json: _meta, ...cleanTx } = existingTx;
+        res.json({
+          transaction: cleanTx,
+          accountMode: existingTx.account_mode || mode,
+          virtualWorkspaceBalance: replayUser?.virtual_workspace_balance,
+          realWallets: parseJsonObj(replayUser?.real_wallets_json, {}),
+          demoWallets: parseJsonObj(replayUser?.demo_wallets_json, {}),
+          metat5AccountRef: existingTx.metat5_account_ref || null,
+          idempotentReplay: true,
+        });
+        return;
+      }
+    }
 
     const userRes = await client.query<any>(
       `SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json,
@@ -2290,7 +2392,7 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
 
     const isVirtualMode = mode === 'demo';
     const accRes = await client.query<any>(
-      `SELECT id, deriv_login_id, account_type, platform, last_known_balance
+      `SELECT id, deriv_login_id, account_type, platform, currency, last_known_balance
        FROM connected_accounts
        WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
        ORDER BY id ASC`,
@@ -2354,6 +2456,23 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
     const fromMatchedAcc = findMatchingConnectedAccount(fromBucket, fromAccId, account_from);
     const toMatchedAcc = findMatchingConnectedAccount(toBucket, toAccId, account_to);
 
+    if (fromMatchedAcc?.currency && String(fromMatchedAcc.currency).toUpperCase() !== currency) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Currency mismatch: source account uses ${String(fromMatchedAcc.currency).toUpperCase()}, not ${currency}.`,
+        code: 'CURRENCY_MISMATCH',
+      });
+      return;
+    }
+    if (toMatchedAcc?.currency && String(toMatchedAcc.currency).toUpperCase() !== currency) {
+      await client.query('ROLLBACK');
+      res.status(400).json({
+        error: `Currency mismatch: destination account uses ${String(toMatchedAcc.currency).toUpperCase()}, not ${currency}.`,
+        code: 'CURRENCY_MISMATCH',
+      });
+      return;
+    }
+
     const getBucketBalance = (bucket: WalletBucket, matchedAcc?: any): number => {
       if (mode === 'real') {
         if (bucket === 'main_usd') return Number(rw.main_usd ?? 0);
@@ -2383,6 +2502,7 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       await client.query('ROLLBACK');
       res.status(400).json({
         error: `Insufficient ${mode.toUpperCase()} ${bucketDisplayName(fromBucket)} balance ($${sourceBal.toFixed(2)} available)`,
+        code: 'INSUFFICIENT_FUNDS',
       });
       return;
     }
@@ -2440,43 +2560,50 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
     };
 
     const ref = `TRF-${randomId(4).toUpperCase()}`;
+    let sourceAccountRef: string | null = null;
+    let destinationAccountRef: string | null = null;
 
     // Atomically enforce METAT5 margin lock BEFORE debiting a CFD bucket and sync pre-transfer
     // authoritative balance BEFORE updating users/connected_accounts to prevent double-counting.
-    if (fromBucket !== toBucket) {
-      if (fromBucket === 'mt5_standard' || fromBucket === 'mt5_gold') {
-        const debitRes = await verifyAndDebitAllocationInTx(client, {
-          userId: req.user!.id,
-          mode,
-          bucket: fromBucket,
-          amount: amt,
-          currency,
-          referenceId: ref,
-          idempotencyKey: `cashier-out:${ref}`,
-          actor: 'cashier_transfer',
+    // Covers both cross-bucket transfers and same-bucket distinct-account CFD-to-CFD transfers.
+    if (fromBucket === 'mt5_standard' || fromBucket === 'mt5_gold') {
+      const debitRes = await verifyAndDebitAllocationInTx(client, {
+        userId: req.user!.id,
+        mode,
+        bucket: fromBucket,
+        connectedAccountId: fromMatchedAcc?.id ?? fromAccId ?? null,
+        accountRef: explicitSourceRef,
+        amount: amt,
+        currency,
+        referenceId: ref,
+        idempotencyKey: idempotencyKey ? `cashier-out:${idempotencyKey}` : `cashier-out:${ref}`,
+        actor: 'cashier_transfer',
+      });
+      if (!debitRes.ok) {
+        await client.query('ROLLBACK');
+        res.status(409).json({
+          error: debitRes.error || 'Funds are committed to active CFD positions or pending orders.',
+          code: 'MARGIN_LOCKED',
         });
-        if (!debitRes.ok) {
-          await client.query('ROLLBACK');
-          res.status(409).json({
-            error: debitRes.error || 'Funds are committed to active CFD positions or pending orders.',
-            code: 'MARGIN_LOCKED',
-          });
-          return;
-        }
+        return;
       }
+      sourceAccountRef = debitRes.accountRef || null;
+    }
 
-      if (toBucket === 'mt5_standard' || toBucket === 'mt5_gold') {
-        await syncAllocationInTx(client, {
-          userId: req.user!.id,
-          mode,
-          bucket: toBucket,
-          amount: amt,
-          currency,
-          referenceId: ref,
-          idempotencyKey: `cashier-in:${ref}`,
-          actor: 'cashier_transfer',
-        });
-      }
+    if (toBucket === 'mt5_standard' || toBucket === 'mt5_gold') {
+      const syncRes = await syncAllocationInTx(client, {
+        userId: req.user!.id,
+        mode,
+        bucket: toBucket,
+        connectedAccountId: toMatchedAcc?.id ?? toAccId ?? null,
+        accountRef: explicitDestRef,
+        amount: amt,
+        currency,
+        referenceId: ref,
+        idempotencyKey: idempotencyKey ? `cashier-in:${idempotencyKey}` : `cashier-in:${ref}`,
+        actor: 'cashier_transfer',
+      });
+      destinationAccountRef = syncRes.accountRef || null;
     }
 
     await applyBucketUpdate(fromBucket, nextSourceBal, fromMatchedAcc);
@@ -2494,14 +2621,42 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       );
     }
 
+    const metat5AccountRef = sourceAccountRef || destinationAccountRef || null;
+    const txMeta = transferFingerprint
+      ? {
+          requestFingerprint: transferFingerprint,
+          sourceAccountRef,
+          destinationAccountRef,
+        }
+      : {
+          sourceAccountRef,
+          destinationAccountRef,
+        };
+
     const txRes = await client.query(
-      `INSERT INTO cashier_transactions (user_id, tx_type, method, provider, account_from, account_to, amount, currency, reference_id, status, account_mode)
-       VALUES ($1, 'transfer', 'Internal Platform Transfer', 'deriv', $2, $3, $4, $5, $6, 'completed', $7)
-       RETURNING ${CASHIER_TX_COLS}`,
-      [req.user!.id, account_from || bucketDisplayName(fromBucket), account_to || bucketDisplayName(toBucket), amt, currency, ref, mode]
+      `INSERT INTO cashier_transactions (
+         user_id, tx_type, method, provider, account_from, account_to,
+         amount, currency, reference_id, status, account_mode,
+         idempotency_key, metat5_account_ref, completed_at, metadata_json
+       )
+       VALUES ($1, 'transfer', 'Internal Platform Transfer', 'deriv', $2, $3, $4, $5, $6, 'completed', $7, $8, $9, NOW(), $10::jsonb)
+       RETURNING ${CASHIER_TX_COLS}, idempotency_key, metat5_account_ref, completed_at`,
+      [
+        req.user!.id,
+        account_from || bucketDisplayName(fromBucket),
+        account_to || bucketDisplayName(toBucket),
+        amt,
+        currency,
+        ref,
+        mode,
+        idempotencyKey,
+        metat5AccountRef,
+        JSON.stringify(txMeta),
+      ]
     );
 
     await client.query('COMMIT');
+    releaseClient();
     invalidateAuthUserCache(req.user!.id);
 
     derivWs.emitUserEvent(req.user!.id, 'balance_updated', {
@@ -2529,12 +2684,22 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       virtualWorkspaceBalance: user.virtual_workspace_balance,
       realWallets: rw,
       demoWallets: dw,
+      metat5AccountRef,
+      sourceAccountRef,
+      destinationAccountRef,
+      idempotentReplay: false,
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    if (!clientReleased) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    if (err instanceof MetaT5Error) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : 'Transfer failed' });
   } finally {
-    client.release();
+    releaseClient();
   }
 });
 

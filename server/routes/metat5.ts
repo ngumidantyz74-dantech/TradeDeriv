@@ -31,6 +31,7 @@ import {
   allocateFundsToMetaT5Account,
   appendMetaT5AuditLog,
   consumeRequestNonce,
+  getBrokerIdentityForAccount,
   getMetaT5AccountByRef,
   issueMetaT5SsoTicket,
   listLedgerEntries,
@@ -41,6 +42,7 @@ import {
   redeemMetaT5SsoTicket,
   revokeMetaT5SsoTicket,
   syncMetaT5MarginAndEquity,
+  transferBetweenMetaT5Accounts,
   updateMetaT5AccountStatus,
   verifyMetaT5DirectLogin,
   withdrawFundsFromMetaT5Account,
@@ -121,6 +123,15 @@ router.use('/integrations/metat5', (_req, res, next) => {
   next();
 });
 
+function buildBrokerMetadata() {
+  return {
+    companyName: config.metat5.brokerCompanyName,
+    brokerName: config.metat5.brokerCompanyName,
+    realServer: config.metat5.realServerName,
+    demoServer: config.metat5.demoServerName,
+  };
+}
+
 function buildPublicMetaT5Status() {
   const bw = bandwidthMonitor.getSnapshot(getActiveWsClientCount(), getWsTopologyStats());
   return {
@@ -131,6 +142,7 @@ function buildPublicMetaT5Status() {
     authLoginPath: '/api/integrations/metat5/auth/verify-credentials',
     ssoRedeemPath: '/api/integrations/metat5/sso/redeem',
     wsPath: '/ws/metat5',
+    brokerIdentity: buildBrokerMetadata(),
     brokerRiskPolicy: {
       maxQuoteAgeMs: config.metat5.maxQuoteAgeMs,
       commissionPerLot: config.metat5.commissionPerLot,
@@ -160,6 +172,15 @@ function buildPublicMetaT5Status() {
 router.get(['/metat5/status', '/integrations/metat5/status'], (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json(buildPublicMetaT5Status());
+});
+
+router.get(['/metat5/broker-info', '/integrations/metat5/broker-info'], (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json({
+    ok: true,
+    ...buildBrokerMetadata(),
+    contractVersion: 'v2',
+  });
 });
 
 async function requireMetaT5ServiceAuth(
@@ -331,13 +352,14 @@ router.get('/integrations/metat5/config', requireAuth, (_req: AuthRequest, res: 
     terminalUrl: config.metat5.enabled ? config.metat5.baseUrl : '',
     callbackPath: config.metat5.ssoCallbackPath,
     ticketTtlSeconds: config.metat5.ssoTicketTtlSeconds,
+    broker: buildBrokerMetadata(),
   });
 });
 
 router.get('/integrations/metat5/accounts', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const accounts = await listUserMetaT5Accounts(req.user!.id);
-    res.json({ ok: true, accounts });
+    res.json({ ok: true, broker: buildBrokerMetadata(), accounts });
   } catch (err) {
     sendMetaT5Error(res, err);
   }
@@ -402,6 +424,120 @@ router.post(
   }
 );
 
+type NormalizedTransferType = 'wallet_to_metat5' | 'metat5_to_wallet' | 'metat5_to_metat5';
+
+function normalizeTransferType(raw: unknown): NormalizedTransferType | null {
+  const val = String(raw || '').trim().toLowerCase().replace(/-/g, '_');
+  if (val === 'wallet_to_metat5' || val === 'wallet_to_cfd' || val === 'deposit' || val === 'allocation' || val === 'allocate') {
+    return 'wallet_to_metat5';
+  }
+  if (val === 'metat5_to_wallet' || val === 'cfd_to_wallet' || val === 'withdraw' || val === 'withdrawal') {
+    return 'metat5_to_wallet';
+  }
+  if (val === 'metat5_to_metat5' || val === 'account_to_account' || val === 'a2a' || val === 'cfd_to_cfd' || val === 'internal') {
+    return 'metat5_to_metat5';
+  }
+  return null;
+}
+
+function parseOptionalAccountRef(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return assertValidAccountRef(trimmed);
+}
+
+async function handleUnifiedTransfer(params: {
+  actorType: 'user' | 'service';
+  actorId: string;
+  userId?: number;
+  req: Request;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const body = params.req.body || {};
+  const transferType = normalizeTransferType(body.transferType ?? body.direction ?? body.type);
+  if (!transferType) {
+    throw new MetaT5Error(
+      400,
+      'INVALID_TRANSFER_TYPE',
+      'transferType must be one of: wallet_to_metat5, metat5_to_wallet, metat5_to_metat5.'
+    );
+  }
+
+  const idempotencyKey = getIdempotencyKey(params.req);
+  const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase() : undefined;
+  const referenceId = typeof body.referenceId === 'string' ? body.referenceId : undefined;
+  const note = typeof body.note === 'string' ? body.note.slice(0, 200) : undefined;
+  const ipAddress = getClientIp(params.req);
+
+  if (transferType === 'wallet_to_metat5') {
+    const connectedAccountId = parseOptionalPositiveInt(
+      body.destinationConnectedAccountId ?? body.connectedAccountId ?? body.destinationAccountId ?? body.accountId
+    );
+    const accountRef = parseOptionalAccountRef(body.destinationAccountRef ?? body.metat5AccountRef ?? body.accountRef);
+    const sourceBucket = parseWalletBucket(body.sourceBucket ?? body.sourceAccount, 'main_usd');
+    return allocateFundsToMetaT5Account({
+      actorType: params.actorType,
+      actorId: params.actorId,
+      userId: params.userId,
+      connectedAccountId,
+      accountRef,
+      isVirtual: body.isVirtual === true,
+      amount: body.amount,
+      currency,
+      sourceBucket,
+      idempotencyKey,
+      referenceId,
+      note,
+      ipAddress,
+    });
+  }
+
+  if (transferType === 'metat5_to_wallet') {
+    const connectedAccountId = parseOptionalPositiveInt(
+      body.sourceConnectedAccountId ?? body.connectedAccountId ?? body.sourceAccountId ?? body.accountId
+    );
+    const accountRef = parseOptionalAccountRef(body.sourceAccountRef ?? body.metat5AccountRef ?? body.accountRef);
+    const destinationBucket = parseWalletBucket(body.destinationBucket ?? body.destinationAccount, 'main_usd');
+    return withdrawFundsFromMetaT5Account({
+      actorType: params.actorType,
+      actorId: params.actorId,
+      userId: params.userId,
+      connectedAccountId,
+      accountRef,
+      amount: body.amount,
+      currency,
+      destinationBucket,
+      idempotencyKey,
+      referenceId,
+      note,
+      ipAddress,
+    });
+  }
+
+  const sourceAccountRef = parseOptionalAccountRef(body.sourceAccountRef ?? body.fromAccountRef ?? body.sourceAccount);
+  const destinationAccountRef = parseOptionalAccountRef(body.destinationAccountRef ?? body.toAccountRef ?? body.destinationAccount);
+  const sourceConnectedAccountId = parseOptionalPositiveInt(body.sourceConnectedAccountId ?? body.sourceAccountId ?? body.fromAccountId);
+  const destinationConnectedAccountId = parseOptionalPositiveInt(
+    body.destinationConnectedAccountId ?? body.destinationAccountId ?? body.toAccountId
+  );
+
+  return transferBetweenMetaT5Accounts({
+    actorType: params.actorType,
+    actorId: params.actorId,
+    userId: params.userId,
+    sourceAccountRef,
+    sourceConnectedAccountId,
+    destinationAccountRef,
+    destinationConnectedAccountId,
+    amount: body.amount,
+    currency,
+    idempotencyKey,
+    referenceId,
+    note,
+    ipAddress,
+  });
+}
+
 router.post('/integrations/metat5/allocations', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
@@ -418,6 +554,7 @@ router.post('/integrations/metat5/allocations', requireDb, requireAuth, async (r
       accountRef,
       isVirtual: req.body?.isVirtual === true,
       amount: req.body?.amount,
+      currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
       sourceBucket,
       idempotencyKey: getIdempotencyKey(req),
       referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
@@ -446,6 +583,7 @@ router.post('/integrations/metat5/withdrawals', requireDb, requireAuth, async (r
       connectedAccountId,
       accountRef,
       amount: req.body?.amount,
+      currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
       destinationBucket,
       idempotencyKey: getIdempotencyKey(req),
       referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
@@ -453,6 +591,20 @@ router.post('/integrations/metat5/withdrawals', requireDb, requireAuth, async (r
       ipAddress: getClientIp(req),
     });
 
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    sendMetaT5Error(res, err);
+  }
+});
+
+router.post('/integrations/metat5/transfers', requireDb, requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await handleUnifiedTransfer({
+      actorType: 'user',
+      actorId: String(req.user!.id),
+      userId: req.user!.id,
+      req,
+    });
     res.status(result.status).json(result.body);
   } catch (err) {
     sendMetaT5Error(res, err);
@@ -502,7 +654,12 @@ router.post(
         accountRef: result.account.metat5AccountRef,
         keyId: req.metat5KeyId!,
       });
-      res.json({ ok: true, ...result, stream });
+      res.json({
+        ok: true,
+        broker: getBrokerIdentityForAccount(result.account.isVirtual),
+        ...result,
+        stream,
+      });
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -540,7 +697,7 @@ router.get(
         throw new MetaT5Error(400, 'INVALID_USER_ID', 'externalUserId must be a positive integer.');
       }
       const accounts = await listUserMetaT5Accounts(externalUserId);
-      res.json({ ok: true, externalUserId, accounts });
+      res.json({ ok: true, externalUserId, broker: buildBrokerMetadata(), accounts });
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -554,7 +711,11 @@ router.get(
     try {
       const accountRef = assertValidAccountRef(req.params.accountRef);
       const data = await getMetaT5AccountByRef(accountRef);
-      res.json({ ok: true, ...data });
+      res.json({
+        ok: true,
+        broker: getBrokerIdentityForAccount(data.account.isVirtual),
+        ...data,
+      });
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -576,6 +737,7 @@ router.post(
         userId: expectedUserId ?? undefined,
         accountRef,
         amount: req.body?.amount,
+        currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
         sourceBucket,
         idempotencyKey: getIdempotencyKey(req),
         referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
@@ -605,6 +767,7 @@ router.post(
         userId: expectedUserId ?? undefined,
         accountRef,
         amount: req.body?.amount,
+        currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
         destinationBucket,
         idempotencyKey: getIdempotencyKey(req),
         referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
@@ -612,6 +775,25 @@ router.post(
         ipAddress: getClientIp(req),
       });
 
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+router.post(
+  '/integrations/metat5/s2s/transfers',
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId ?? req.body?.customerId);
+      const result = await handleUnifiedTransfer({
+        actorType: 'service',
+        actorId: req.metat5KeyId!,
+        userId: expectedUserId ?? undefined,
+        req,
+      });
       res.status(result.status).json(result.body);
     } catch (err) {
       sendMetaT5Error(res, err);
@@ -699,6 +881,35 @@ router.get(
         offset: Number(req.query.offset || 0),
       });
       res.json({ ok: true, accountRef, entries });
+    } catch (err) {
+      sendMetaT5Error(res, err);
+    }
+  }
+);
+
+router.get(
+  '/integrations/metat5/accounts/:accountRef/transfers',
+  requireMetaT5ServiceAuth,
+  async (req: MetaT5ServiceRequest, res: Response) => {
+    try {
+      const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId ?? req.query.customerId);
+      const acctInfo = await getMetaT5AccountByRef(accountRef);
+      if (expectedUserId !== null && acctInfo.owner.userId !== expectedUserId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
+      const transfers = await listLedgerEntries({
+        accountRef,
+        entryTypes: ['allocation', 'withdrawal', 'transfer_in', 'transfer_out'],
+        limit: Number(req.query.limit || 50),
+        offset: Number(req.query.offset || 0),
+      });
+      res.json({
+        ok: true,
+        accountRef,
+        broker: getBrokerIdentityForAccount(acctInfo.account.isVirtual),
+        transfers,
+      });
     } catch (err) {
       sendMetaT5Error(res, err);
     }
@@ -802,6 +1013,7 @@ router.post(
 
       res.json({
         ok: true,
+        broker: getBrokerIdentityForAccount(result.primaryAccount.isVirtual),
         user: result.user,
         accounts: result.accounts,
         primaryAccount: result.primaryAccount,

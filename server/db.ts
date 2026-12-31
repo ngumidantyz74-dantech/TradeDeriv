@@ -382,6 +382,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '005_metat5_broker_engine.sql', group: 'broker', required: true },
   { version: '006_schema_compat_status_repair.sql', group: 'core', required: true },
   { version: '007_metat5_sso_tickets_id_repair.sql', group: 'broker', required: true },
+  { version: '008_metat5_account_ref_and_transfer_audit.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {
@@ -588,8 +589,13 @@ const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
       id: ['bigint', 'integer'],
       entry_uid: ['text', 'character varying'],
       metat5_account_id: ['integer'],
+      metat5_account_ref: ['text', 'character varying'],
       user_id: ['integer'],
       entry_type: ['text', 'character varying'],
+      source_account: ['text', 'character varying'],
+      destination_account: ['text', 'character varying'],
+      transfer_status: ['text', 'character varying'],
+      completed_at: ['timestamp with time zone', 'timestamp without time zone'],
     },
     constraints: ['metat5_ledger_entries_entry_type_check'],
   },
@@ -599,6 +605,7 @@ const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
     columns: {
       id: ['bigint', 'integer'],
       metat5_account_id: ['integer'],
+      metat5_account_ref: ['text', 'character varying'],
       status: ['text', 'character varying'],
     },
   },
