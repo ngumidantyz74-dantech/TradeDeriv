@@ -1290,9 +1290,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const connectDirect = () => {
       if (disposed || isDocHidden()) return;
       try {
-        const ws = new WebSocket(
-          `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getClientDerivAppId())}&l=EN&brand=deriv`
-        );
+        const ws = new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
         directWsRef.current = ws;
 
         ws.onopen = () => {

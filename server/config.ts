@@ -92,6 +92,39 @@ const rawMainSiteDomain = (process.env.MAIN_SITE_DOMAIN || `app.${rawQuantumDoma
 const resolvedIsProduction =
   process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
+export const OFFICIAL_DERIV_PUBLIC_WS_URL = 'wss://api.derivws.com/trading/v1/options/ws/public';
+export const LEGACY_DERIV_AUTH_WS_URL = 'wss://ws.derivws.com/websockets/v3';
+
+export function isDeprecatedDerivWsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    return parsed.hostname.toLowerCase() === 'red.derivws.com';
+  } catch {
+    return /red\.derivws\.com/i.test(String(rawUrl || ''));
+  }
+}
+
+export function buildPublicDerivWsUrl(baseUrl: string, appId?: string): string {
+  const clean = String(baseUrl || '').trim() || OFFICIAL_DERIV_PUBLIC_WS_URL;
+  const safeBase = isDeprecatedDerivWsUrl(clean) ? OFFICIAL_DERIV_PUBLIC_WS_URL : clean;
+  if (/\/trading\/v1\/options\/ws\/public\/?(?:\?|$)/i.test(safeBase)) {
+    return safeBase.split('?')[0].replace(/\/+$/, '');
+  }
+  const resolvedAppId = String(appId || '1089').trim() || '1089';
+  return `${safeBase.split('?')[0]}?app_id=${encodeURIComponent(resolvedAppId)}&l=EN&brand=deriv`;
+}
+
+const rawDerivWsUrl = (process.env.DERIV_WS_URL || '').trim();
+if (rawDerivWsUrl && isDeprecatedDerivWsUrl(rawDerivWsUrl)) {
+  console.warn(
+    `[DERIV WS] Ignoring deprecated endpoint in DERIV_WS_URL (red.derivws.com); using ${OFFICIAL_DERIV_PUBLIC_WS_URL}.`
+  );
+}
+const resolvedDerivWsUrl =
+  rawDerivWsUrl && !isDeprecatedDerivWsUrl(rawDerivWsUrl)
+    ? rawDerivWsUrl
+    : OFFICIAL_DERIV_PUBLIC_WS_URL;
+
 if (resolvedIsProduction) {
   const missingSecretEnvVars = (
     [
@@ -107,6 +140,34 @@ if (resolvedIsProduction) {
     console.warn(
       `[SECURITY CONFIG] Missing persistent environment variable(s) in production: ${missingSecretEnvVars.join(', ')}. ` +
         'Set them explicitly in your host environment so sessions and encrypted tokens survive restarts/deploys.'
+    );
+  }
+
+  const rawMt5Base = (process.env.METAT5_BASE_URL || '').trim();
+  const rawMt5Hmac = (process.env.METAT5_HMAC_SECRET || '').trim();
+  const rawMt5LegacyUrl = (process.env.METAT5_URL || '').trim();
+  const rawMt5LegacyTtl = (process.env.METAT5_SSO_TICKET_TTL_SEC || '').trim();
+  const rawMt5CanonicalTtl = (process.env.METAT5_SSO_TICKET_TTL_SECONDS || '').trim();
+  const rawMt5SsoSecret = (process.env.METAT5_SSO_SHARED_SECRET || '').trim();
+
+  if (rawMt5LegacyUrl && !rawMt5Base) {
+    console.warn(
+      '[METAT5 CONFIG] Legacy METAT5_URL is set without METAT5_BASE_URL. TradeDeriv reads METAT5_BASE_URL; METAT5 integration remains disabled until METAT5_BASE_URL is configured.'
+    );
+  }
+  if (rawMt5LegacyTtl && !rawMt5CanonicalTtl) {
+    console.warn(
+      '[METAT5 CONFIG] Legacy METAT5_SSO_TICKET_TTL_SEC is set without METAT5_SSO_TICKET_TTL_SECONDS. TradeDeriv reads METAT5_SSO_TICKET_TTL_SECONDS.'
+    );
+  }
+  if (!rawMt5Base || rawMt5Hmac.length < 32) {
+    console.warn(
+      '[METAT5 CONFIG] METAT5_BASE_URL and/or METAT5_HMAC_SECRET (>= 32 chars) missing or too short in production. METAT5 endpoints fail closed with 503 METAT5_NOT_CONFIGURED.'
+    );
+  }
+  if (rawMt5Hmac && rawMt5SsoSecret && rawMt5Hmac === rawMt5SsoSecret) {
+    console.warn(
+      '[METAT5 CONFIG] METAT5_HMAC_SECRET and legacy METAT5_SSO_SHARED_SECRET share the same value. Keep distinct secrets separated.'
     );
   }
 }
@@ -147,12 +208,11 @@ export const config = {
   derivApiBase: 'https://api.derivws.com',
   derivOAuthRedirectUri: (process.env.DERIV_OAUTH_REDIRECT_URI || '').trim().replace(/\/+$/, ''),
   derivOAuthScopes: (process.env.DERIV_OAUTH_SCOPES || 'trade account_manage').trim(),
-  derivWsUrl: (process.env.DERIV_WS_URL || 'wss://ws.derivws.com/websockets/v3').trim(),
+  derivWsUrl: resolvedDerivWsUrl,
+  derivAuthWsUrl: LEGACY_DERIV_AUTH_WS_URL,
   derivWsClusters: [
-    'wss://ws.derivws.com/websockets/v3',
-    'wss://ws.binaryws.com/websockets/v3',
-    'wss://green.derivws.com/websockets/v3',
-    'wss://blue.derivws.com/websockets/v3',
+    OFFICIAL_DERIV_PUBLIC_WS_URL,
+    LEGACY_DERIV_AUTH_WS_URL,
   ],
 
   brevoApiKey: process.env.BREVO_API_KEY || '',

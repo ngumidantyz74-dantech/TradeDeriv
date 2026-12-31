@@ -68,6 +68,7 @@ export function verifyBrokerStreamToken(rawToken: string): BrokerStreamTokenClai
       algorithms: ['HS256'],
       issuer: 'trade-deriv-broker',
       audience: 'metat5-stream',
+      clockTolerance: 15,
     }) as Partial<BrokerStreamTokenClaims>;
     if (
       decoded.scope !== 'metat5_stream' ||

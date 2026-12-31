@@ -539,11 +539,15 @@ export async function redeemMetaT5SsoTicket(params: {
   redeemedAt: string;
   user: {
     userId: number;
+    externalUserId: string;
     email: string;
     fullName: string;
     country: string;
     status: string;
     emailVerified: boolean;
+    cfdAccountId: string;
+    currency: string;
+    leverage: number;
   };
   account: SerializedMetaT5Account;
 }> {
@@ -640,18 +644,24 @@ export async function redeemMetaT5SsoTicket(params: {
       details: { ticketId: ticket.ticket_id },
     });
 
+    const serializedAccount = serializeMetaT5Account(account);
+
     return {
       ticketId: ticket.ticket_id,
       redeemedAt: ticket.redeemed_at,
       user: {
         userId: Number(user.id),
+        externalUserId: String(user.id),
         email: user.email,
         fullName: user.full_name,
         country: user.country || 'Kenya',
         status: user.status,
         emailVerified: Boolean(user.email_verified),
+        cfdAccountId: serializedAccount.metat5AccountRef,
+        currency: serializedAccount.currency,
+        leverage: serializedAccount.leverage,
       },
-      account: serializeMetaT5Account(account),
+      account: serializedAccount,
     };
   });
 }
@@ -1516,11 +1526,15 @@ export async function verifyMetaT5DirectLogin(params: {
 }): Promise<{
   user: {
     userId: number;
+    externalUserId: string;
     email: string;
     fullName: string;
     country: string;
     status: string;
     emailVerified: boolean;
+    cfdAccountId: string;
+    currency: string;
+    leverage: number;
   };
   accounts: SerializedMetaT5Account[];
   primaryAccount: SerializedMetaT5Account;
@@ -1646,11 +1660,15 @@ export async function verifyMetaT5DirectLogin(params: {
     return {
       user: {
         userId: Number(user.id),
+        externalUserId: String(user.id),
         email: user.email,
         fullName: user.full_name,
         country: user.country || 'Kenya',
         status: user.status,
         emailVerified: Boolean(user.email_verified),
+        cfdAccountId: primaryAccount.metat5AccountRef,
+        currency: primaryAccount.currency,
+        leverage: primaryAccount.leverage,
       },
       accounts,
       primaryAccount,

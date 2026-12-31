@@ -30,7 +30,7 @@ services:
       - key: DERIV_OAUTH_SCOPES
         value: trade account_manage
       - key: DERIV_WS_URL
-        value: wss://ws.derivws.com/websockets/v3
+        value: wss://api.derivws.com/trading/v1/options/ws/public
       - key: FRONTEND_URL
         value: https://app.dqianalyser.site
       - key: APP_URL
@@ -73,6 +73,7 @@ services:
         sync: false
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
+      # Legacy/unused by runtime routes (configure METAT5_BASE_URL, METAT5_HMAC_SECRET, METAT5_SERVICE_KEY_ID, METAT5_SSO_TICKET_TTL_SECONDS above)
       - key: METAT5_URL
         value: https://metat5.onrender.com
       - key: METAT5_SSO_ISSUER

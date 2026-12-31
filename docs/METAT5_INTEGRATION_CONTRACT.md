@@ -42,10 +42,13 @@
 | `METAT5_SLIPPAGE_DEFAULT_PIPS` | Optional | `20` | Default max allowed slippage in points when `requestedPrice` is provided. |
 | `METAT5_SWAP_ENABLED` | Optional | `true` | Enables idempotent daily UTC swap rollover. |
 | `METAT5_STRICT_DERIV_QUOTES` | Optional | `false` | When `true`, rejects non-`deriv_ws` quotes (`live_pulse`/`cached`) for order execution. |
-| `DERIV_WS_URL` | Optional | `wss://ws.derivws.com/websockets/v3` | Official Deriv public market-data WebSocket endpoint (sequentially falls back to `ws.binaryws.com`, `green.derivws.com`, `blue.derivws.com`). |
+| `DERIV_WS_URL` | Optional | `wss://api.derivws.com/trading/v1/options/ws/public` | Official Deriv public market-data WebSocket endpoint (strictly rejects deprecated `red.derivws.com`; secondary fallback `wss://ws.derivws.com/websockets/v3`). Used strictly for public market data/charts — never CFD execution or account authentication. |
 | `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`001`–`007`, including `007_metat5_sso_tickets_id_repair.sql`). |
 | `PG_POOL_MAX` | Optional | `4` (remote) / `10` (local) | Bounded runtime pool size (`2..10`). Lower values minimize Neon idle compute-hours and connections. |
 | `FORCE_SCHEMA_SYNC` | Optional | `false` | Set `true` only once to bypass the `schema_migrations` fast-path check and force DDL re-verification. |
+
+> **Legacy / Unused Environment Variables (Do Not Confuse with Canonical Names):**
+> `METAT5_URL`, `METAT5_SSO_ISSUER`, `METAT5_SSO_AUDIENCE`, `METAT5_SSO_SHARED_SECRET`, `METAT5_SSO_TICKET_TTL_SEC`, and `METAT5_FEE_BPS` are **not read by runtime routes** (only stored in legacy config properties). Always configure **`METAT5_BASE_URL`**, **`METAT5_HMAC_SECRET`**, **`METAT5_SERVICE_KEY_ID`**, **`METAT5_SSO_CALLBACK_PATH`**, and **`METAT5_SSO_TICKET_TTL_SECONDS`**. Keep `METAT5_HMAC_SECRET` completely distinct from `METAT5_SSO_SHARED_SECRET` (TradeDeriv uses opaque single-use SHA-256-hashed SSO tickets redeemed over HMAC-signed S2S requests — not a shared SSO JWT secret). WebSocket `/ws/metat5` stream tokens use a domain-separated key derived via `HMAC-SHA256(METAT5_HMAC_SECRET, "metat5-broker-stream-v2")`.
 
 ### METAT5 (Separate Render Service)
 | Variable | Required | Description |
@@ -60,25 +63,35 @@
 
 ## 3. Service-to-Service Authentication (HMAC-SHA256)
 
+> **Cross-Repo Alignment Note:** Until the separate **METAT5** repository confirms alignment to this exact single header set and WS stream-JWT handshake, do **not** declare the two services integration-ready.
+
+### Canonical Header Specification (Required Target Contract)
 Every server-to-server call from METAT5 to TRADE DERIV MUST include:
 
 | Header | Format | Rules |
 | --- | --- | --- |
 | `X-MetaT5-Key-Id` | string | Must match configured `METAT5_SERVICE_KEY_ID`. |
-| `X-MetaT5-Timestamp` | integer Unix seconds | Must be within `±300` seconds of TRADE DERIV server clock. |
+| `X-MetaT5-Timestamp` | 10-digit integer Unix seconds (canonical; 13-digit ms tolerated during transition) | Must be within `±300` seconds of TRADE DERIV server clock. |
 | `X-MetaT5-Nonce` | URL-safe string (`[A-Za-z0-9_-]{16,128}`) | Unique per `(key_id, nonce)`. Persisted 10 min; replays return `401 NONCE_REPLAYED`. |
 | `X-MetaT5-Signature` | `v1=<lowercase-hex>` | Constant-time verified HMAC-SHA256 using `METAT5_HMAC_SECRET`. |
+
+### Temporary Transition Alias Support (Zero-Conflict Only)
+To avoid breaking in-flight METAT5 builds during cutover, TRADE DERIV temporarily accepts the alternate header tuple **`X-MetaT5-Service-Key-Id` / `X-TradeDeriv-Key-Id`, `X-TradeDeriv-Timestamp`, `X-TradeDeriv-Nonce`, `X-TradeDeriv-Signature`** under the **exact same canonical signing string and secret**:
+- Mixed or conflicting header sets (e.g., `X-MetaT5-Key-Id` != `X-TradeDeriv-Key-Id`, `X-MetaT5-Timestamp` sent alongside `X-TradeDeriv-Signature`, or mismatched values across both tuples) are rejected immediately in pure CPU with **`401 HEADER_CONFLICT`** and **0 DB queries**.
+- New METAT5 code MUST standardize exclusively on the canonical **`X-MetaT5-*`** headers above.
 
 Canonical string to sign (UTF-8, `\n`-joined):
 ```
 <UPPERCASE_HTTP_METHOD>
 <EXACT_PATH_WITH_QUERY_STRING>
-<X-MetaT5-Timestamp>
-<X-MetaT5-Nonce>
+<TIMESTAMP>
+<NONCE>
 <LOWERCASE_SHA256_HEX_OF_RAW_UTF8_BODY>
 ```
 - Empty body / `GET`: hash `""` (`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`).
+- Exact path normalization: preserve exact `req.originalUrl` (path + raw query string in exact sent order, no trailing-slash rewrite, no query sorting).
 - Raw body bytes are preserved verbatim prior to JSON parsing for `/api/integrations/metat5*`.
+- Signature header accepts `v1=<lowercase-64-hex>` (canonical).
 - Missing/invalid config fails closed with `503 METAT5_NOT_CONFIGURED`.
 
 ---
@@ -89,12 +102,12 @@ Canonical string to sign (UTF-8, `\n`-joined):
 1. Authenticated user calls `POST /api/integrations/metat5/sso/tickets`.
 2. Returns fragment URL: `https://metat5.onrender.com/sso/callback#ticket=<raw>&account=<metat5_account_ref>`.
 3. METAT5 frontend reads hash, clears it via `history.replaceState`, sends ticket to METAT5 backend.
-4. METAT5 backend calls signed `POST /api/integrations/metat5/sso/redeem` (atomic single-use DB update).
+4. METAT5 backend calls signed `POST /api/integrations/metat5/sso/redeem` (atomic single-use DB update) and receives `{ ok, ticketId, redeemedAt, user, account, stream: { token, expiresAt, expiresInSeconds } }`.
 
 ### B. Direct Login (inside METAT5)
 1. User enters existing TRADE DERIV email & password in METAT5 login form.
 2. METAT5 backend forwards `{ email, password, accountRef?, isVirtual? }` over TLS in a signed `POST /api/integrations/metat5/auth/verify-credentials` request.
-3. TRADE DERIV verifies password solely using Argon2id/bcrypt (`verifyPasswordHash`), transparently upgrades legacy bcrypt hashes, enforces account `status`, `locked_until`, `trading_suspended`, rate-limits brute-force attempts (20 / 15m per IP+email + 10-failure lockout), and NEVER logs, stores, or returns plaintext passwords.
+3. TRADE DERIV looks up the user case-insensitively (`LOWER(TRIM(email))`), verifies password solely using Argon2id/bcrypt (`verifyPasswordHash`), transparently upgrades legacy bcrypt hashes, enforces account `status`, `locked_until`, `trading_suspended`, rate-limits brute-force attempts (20 / 15m per IP+email + 10-failure lockout), creates **zero** duplicate user rows, and NEVER logs, stores, or returns plaintext passwords.
 4. Response includes `{ ok, user, accounts, primaryAccount, stream: { token, expiresAt, expiresInSeconds } }`.
 
 ---
@@ -158,9 +171,19 @@ Canonical string to sign (UTF-8, `\n`-joined):
 
 ## 6. Real-Time Broker WebSocket (`/ws/metat5`)
 
-- **Authentication:** Short-lived HS256 JWT (`scope: "metat5_stream"`, `iss: "trade-deriv-broker"`, `aud: "metat5-stream"`, TTL `300s`). Supply via `?token=...`, `Authorization: Bearer <token>`, OR first frame `{ "type": "auth", "token": "...", "sinceSeq": 42 }` (recommended to keep tokens out of proxy URL logs).
+- **Authentication Protocol (Short-Lived Account-Scoped Stream JWT):**
+  - Token is an HS256 JWT signed with a domain-separated key `HMAC-SHA256(METAT5_HMAC_SECRET, "metat5-broker-stream-v2")`, claims `{ scope: "metat5_stream", userId, accountRef, keyId, jti }`, `iss: "trade-deriv-broker"`, `aud: "metat5-stream"`, default TTL `300s` (clamped `60..900s`), `clockTolerance: 15s`.
+  - Obtained from `POST /api/integrations/metat5/auth/verify-credentials` (`stream.token`), `POST /api/integrations/metat5/sso/redeem` (`stream.token`), `POST /api/integrations/metat5/stream/token` (HMAC S2S), or `POST /api/integrations/metat5/accounts/:accountRef/stream-token` (user session).
+  - **Canonical Handshake (Browser & Terminal):** Connect to `wss://app.dqianalyser.site/ws/metat5` with **no tokens or secrets in the URL**, then send within 10s as the first frame:
+    ```json
+    { "type": "auth", "token": "<stream-jwt>", "sinceSeq": 42 }
+    ```
+  - **Server-to-Server Fallback:** `Authorization: Bearer <stream-jwt>` HTTP upgrade header is also supported for backend relays.
+  - **Deprecated / Discouraged:** Do **not** pass `token` in the query string (`?token=...`) and **never** put `METAT5_HMAC_SECRET` or user access tokens in URLs so secrets never appear in proxy or access logs.
+  - **Account Ownership Enforcement:** Server re-queries `metat5_accounts` on every connect; invalid/expired/forged tokens close with **`4001 INVALID_STREAM_TOKEN`**, ownership mismatches close with **`4003 ACCOUNT_NOT_AUTHORIZED`**, and unauthenticated commands return `error` code **`UNAUTHENTICATED`**.
+  - **Note on HMAC HTTP Upgrades:** `/ws/metat5` does **not** use HMAC HTTP upgrade headers; METAT5 must authenticate using the stream JWT above.
 - **Client → Server Frames:**
-  - `{ "type": "auth", "token": "...", "sinceSeq": 0 }`
+  - `{ "type": "auth", "token": "<stream-jwt>", "sinceSeq": 0 }`
   - `{ "type": "resync", "sinceSeq": 42 }`
   - `{ "type": "subscribe_quotes", "symbols": ["R_100", "frxEURUSD"] }`
   - `{ "type": "unsubscribe_quotes", "symbols": ["R_100"] }`
@@ -172,7 +195,7 @@ Canonical string to sign (UTF-8, `\n`-joined):
   - `broker.resync_complete` — `{ sinceSeq, replayedCount }`
   - `quote` — `{ symbol, bid, ask, quote, epoch, pipSize, source }`
   - `pong` — `{ serverTime }`
-- **Deduplication & Ordering:** Clients MUST track last processed `eventSeq` and ignore any duplicate `eventUid` already applied. On reconnect, send `sinceSeq = lastProcessedEventSeq`.
+- **Deduplication & Ordering:** Clients MUST track last processed `eventSeq` and ignore any duplicate `eventUid` already applied. On reconnect, obtain a fresh stream JWT if expired and send `sinceSeq = lastProcessedEventSeq`.
 - **Heartbeat:** Server sends WebSocket `ping` every 30s and terminates dead connections cleanly.
 
 ---
@@ -194,7 +217,7 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | HTTP | Code | Meaning |
 | --- | --- | --- |
 | `400` | `INVALID_VOLUME`, `VOLUME_BELOW_MIN`, `VOLUME_ABOVE_MAX`, `INVALID_VOLUME_STEP`, `INVALID_SL`, `INVALID_TP`, `INVALID_TRIGGER_PRICE`, `INVALID_IDEMPOTENCY_KEY` | Request failed broker spec validation. |
-| `401` | `INVALID_CREDENTIALS`, `INVALID_KEY_ID`, `INVALID_SIGNATURE`, `NONCE_REPLAYED`, `TICKET_EXPIRED`, `TICKET_ALREADY_REDEEMED` | Auth failure. |
+| `401` | `HEADER_CONFLICT`, `INVALID_CREDENTIALS`, `INVALID_KEY_ID`, `INVALID_TIMESTAMP`, `TIMESTAMP_OUT_OF_RANGE`, `INVALID_NONCE`, `INVALID_SIGNATURE_FORMAT`, `INVALID_SIGNATURE`, `NONCE_REPLAYED`, `TICKET_EXPIRED`, `TICKET_ALREADY_REDEEMED` | Auth or conflicting-header failure (0 DB queries for header/HMAC failures). |
 | `403` | `ACCOUNT_OWNERSHIP_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `USER_ACCOUNT_INACTIVE`, `USER_ACCOUNT_LOCKED`, `TRADING_SUSPENDED` | Permission/status restriction. |
 | `404` | `ACCOUNT_NOT_FOUND`, `SYMBOL_NOT_FOUND`, `ORDER_NOT_FOUND`, `POSITION_NOT_FOUND` | Resource does not exist. |
 | `409` | `INSUFFICIENT_MARGIN`, `STALE_PRICE`, `MARKET_CLOSED`, `SLIPPAGE_EXCEEDED`, `IDEMPOTENCY_KEY_CONFLICT`, `POSITION_ALREADY_CLOSED`, `ORDER_NOT_PENDING` | Business state / execution conflict. |
@@ -211,12 +234,50 @@ Canonical string to sign (UTF-8, `\n`-joined):
 // Request
 { "email": "trader@example.com", "password": "••••••", "accountRef": "MT5A_optional", "isVirtual": false }
 
-// Response 200
+// Response 200 (unified user schema includes both TRADE DERIV & METAT5 field aliases)
 {
   "ok": true,
-  "user": { "userId": 42, "email": "trader@example.com", "fullName": "Jane Doe", "country": "Kenya", "status": "active", "emailVerified": true },
-  "accounts": [{ "id": 7, "metat5AccountRef": "MT5A_...", "externalUserId": 42, "connectedAccountId": 12, "externalLoginId": "MT5-10001", "accountType": "mt5_standard", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500, "syncSequence": 1, "lastSyncedAt": null, "lastReconciledAt": null, "updatedAt": "2026-12-30T14:25:00.000Z" }],
-  "primaryAccount": { "id": 7, "metat5AccountRef": "MT5A_...", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "allocatedBalance": 500, "equity": 500 },
+  "user": {
+    "userId": 42,
+    "externalUserId": "42",
+    "email": "trader@example.com",
+    "fullName": "Jane Doe",
+    "country": "Kenya",
+    "status": "active",
+    "emailVerified": true,
+    "cfdAccountId": "MT5A_0123456789ABCDEF",
+    "currency": "USD",
+    "leverage": 1000
+  },
+  "accounts": [{ "id": 7, "metat5AccountRef": "MT5A_0123456789ABCDEF", "externalUserId": 42, "connectedAccountId": 12, "externalLoginId": "MT5-10001", "accountType": "mt5_standard", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500, "syncSequence": 1, "lastSyncedAt": null, "lastReconciledAt": null, "updatedAt": "2026-12-30T14:25:00.000Z" }],
+  "primaryAccount": { "id": 7, "metat5AccountRef": "MT5A_0123456789ABCDEF", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "leverage": 1000, "allocatedBalance": 500, "equity": 500 },
+  "stream": { "token": "<hs256-jwt>", "expiresAt": "2026-12-30T14:30:00.000Z", "expiresInSeconds": 300 }
+}
+```
+
+### `POST /api/integrations/metat5/sso/redeem`
+```json
+// Request
+{ "ticket": "td_sso_..." }
+
+// Response 200 (same unified user fields + account + stream JWT)
+{
+  "ok": true,
+  "ticketId": "m5tkt_...",
+  "redeemedAt": "2026-12-30T14:25:00.000Z",
+  "user": {
+    "userId": 42,
+    "externalUserId": "42",
+    "email": "trader@example.com",
+    "fullName": "Jane Doe",
+    "country": "Kenya",
+    "status": "active",
+    "emailVerified": true,
+    "cfdAccountId": "MT5A_0123456789ABCDEF",
+    "currency": "USD",
+    "leverage": 1000
+  },
+  "account": { "id": 7, "metat5AccountRef": "MT5A_0123456789ABCDEF", "externalUserId": 42, "currency": "USD", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500 },
   "stream": { "token": "<hs256-jwt>", "expiresAt": "2026-12-30T14:30:00.000Z", "expiresInSeconds": 300 }
 }
 ```

@@ -150,9 +150,7 @@ export async function fetchDerivTickHistoryDirect(symbol: string, count = 100, u
   }
   try {
     return await new Promise<number[]>((resolve, reject) => {
-      const ws = new WebSocket(
-        `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getClientDerivAppId())}&l=EN&brand=deriv`
-      );
+      const ws = new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
       const timer = setTimeout(() => {
         try { ws.close(); } catch { /* ignore */ }
         reject(new Error('timeout'));
@@ -227,9 +225,7 @@ export function subscribeDerivTicksDirect(
   let closed = false;
   let ws: WebSocket | null = null;
   try {
-    ws = new WebSocket(
-      `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(getClientDerivAppId())}&l=EN&brand=deriv`
-    );
+    ws = new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
     ws.onopen = () => {
       if (!closed && ws) {
         ws.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));

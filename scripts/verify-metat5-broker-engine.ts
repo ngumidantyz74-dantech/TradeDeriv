@@ -719,6 +719,301 @@ async function main() {
       );
     });
 
+    await test('19. /ws/metat5 rejects invalid, forged, unauthenticated, and unauthorized tokens', async () => {
+      // 19a. Unauthenticated frame commands return UNAUTHENTICATED
+      const wsUnauth = new WebSocket(wsUrl);
+      const unauthErr = await new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsUnauth timeout')), 4000);
+        wsUnauth.on('open', () => {
+          wsUnauth.send(JSON.stringify({ type: 'resync', sinceSeq: 0 }));
+        });
+        wsUnauth.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'error') {
+            clearTimeout(timer);
+            resolve(msg);
+          }
+        });
+        wsUnauth.on('error', reject);
+      });
+      wsUnauth.close();
+      assert.equal(unauthErr.code, 'UNAUTHENTICATED');
+
+      // 19b. Invalid stream token closes with 4001 INVALID_STREAM_TOKEN
+      const wsInvalid = new WebSocket(`${wsUrl}?token=not_a_valid_jwt`);
+      const invalidClose = await new Promise<{ code: number; errCode?: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsInvalid timeout')), 4000);
+        let errCode: string | undefined;
+        wsInvalid.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'error') errCode = msg.code;
+        });
+        wsInvalid.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, errCode });
+        });
+        wsInvalid.on('error', reject);
+      });
+      assert.equal(invalidClose.code, 4001);
+      assert.equal(invalidClose.errCode, 'INVALID_STREAM_TOKEN');
+
+      // 19c. Forged token claiming Alice's account signed with wrong secret closes with 4001
+      const jwtMod = (await import('jsonwebtoken')).default;
+      const forged = jwtMod.sign(
+        { scope: 'metat5_stream', userId: 1, accountRef: 'MT5A_0000000000000000', jti: 'forged' },
+        'wrong-signing-secret',
+        { algorithm: 'HS256', issuer: 'trade-deriv-broker', audience: 'metat5-stream', expiresIn: 300 }
+      );
+      const wsForged = new WebSocket(`${wsUrl}?token=${encodeURIComponent(forged)}`);
+      const forgedCloseCode = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsForged timeout')), 4000);
+        wsForged.on('close', (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        });
+        wsForged.on('error', reject);
+      });
+      assert.equal(forgedCloseCode, 4001);
+
+      // 19d. Validly signed stream token whose userId does NOT own target account closes with 4003
+      const { mintBrokerStreamToken } = await import('../server/metat5/realtime.ts');
+      const existingAcct = await queryOne<{ metat5_account_ref: string; user_id: number }>(
+        'SELECT metat5_account_ref, user_id FROM metat5_accounts LIMIT 1'
+      );
+      assert.ok(existingAcct?.metat5_account_ref);
+      const mismatchToken = mintBrokerStreamToken({
+        userId: Number(existingAcct!.user_id) + 99999,
+        accountRef: existingAcct!.metat5_account_ref,
+        keyId,
+      }).token;
+      const wsMismatch = new WebSocket(`${wsUrl}?token=${encodeURIComponent(mismatchToken)}`);
+      const mismatchClose = await new Promise<{ code: number; errCode?: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsMismatch timeout')), 4000);
+        let errCode: string | undefined;
+        wsMismatch.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'error') errCode = msg.code;
+        });
+        wsMismatch.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, errCode });
+        });
+        wsMismatch.on('error', reject);
+      });
+      assert.equal(mismatchClose.code, 4003);
+      assert.equal(mismatchClose.errCode, 'ACCOUNT_NOT_AUTHORIZED');
+    });
+
+    await test('20. Official Deriv public WS endpoint configured, red.derivws.com rejected, and direct login creates no duplicate users', async () => {
+      const cfg = await import('../server/config.ts');
+      const val = await import('../server/validation.ts');
+
+      assert.equal(cfg.OFFICIAL_DERIV_PUBLIC_WS_URL, 'wss://api.derivws.com/trading/v1/options/ws/public');
+      assert.equal(cfg.config.derivWsUrl, 'wss://api.derivws.com/trading/v1/options/ws/public');
+      assert.ok(!cfg.config.derivWsClusters.some((u) => u.includes('red.derivws.com')));
+      assert.equal(cfg.isDeprecatedDerivWsUrl('wss://red.derivws.com/websockets/v3'), true);
+      assert.equal(cfg.buildPublicDerivWsUrl('wss://red.derivws.com/websockets/v3', '1089'), 'wss://api.derivws.com/trading/v1/options/ws/public');
+      assert.equal(
+        cfg.buildPublicDerivWsUrl('wss://api.derivws.com/trading/v1/options/ws/public', '1089'),
+        'wss://api.derivws.com/trading/v1/options/ws/public'
+      );
+      assert.equal(val.isSafeDerivWssUrl('wss://red.derivws.com/websockets/v3'), false);
+      assert.equal(val.isSafeDerivWssUrl('wss://api.derivws.com/trading/v1/options/ws/public'), true);
+
+      const beforeUsers = await queryOne<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
+      const reLogin = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'alice.broker@example.com',
+        password: 'TraderPass!2026',
+      });
+      assert.equal(reLogin.status, 200);
+      assert.equal(reLogin.json.ok, true);
+      assert.equal(reLogin.json.user.email, 'alice.broker@example.com');
+      assert.ok(typeof reLogin.json.user.country === 'string');
+      assert.ok(typeof reLogin.json.stream?.token === 'string');
+      const afterUsers = await queryOne<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
+      assert.equal(afterUsers?.cnt, beforeUsers?.cnt, 'Direct login must never create duplicate customer records');
+    });
+
+    await test('21. Transition alias HMAC headers (X-TradeDeriv-* + X-MetaT5-Service-Key-Id) work identically and enforce nonce replay protection', async () => {
+      const apiPath = '/api/integrations/metat5/instruments?category=Forex';
+      const ts = String(Math.floor(Date.now() / 1000));
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const sig = signMetaT5Request({ secret, method: 'GET', pathWithQuery: apiPath, timestamp: ts, nonce, rawBody: '' });
+
+      const r1 = await fetch(`${baseUrl}${apiPath}`, {
+        headers: {
+          'X-MetaT5-Service-Key-Id': keyId,
+          'X-TradeDeriv-Key-Id': keyId,
+          'X-TradeDeriv-Timestamp': ts,
+          'X-TradeDeriv-Nonce': nonce,
+          'X-TradeDeriv-Signature': sig,
+        },
+      });
+      assert.equal(r1.status, 200);
+
+      // Replaying the exact same nonce under canonical X-MetaT5-* headers must still reject as NONCE_REPLAYED
+      const r2 = await fetch(`${baseUrl}${apiPath}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-MetaT5-Timestamp': ts,
+          'X-MetaT5-Nonce': nonce,
+          'X-MetaT5-Signature': sig,
+        },
+      });
+      assert.equal(r2.status, 401);
+      const r2Json = (await r2.json()) as any;
+      assert.equal(r2Json.code, 'NONCE_REPLAYED');
+    });
+
+    await test('22. Conflicting or mixed HMAC header sets reject with 401 HEADER_CONFLICT and zero DB queries', async () => {
+      const beforeStatus = (await (await fetch(`${baseUrl}/api/metat5/status`)).json()) as any;
+      const queriesBefore = Number(beforeStatus.dbStats?.queryCount || 0);
+
+      const apiPath = '/api/integrations/metat5/instruments?category=Forex';
+      const ts = String(Math.floor(Date.now() / 1000));
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const sig = signMetaT5Request({ secret, method: 'GET', pathWithQuery: apiPath, timestamp: ts, nonce, rawBody: '' });
+
+      // 22a. Conflicting key IDs
+      const c1 = await fetch(`${baseUrl}${apiPath}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-TradeDeriv-Key-Id': 'different-key-id',
+          'X-MetaT5-Timestamp': ts,
+          'X-MetaT5-Nonce': nonce,
+          'X-MetaT5-Signature': sig,
+        },
+      });
+      assert.equal(c1.status, 401);
+      assert.equal(((await c1.json()) as any).code, 'HEADER_CONFLICT');
+
+      // 22b. Mixed X-MetaT5-Timestamp + X-TradeDeriv-Signature
+      const c2 = await fetch(`${baseUrl}${apiPath}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-MetaT5-Timestamp': ts,
+          'X-MetaT5-Nonce': nonce,
+          'X-TradeDeriv-Signature': sig,
+        },
+      });
+      assert.equal(c2.status, 401);
+      assert.equal(((await c2.json()) as any).code, 'HEADER_CONFLICT');
+
+      // 22c. Conflicting signatures across header tuples
+      const c3 = await fetch(`${baseUrl}${apiPath}`, {
+        headers: {
+          'X-MetaT5-Key-Id': keyId,
+          'X-MetaT5-Timestamp': ts,
+          'X-MetaT5-Nonce': nonce,
+          'X-MetaT5-Signature': sig,
+          'X-TradeDeriv-Timestamp': ts,
+          'X-TradeDeriv-Nonce': nonce,
+          'X-TradeDeriv-Signature': `v1=${'0'.repeat(64)}`,
+        },
+      });
+      assert.equal(c3.status, 401);
+      assert.equal(((await c3.json()) as any).code, 'HEADER_CONFLICT');
+
+      const afterStatus = (await (await fetch(`${baseUrl}/api/metat5/status`)).json()) as any;
+      assert.equal(
+        Number(afterStatus.dbStats?.queryCount || 0),
+        queriesBefore,
+        'HEADER_CONFLICT rejections must happen in pure CPU with 0 DB queries'
+      );
+    });
+
+    await test('23. Unified user schema on verify-credentials and sso/redeem includes externalUserId, cfdAccountId, currency, leverage, and stream token', async () => {
+      const loginRes = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: '  ALICE.BROKER@EXAMPLE.COM ',
+        password: 'TraderPass!2026',
+        isVirtual: false,
+      });
+      assert.equal(loginRes.status, 200);
+      assert.equal(loginRes.json.user.userId, u1Id);
+      assert.equal(loginRes.json.user.externalUserId, String(u1Id));
+      assert.equal(loginRes.json.user.email, 'alice.broker@example.com');
+      assert.equal(loginRes.json.user.fullName, 'Alice Broker');
+      assert.equal(loginRes.json.user.status, 'active');
+      assert.equal(loginRes.json.user.cfdAccountId, loginRes.json.primaryAccount.metat5AccountRef);
+      assert.equal(loginRes.json.user.currency, loginRes.json.primaryAccount.currency);
+      assert.equal(loginRes.json.user.leverage, loginRes.json.primaryAccount.leverage);
+      assert.ok(typeof loginRes.json.stream?.token === 'string' && loginRes.json.stream.token.length > 20);
+
+      const issued = await issueMetaT5SsoTicket({ userId: u1Id, accountRef: aliceAccountRef });
+      const ssoRes = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: issued.ticket,
+      });
+      assert.equal(ssoRes.status, 200);
+      assert.equal(ssoRes.json.user.userId, u1Id);
+      assert.equal(ssoRes.json.user.externalUserId, String(u1Id));
+      assert.equal(ssoRes.json.user.cfdAccountId, ssoRes.json.account.metat5AccountRef);
+      assert.equal(ssoRes.json.user.currency, ssoRes.json.account.currency);
+      assert.equal(ssoRes.json.user.leverage, ssoRes.json.account.leverage);
+      assert.ok(typeof ssoRes.json.stream?.token === 'string' && ssoRes.json.stream.token.length > 20);
+      assert.ok(ssoRes.json.stream.expiresInSeconds === 300);
+    });
+
+    await test('24. /ws/metat5 accepts Authorization: Bearer auth, answers ping with pong, and rejects expired stream JWT with 4001', async () => {
+      const wsBearer = new WebSocket(wsUrl, {
+        headers: { Authorization: `Bearer ${aliceStreamToken}` },
+      });
+      const gotPong = await new Promise<boolean>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsBearer timeout')), 5000);
+        wsBearer.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'broker.welcome') {
+            wsBearer.send(JSON.stringify({ type: 'ping' }));
+          } else if (msg.type === 'pong') {
+            clearTimeout(timer);
+            resolve(Boolean(msg.serverTime));
+          } else if (msg.type === 'error') {
+            clearTimeout(timer);
+            reject(new Error(`wsBearer error: ${msg.code} ${msg.message}`));
+          }
+        });
+        wsBearer.on('error', reject);
+      });
+      wsBearer.close();
+      assert.equal(gotPong, true);
+
+      // Expired stream JWT signed with the real domain-separated key closes with 4001
+      const jwtMod = (await import('jsonwebtoken')).default;
+      const derivedKey = crypto.createHmac('sha256', secret).update('metat5-broker-stream-v2').digest('hex');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const expiredToken = jwtMod.sign(
+        {
+          scope: 'metat5_stream',
+          userId: u1Id,
+          accountRef: aliceAccountRef,
+          keyId,
+          jti: 'expired-jti',
+          iat: nowSec - 600,
+          exp: nowSec - 60,
+        },
+        derivedKey,
+        { algorithm: 'HS256', issuer: 'trade-deriv-broker', audience: 'metat5-stream' }
+      );
+      const wsExpired = new WebSocket(wsUrl);
+      const expiredClose = await new Promise<{ code: number; errCode?: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('wsExpired timeout')), 4000);
+        let errCode: string | undefined;
+        wsExpired.on('open', () => {
+          wsExpired.send(JSON.stringify({ type: 'auth', token: expiredToken }));
+        });
+        wsExpired.on('message', (data) => {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.type === 'error') errCode = msg.code;
+        });
+        wsExpired.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, errCode });
+        });
+        wsExpired.on('error', reject);
+      });
+      assert.equal(expiredClose.code, 4001);
+      assert.equal(expiredClose.errCode, 'INVALID_STREAM_TOKEN');
+    });
+
     // Print concise summary of table row counts for confidence
     const counts = await query<{ tbl: string; cnt: string | number }>(`
       SELECT 'metat5_instruments' AS tbl, COUNT(*) AS cnt FROM metat5_instruments

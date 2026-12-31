@@ -1199,7 +1199,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
               <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] dark:shadow-none space-y-2 text-xs">
                 <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-2">Deriv Cluster Diagnostics</h2>
                 <p>WebSocket Status: <strong>{kpis.derivDiagnostics?.connected ? 'Connected' : 'Fallback Active'}</strong></p>
-                <p>Endpoint: <span className="font-mono-num text-slate-500 dark:text-slate-400">{kpis.derivDiagnostics?.endpoint || 'wss://ws.derivws.com'}</span></p>
+                <p>Endpoint: <span className="font-mono-num text-slate-500 dark:text-slate-400">{kpis.derivDiagnostics?.endpoint || 'wss://api.derivws.com/trading/v1/options/ws/public'}</span></p>
                 <p>
                   Active Subscriptions:{' '}
                   <strong className="font-mono-num">

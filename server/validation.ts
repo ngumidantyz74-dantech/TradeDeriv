@@ -70,6 +70,7 @@ export function isSafeDerivWssUrl(raw: unknown): boolean {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'wss:') return false;
     const host = parsed.hostname.toLowerCase();
+    if (host === 'red.derivws.com') return false;
     return /^(?:[a-z0-9-]+\.)*(?:derivws\.com|binaryws\.com|deriv\.com)$/.test(host);
   } catch {
     return false;

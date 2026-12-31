@@ -176,13 +176,69 @@ async function requireMetaT5ServiceAuth(
     return;
   }
 
-  const keyId = String(req.get('x-metat5-key-id') || '').trim();
-  const timestamp = String(req.get('x-metat5-timestamp') || '').trim();
-  const nonce = String(req.get('x-metat5-nonce') || '').trim();
-  const signature = String(req.get('x-metat5-signature') || '').trim();
   const ipAddress = getClientIp(req);
 
-  // Pure CPU validation FIRST — never wake or query Neon for unauthenticated / invalid-HMAC traffic
+  // Pure CPU header resolution & conflict detection FIRST — never wake or query Neon
+  const canonicalKeyId = String(req.get('x-metat5-key-id') || '').trim();
+  const serviceKeyIdAlias = String(req.get('x-metat5-service-key-id') || '').trim();
+  const tdKeyIdAlias = String(req.get('x-tradederiv-key-id') || '').trim();
+
+  const presentKeyIds = [canonicalKeyId, serviceKeyIdAlias, tdKeyIdAlias].filter(Boolean);
+  if (presentKeyIds.some((val) => val !== presentKeyIds[0])) {
+    console.warn(`[METAT5] Rejected service auth (HEADER_CONFLICT:keyId) ${req.method} ${req.originalUrl} from ${ipAddress}`);
+    res.status(401).json({
+      ok: false,
+      error: 'Conflicting key ID headers provided across canonical and alias header sets.',
+      code: 'HEADER_CONFLICT',
+    });
+    return;
+  }
+
+  const canonicalTs = String(req.get('x-metat5-timestamp') || '').trim();
+  const aliasTs = String(req.get('x-tradederiv-timestamp') || '').trim();
+  const canonicalNonce = String(req.get('x-metat5-nonce') || '').trim();
+  const aliasNonce = String(req.get('x-tradederiv-nonce') || '').trim();
+  const canonicalSig = String(req.get('x-metat5-signature') || '').trim();
+  const aliasSig = String(req.get('x-tradederiv-signature') || '').trim();
+
+  if (
+    (canonicalTs && aliasTs && canonicalTs !== aliasTs) ||
+    (canonicalNonce && aliasNonce && canonicalNonce !== aliasNonce) ||
+    (canonicalSig && aliasSig && canonicalSig !== aliasSig)
+  ) {
+    console.warn(`[METAT5] Rejected service auth (HEADER_CONFLICT:values) ${req.method} ${req.originalUrl} from ${ipAddress}`);
+    res.status(401).json({
+      ok: false,
+      error: 'Conflicting HMAC headers provided across canonical and alias header sets.',
+      code: 'HEADER_CONFLICT',
+    });
+    return;
+  }
+
+  const onlyCanonicalCount =
+    (canonicalTs && !aliasTs ? 1 : 0) +
+    (canonicalNonce && !aliasNonce ? 1 : 0) +
+    (canonicalSig && !aliasSig ? 1 : 0);
+  const onlyAliasCount =
+    (!canonicalTs && aliasTs ? 1 : 0) +
+    (!canonicalNonce && aliasNonce ? 1 : 0) +
+    (!canonicalSig && aliasSig ? 1 : 0);
+  if (onlyCanonicalCount > 0 && onlyAliasCount > 0) {
+    console.warn(`[METAT5] Rejected service auth (HEADER_CONFLICT:mixed) ${req.method} ${req.originalUrl} from ${ipAddress}`);
+    res.status(401).json({
+      ok: false,
+      error: 'Mixed canonical X-MetaT5-* and alias X-TradeDeriv-* HMAC headers are not allowed.',
+      code: 'HEADER_CONFLICT',
+    });
+    return;
+  }
+
+  const keyId = presentKeyIds[0] || '';
+  const timestamp = canonicalTs || aliasTs;
+  const nonce = canonicalNonce || aliasNonce;
+  const signature = canonicalSig || aliasSig;
+
+  // Pure CPU validation — never wake or query Neon for unauthenticated / invalid-HMAC traffic
   if (!keyId || !timingSafeStringEqual(keyId, config.metat5.serviceKeyId)) {
     console.warn(`[METAT5] Rejected service auth (INVALID_KEY_ID) ${req.method} ${req.originalUrl} from ${ipAddress}`);
     res.status(401).json({
@@ -441,7 +497,12 @@ router.post(
         keyId: req.metat5KeyId!,
         ipAddress: getClientIp(req),
       });
-      res.json({ ok: true, ...result });
+      const stream = mintBrokerStreamToken({
+        userId: result.user.userId,
+        accountRef: result.account.metat5AccountRef,
+        keyId: req.metat5KeyId!,
+      });
+      res.json({ ok: true, ...result, stream });
     } catch (err) {
       sendMetaT5Error(res, err);
     }

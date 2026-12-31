@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import { config } from './config.ts';
+import { buildPublicDerivWsUrl, config } from './config.ts';
 import { getCachedSetting, queryOne, pool } from './db.ts';
 import { CURATED_DERIV_INSTRUMENTS, EXCHANGE_PAIRS_CATALOG } from './catalog.ts';
 import { bandwidthMonitor } from './bandwidth-monitor.ts';
@@ -713,7 +713,7 @@ export class DerivWebSocketClient {
         for (const base of endpoints) {
           try {
             const ws = await new Promise<WebSocket>((resolve, reject) => {
-              const url = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
+              const url = buildPublicDerivWsUrl(base, appId);
               const socket = new WebSocket(url);
               let done = false;
               const finish = (err: Error | null, okWs?: WebSocket) => {
@@ -882,7 +882,7 @@ export class DerivWebSocketClient {
     timeoutMs = 10000
   ): Promise<T> {
     const appId = getWsFeedAppId();
-    const base = this.lastWorkingEndpoint || config.derivWsUrl;
+    const base = config.derivAuthWsUrl;
     const url = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
 
     return new Promise<T>((resolve, reject) => {
@@ -978,7 +978,7 @@ export class DerivWebSocketClient {
     }
   ): Promise<{ proposal: any; buy: any; settlementPromise?: Promise<any | null> }> {
     const appId = getWsFeedAppId();
-    const base = this.lastWorkingEndpoint || config.derivWsUrl;
+    const base = config.derivAuthWsUrl;
     const url = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
 
     return new Promise((resolve, reject) => {
@@ -1468,7 +1468,7 @@ export class DerivWebSocketClient {
         entry.preferUnderlying = !wsUrl.includes('/websockets/v3');
       } else {
         const appId = getWsFeedAppId();
-        const base = this.lastWorkingEndpoint || config.derivWsUrl;
+        const base = config.derivAuthWsUrl;
         wsUrl = `${base}?app_id=${encodeURIComponent(appId)}&l=EN&brand=deriv`;
         entry.preferUnderlying = false;
       }
