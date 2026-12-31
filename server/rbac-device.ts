@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 import type { PoolClient } from 'pg';
-import { config } from './config.ts';
+import { config, isAiStudioPreviewHost, resolveValidatedRequestHost } from './config.ts';
 import { query, queryOne, execute, logAdminAction } from './db.ts';
 import { randomId } from './crypto.ts';
 
@@ -114,11 +114,15 @@ export function getDeviceCookieOptions(req?: Request) {
     config.nodeEnv === 'production' ||
     Boolean(req?.secure) ||
     String(req?.get('x-forwarded-proto') || '').toLowerCase().includes('https');
+  const validated = req ? resolveValidatedRequestHost(req) : null;
+  const partitionedCrossSite = Boolean(
+    secure && validated?.valid && validated.host && isAiStudioPreviewHost(validated.host)
+  );
   return {
     httpOnly: true,
-    sameSite: secure ? ('none' as const) : ('lax' as const),
+    sameSite: partitionedCrossSite ? ('none' as const) : ('lax' as const),
     secure,
-    ...(secure ? { partitioned: true } : {}),
+    ...(partitionedCrossSite ? { partitioned: true } : {}),
     path: '/',
     maxAge: DEVICE_COOKIE_MAX_AGE_MS,
   };

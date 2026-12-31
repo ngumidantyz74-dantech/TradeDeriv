@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { config, parseSingleHostname, resolveValidatedRequestHost } from '../config.ts';
+import { config, isAiStudioPreviewHost, parseSingleHostname, resolveValidatedRequestHost } from '../config.ts';
 import { queryOne, logAdminAction } from '../db.ts';
 import {
   type AdminContext,
@@ -23,6 +23,7 @@ export interface AuthUserPayload {
   jti?: string;
   scope?: string;
   iat?: number;
+  exp?: number;
 }
 
 export interface QuantumSessionContext {
@@ -38,6 +39,7 @@ export interface QuantumSessionContext {
 
 export interface AuthRequest extends Request {
   user?: AuthUserPayload;
+  authViaUserCookie?: boolean;
   adminCtx?: AdminContext;
   quantumCtx?: QuantumSessionContext;
 }
@@ -63,6 +65,10 @@ export function parseCookies(cookieHeader?: string): Record<string, string> {
   return out;
 }
 
+export const JWT_CLOCK_TOLERANCE_SECONDS = 30;
+export const USER_SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const USER_SESSION_RENEW_THRESHOLD_SECONDS = 3.5 * 24 * 60 * 60;
+
 export function isSecureTransport(req?: Request): boolean {
   if (config.nodeEnv === 'production') return true;
   if (!req) return false;
@@ -71,40 +77,65 @@ export function isSecureTransport(req?: Request): boolean {
   return xfProto.includes('https');
 }
 
-export function getAdminCookieOptions(req?: Request) {
+export function usesPartitionedCrossSiteCookie(req?: Request): boolean {
+  if (!req || !isSecureTransport(req)) return false;
+  const validated = resolveValidatedRequestHost(req);
+  return Boolean(validated.valid && validated.host && isAiStudioPreviewHost(validated.host));
+}
+
+function buildSessionCookieOptions(req: Request | undefined, maxAge: number) {
   const secure = isSecureTransport(req);
+  const partitionedCrossSite = secure && usesPartitionedCrossSiteCookie(req);
   return {
     httpOnly: true,
-    sameSite: secure ? ('none' as const) : ('lax' as const),
+    sameSite: partitionedCrossSite ? ('none' as const) : ('lax' as const),
     secure,
-    ...(secure ? { partitioned: true } : {}),
+    ...(partitionedCrossSite ? { partitioned: true } : {}),
     path: '/',
-    maxAge: 12 * 60 * 60 * 1000, // 12 hours
+    maxAge,
   };
+}
+
+export function getAdminCookieOptions(req?: Request) {
+  return buildSessionCookieOptions(req, 12 * 60 * 60 * 1000); // 12 hours
 }
 
 export function getUserCookieOptions(req?: Request) {
-  const secure = isSecureTransport(req);
-  return {
-    httpOnly: true,
-    sameSite: secure ? ('none' as const) : ('lax' as const),
-    secure,
-    ...(secure ? { partitioned: true } : {}),
-    path: '/',
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  };
+  return buildSessionCookieOptions(req, USER_SESSION_MAX_AGE_MS); // 7 days
 }
 
 export function getQuantumCookieOptions(req?: Request) {
+  return buildSessionCookieOptions(req, 12 * 60 * 60 * 1000); // 12 hours (matches admin session lifetime)
+}
+
+export function clearSessionCookieVariants(res: Response, cookieName: string, req?: Request): void {
   const secure = isSecureTransport(req);
-  return {
+  res.clearCookie(cookieName, {
     httpOnly: true,
-    sameSite: secure ? ('none' as const) : ('lax' as const),
+    sameSite: 'lax',
     secure,
-    ...(secure ? { partitioned: true } : {}),
     path: '/',
-    maxAge: 12 * 60 * 60 * 1000, // 12 hours (matches admin session lifetime)
-  };
+  });
+  if (secure) {
+    // Also clear any legacy SameSite=None; Partitioned cookie emitted prior to first-party cookie fix
+    res.clearCookie(cookieName, {
+      httpOnly: true,
+      sameSite: 'none',
+      secure: true,
+      partitioned: true,
+      path: '/',
+    });
+  }
+}
+
+export function shouldRenewSessionToken(
+  decoded?: AuthUserPayload | null,
+  renewThresholdSeconds = USER_SESSION_RENEW_THRESHOLD_SECONDS
+): boolean {
+  if (!decoded || typeof decoded.exp !== 'number' || !Number.isFinite(decoded.exp)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const remainingSec = decoded.exp - nowSec;
+  return remainingSec > -JWT_CLOCK_TOLERANCE_SECONDS && remainingSec < renewThresholdSeconds;
 }
 
 export function signUserToken(user: { id: number; email: string; role: string }, expiresIn: '7d' | '12h' = '7d'): string {
@@ -139,7 +170,7 @@ export function signQuantumSessionToken(
 
 export function verifyJwtToken(token: string): AuthUserPayload | null {
   try {
-    return jwt.verify(token, config.jwtSecret) as AuthUserPayload;
+    return jwt.verify(token, config.jwtSecret, { clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS }) as AuthUserPayload;
   } catch {
     return null;
   }
@@ -298,7 +329,7 @@ export async function validateQuantumSessionForRequest(req: Request): Promise<{
 
   let decoded: AuthUserPayload;
   try {
-    decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+    decoded = jwt.verify(rawToken, config.jwtSecret, { clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS }) as AuthUserPayload;
   } catch {
     return { ok: false, status: 401, code: 'SESSION_INVALID', error: 'Invalid or expired Quantum session token' };
   }
@@ -417,7 +448,9 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+    const decoded = jwt.verify(rawToken, config.jwtSecret, {
+      clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS,
+    }) as AuthUserPayload;
     const revokedBefore = await getSessionRevokedBeforeEpoch();
     if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
       res.status(401).json({
@@ -442,7 +475,14 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
       return;
     }
 
-    req.user = { id: dbUser.id, email: dbUser.email, role: dbUser.role };
+    req.user = {
+      id: dbUser.id,
+      email: dbUser.email,
+      role: dbUser.role,
+      iat: decoded.iat,
+      exp: decoded.exp,
+    };
+    req.authViaUserCookie = viaCookie;
     next();
   } catch {
     res.status(401).json({ error: 'Invalid or expired session token' });
@@ -463,7 +503,9 @@ export async function requireAdmin(req: AuthRequest, res: Response, next: NextFu
   }
 
   try {
-    const decoded = jwt.verify(rawToken, config.jwtSecret) as AuthUserPayload;
+    const decoded = jwt.verify(rawToken, config.jwtSecret, {
+      clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS,
+    }) as AuthUserPayload;
     const revokedBefore = await getSessionRevokedBeforeEpoch();
     if (revokedBefore > 0 && Number(decoded.iat || 0) < revokedBefore) {
       res.status(401).json({

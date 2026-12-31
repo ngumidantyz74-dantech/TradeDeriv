@@ -146,6 +146,84 @@ ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS last_reconciled_at TIMESTAM
 ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+DO $$
+DECLARE
+  seq_name TEXT;
+  has_id BOOLEAN;
+  has_pk BOOLEAN;
+  max_id BIGINT;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'id'
+  ) INTO has_id;
+  SELECT EXISTS (
+    SELECT 1 FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+    WHERE nsp.nspname = current_schema() AND rel.relname = 'metat5_sso_tickets' AND con.contype = 'p'
+  ) INTO has_pk;
+
+  IF has_id THEN
+    seq_name := pg_get_serial_sequence(format('%I.%I', current_schema(), 'metat5_sso_tickets'), 'id');
+  END IF;
+  IF seq_name IS NULL OR seq_name = '' THEN
+    IF to_regclass(format('%I.%I', current_schema(), 'metat5_sso_tickets_id_seq')) IS NULL THEN
+      EXECUTE format('CREATE SEQUENCE %I.%I AS integer', current_schema(), 'metat5_sso_tickets_id_seq');
+    END IF;
+    seq_name := format('%I.%I', current_schema(), 'metat5_sso_tickets_id_seq');
+  END IF;
+
+  IF NOT has_id THEN
+    ALTER TABLE metat5_sso_tickets ADD COLUMN id INTEGER;
+    EXECUTE format(
+      'WITH ordered AS (
+         SELECT ctid, ROW_NUMBER() OVER (ORDER BY ctid ASC)::integer AS rn
+         FROM %I.%I
+       )
+       UPDATE %I.%I t SET id = o.rn FROM ordered o WHERE t.ctid = o.ctid AND t.id IS NULL',
+      current_schema(), 'metat5_sso_tickets',
+      current_schema(), 'metat5_sso_tickets'
+    );
+  ELSE
+    EXECUTE format('SELECT COALESCE(MAX(id), 0) FROM %I.%I', current_schema(), 'metat5_sso_tickets') INTO max_id;
+    IF max_id > 0 THEN
+      EXECUTE format('SELECT setval(%L, $1, true)', seq_name) USING max_id;
+    ELSE
+      EXECUTE format('SELECT setval(%L, 1, false)', seq_name);
+    END IF;
+    EXECUTE format('UPDATE %I.%I SET id = nextval(%L) WHERE id IS NULL', current_schema(), 'metat5_sso_tickets', seq_name);
+  END IF;
+
+  EXECUTE format('SELECT COALESCE(MAX(id), 0) FROM %I.%I', current_schema(), 'metat5_sso_tickets') INTO max_id;
+  IF max_id > 0 THEN
+    EXECUTE format('SELECT setval(%L, $1, true)', seq_name) USING max_id;
+  ELSE
+    EXECUTE format('SELECT setval(%L, 1, false)', seq_name);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'metat5_sso_tickets' AND column_name = 'id' AND is_identity = 'YES'
+  ) THEN
+    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN id SET DEFAULT nextval(%L)', current_schema(), 'metat5_sso_tickets', seq_name);
+    EXECUTE format('ALTER SEQUENCE %s OWNED BY %I.%I.id', seq_name, current_schema(), 'metat5_sso_tickets');
+  END IF;
+  EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN id SET NOT NULL', current_schema(), 'metat5_sso_tickets');
+
+  IF NOT has_pk THEN
+    ALTER TABLE metat5_sso_tickets ADD CONSTRAINT metat5_sso_tickets_pkey PRIMARY KEY (id);
+  ELSIF NOT EXISTS (
+    SELECT 1 FROM pg_index idx
+    JOIN pg_class tbl ON tbl.oid = idx.indrelid
+    JOIN pg_namespace nsp ON nsp.oid = tbl.relnamespace
+    JOIN pg_attribute att ON att.attrelid = tbl.oid AND att.attnum = ANY(idx.indkey)
+    WHERE nsp.nspname = current_schema() AND tbl.relname = 'metat5_sso_tickets' AND idx.indisunique = TRUE AND idx.indnatts = 1 AND att.attname = 'id'
+  ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_metat5_sso_tickets_id_uq ON metat5_sso_tickets (id);
+  END IF;
+END $$;
+
 ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS ticket_id TEXT;
 ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS ticket_hash TEXT;
 ALTER TABLE metat5_sso_tickets ADD COLUMN IF NOT EXISTS metat5_account_id INTEGER;

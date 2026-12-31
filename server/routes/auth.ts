@@ -10,7 +10,10 @@ import {
   signUserToken,
   invalidateAuthUserCache,
   USER_SESSION_COOKIE,
+  USER_SESSION_MAX_AGE_MS,
   getUserCookieOptions,
+  clearSessionCookieVariants,
+  shouldRenewSessionToken,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { sendTransactionalEmail } from '../email-service.ts';
@@ -545,15 +548,25 @@ router.post('/auth/login', requireCoreDb, async (req, res) => {
 });
 
 router.post('/auth/logout', (req, res) => {
-  const opts = getUserCookieOptions(req);
-  res.clearCookie(USER_SESSION_COOKIE, {
-    httpOnly: true,
-    sameSite: opts.sameSite,
-    secure: opts.secure,
-    ...(opts.partitioned ? { partitioned: true } : {}),
-    path: '/',
-  });
+  clearSessionCookieVariants(res, USER_SESSION_COOKIE, req);
   res.json({ ok: true });
+});
+
+router.post('/auth/refresh', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
+  if (!req.user || req.quantumCtx) {
+    res.status(400).json({ error: 'Standard user session required to refresh' });
+    return;
+  }
+  const refreshedToken = signUserToken(
+    { id: req.user.id, email: req.user.email, role: req.user.role },
+    '7d'
+  );
+  res.cookie(USER_SESSION_COOKIE, refreshedToken, getUserCookieOptions(req));
+  res.json({
+    ok: true,
+    refreshed: true,
+    expiresInSeconds: Math.floor(USER_SESSION_MAX_AGE_MS / 1000),
+  });
 });
 
 router.get('/auth/me', requireCoreDb, requireAuth, async (req: AuthRequest, res) => {
@@ -561,6 +574,13 @@ router.get('/auth/me', requireCoreDb, requireAuth, async (req: AuthRequest, res)
   if (!user) {
     res.status(404).json({ error: 'User not found' });
     return;
+  }
+  if (req.authViaUserCookie && !req.quantumCtx && shouldRenewSessionToken(req.user)) {
+    const refreshedToken = signUserToken(
+      { id: req.user!.id, email: user.email || req.user!.email, role: user.role || req.user!.role },
+      '7d'
+    );
+    res.cookie(USER_SESSION_COOKIE, refreshedToken, getUserCookieOptions(req));
   }
   const accounts = await query(
     `SELECT id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual,

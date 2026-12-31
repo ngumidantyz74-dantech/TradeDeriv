@@ -687,15 +687,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAccounts(meRes.accounts || []);
 
       const [ordRes, wlRes, notifRes, prefRes] = await Promise.all([
-        apiFetch<{ orders: OrderRecord[] }>('/api/orders'),
-        apiFetch<{ symbols: string[] }>('/api/watchlists'),
-        apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15'),
-        apiFetch<WorkspacePreferences>('/api/workspace/preferences').catch(() => ({} as WorkspacePreferences)),
+        apiFetch<{ orders: OrderRecord[] }>('/api/orders').catch(() => null),
+        apiFetch<{ symbols: string[] }>('/api/watchlists').catch(() => null),
+        apiFetch<{ notifications: NotificationItem[] }>('/api/notifications?limit=15').catch(() => null),
+        apiFetch<WorkspacePreferences>('/api/workspace/preferences').catch(() => null),
       ]);
-      setOrders(ordRes.orders || []);
-      setWatchlist(wlRes.symbols || []);
-      setNotifications(notifRes.notifications || []);
-      setWorkspacePreferences(prefRes || {});
+      if (ordRes) setOrders(ordRes.orders || []);
+      if (wlRes) setWatchlist(wlRes.symbols || []);
+      if (notifRes) setNotifications(notifRes.notifications || []);
+      if (prefRes) setWorkspacePreferences(prefRes);
 
       if (meRes.user) {
         syncPendingPopups().catch(() => {});
@@ -726,11 +726,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           })
           .catch(() => {});
       }
-    } catch {
-      setStoredToken(null);
-      sessionActiveRef.current = false;
-      setToken(null);
-      setUser(null);
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 401 || status === 403) {
+        setStoredToken(null);
+        sessionActiveRef.current = false;
+        setToken(null);
+        setUser(null);
+      }
     } finally {
       setLoadingAuth(false);
     }

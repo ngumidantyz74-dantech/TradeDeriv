@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 6);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 7);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -477,15 +477,16 @@ async function main() {
     for (const def of db.ORDERED_MIGRATIONS) {
       assert.ok(versions.includes(def.version), `Missing migration record ${def.version}`);
     }
-    const mig006 = migRows.find((m) => m.version === '006_schema_compat_status_repair.sql');
-    assert.ok(mig006 && mig006.checksum.length > 0, 'Migration 006 checksum must be recorded');
+    const mig007 = migRows.find((m) => m.version === '007_metat5_sso_tickets_id_repair.sql');
+    assert.ok(mig007 && mig007.checksum.length > 0, 'Migration 007 checksum must be recorded');
   });
 
-  await test('004, 005, and 006 migrations are idempotent when re-executed', async () => {
+  await test('004, 005, 006, and 007 migrations are idempotent when re-executed', async () => {
     for (const file of [
       '004_metat5_integration.sql',
       '005_metat5_broker_engine.sql',
       '006_schema_compat_status_repair.sql',
+      '007_metat5_sso_tickets_id_repair.sql',
     ]) {
       const sqlPath = path.resolve(process.cwd(), 'server', 'migrations', file);
       const sql = fs.readFileSync(sqlPath, 'utf8');
@@ -495,6 +496,120 @@ async function main() {
     assert.equal(countRow.c, 4);
     const orderCount = await db.queryOne<any>(`SELECT COUNT(*)::int AS c FROM metat5_orders`);
     assert.equal(orderCount.c, 3);
+  });
+
+  await test('007 repairs production-like metat5_sso_tickets missing id column while preserving rows and existing PK', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const legacyTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-ticket-id-repair-'));
+    const legacyPg = new PGlite(legacyTmpDir);
+    try {
+      await legacyPg.exec(`
+        CREATE TABLE schema_migrations (
+          version TEXT PRIMARY KEY,
+          checksum TEXT,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        INSERT INTO schema_migrations (version) VALUES
+          ('004_metat5_integration.sql'),
+          ('005_metat5_broker_engine.sql'),
+          ('006_schema_compat_status_repair.sql');
+
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id));
+        INSERT INTO users (email) VALUES ('ticket.owner@example.com');
+        INSERT INTO metat5_accounts (user_id) VALUES (1);
+
+        -- Exact failing production table shape: PK on ticket_id, NO id column
+        CREATE TABLE metat5_sso_tickets (
+          ticket_id TEXT PRIMARY KEY,
+          ticket_hash TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          metat5_account_id INTEGER NOT NULL REFERENCES metat5_accounts(id) ON DELETE CASCADE,
+          status TEXT NOT NULL DEFAULT 'issued',
+          issued_at TIMESTAMPTZ NOT NULL DEFAULT '2026-12-01T00:00:00Z',
+          expires_at TIMESTAMPTZ NOT NULL DEFAULT '2026-12-01T00:05:00Z',
+          redeemed_at TIMESTAMPTZ,
+          revoked_at TIMESTAMPTZ
+        );
+
+        INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, status, issued_at, expires_at) VALUES
+          ('legacy_tkt_1', 'legacy_hash_1', 1, 1, 'issued', '2026-12-01T01:00:00Z', '2026-12-01T01:05:00Z'),
+          ('legacy_tkt_2', 'legacy_hash_2', 1, 1, 'redeemed', '2026-12-01T02:00:00Z', '2026-12-01T02:05:00Z'),
+          ('legacy_tkt_3', 'legacy_hash_3', 1, 1, 'revoked', '2026-12-01T03:00:00Z', '2026-12-01T03:05:00Z');
+      `);
+
+      const queryable = {
+        query: (text: string, values?: unknown[]) => legacyPg.query(text, values as any[]),
+      } as any;
+
+      // Confirm validator catches the EXACT production error before repair
+      const beforeReport = await db.validateDatabaseSchema(queryable, 'broker');
+      assert.equal(beforeReport.brokerOk, false);
+      assert.ok(
+        beforeReport.missingColumns.includes('metat5_sso_tickets.id'),
+        `Expected metat5_sso_tickets.id in missingColumns, got ${JSON.stringify(beforeReport.missingColumns)}`
+      );
+
+      // Apply 007 repair migration
+      const mig007Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '007_metat5_sso_tickets_id_repair.sql'),
+        'utf8'
+      );
+      await legacyPg.exec(mig007Sql);
+
+      // Verify rows preserved and assigned sequential unique non-null integer IDs
+      const rowsAfter = await legacyPg.query<{ id: number; ticket_id: string; ticket_hash: string; status: string }>(
+        `SELECT id, ticket_id, ticket_hash, status FROM metat5_sso_tickets ORDER BY id ASC`
+      );
+      assert.deepEqual(
+        rowsAfter.rows.map((r) => ({ id: r.id, ticket_id: r.ticket_id, status: r.status })),
+        [
+          { id: 1, ticket_id: 'legacy_tkt_1', status: 'issued' },
+          { id: 2, ticket_id: 'legacy_tkt_2', status: 'redeemed' },
+          { id: 3, ticket_id: 'legacy_tkt_3', status: 'revoked' },
+        ]
+      );
+
+      // Verify validator no longer flags metat5_sso_tickets.id as missing or mistyped
+      const afterReport = await db.validateDatabaseSchema(queryable, 'broker');
+      assert.ok(!afterReport.missingColumns.includes('metat5_sso_tickets.id'));
+      assert.ok(!afterReport.typeMismatches.some((m) => m.table === 'metat5_sso_tickets' && m.column === 'id'));
+
+      // Verify existing PK on ticket_id is intact and unique index exists on id
+      const pkCols = await legacyPg.query<{ attname: string }>(`
+        SELECT a.attname
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+        WHERE t.relname = 'metat5_sso_tickets' AND c.contype = 'p'
+      `);
+      assert.deepEqual(pkCols.rows.map((r) => r.attname), ['ticket_id']);
+
+      // Verify new inserts without explicit id auto-assign next sequential id (4)
+      const inserted = await legacyPg.query<{ id: number }>(`
+        INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, status)
+        VALUES ('new_tkt_4', 'new_hash_4', 1, 1, 'issued')
+        RETURNING id
+      `);
+      assert.equal(inserted.rows[0].id, 4);
+
+      // Verify idempotency on re-run (existing IDs untouched, sequence stays >= 5)
+      await legacyPg.exec(mig007Sql);
+      const inserted5 = await legacyPg.query<{ id: number }>(`
+        INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, status)
+        VALUES ('new_tkt_5', 'new_hash_5', 1, 1, 'issued')
+        RETURNING id
+      `);
+      assert.equal(inserted5.rows[0].id, 5);
+
+      const migCheck = await legacyPg.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '007_metat5_sso_tickets_id_repair.sql'`
+      );
+      assert.equal(migCheck.rows.length, 1);
+    } finally {
+      await legacyPg.close();
+      fs.rmSync(legacyTmpDir, { recursive: true, force: true });
+    }
   });
 
   await test('validateDatabaseSchema reports missing column, index, constraint, type mismatch, and table accurately', async () => {
@@ -553,8 +668,9 @@ async function main() {
   await db.execute(`UPDATE users SET status = 'suspended' WHERE id = $1`, [suspendedUserRes.rows[0].id]);
   await db.execute(`UPDATE users SET status = 'closed' WHERE id = $1`, [closedUserRes.rows[0].id]);
 
-  // Mount authRoutes on an ephemeral HTTP server
+  // Mount authRoutes on an ephemeral HTTP server with trust proxy enabled (matching production server.ts)
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
   app.use('/api', authRoutes);
   const server = http.createServer(app);
@@ -648,6 +764,124 @@ async function main() {
         body: JSON.stringify({ email: 'legacy.active@example.com', password: newResetPass }),
       });
       assert.equal(loginRes.status, 200);
+    });
+
+    await test('Session cookie uses SameSite=Lax; Secure on first-party production host and Partitioned only on AI Studio preview hosts', async () => {
+      const { getUserCookieOptions, getAdminCookieOptions, getQuantumCookieOptions } = await import('../server/middleware/auth.ts');
+      const { getDeviceCookieOptions } = await import('../server/rbac-device.ts');
+
+      const makeReq = (host: string, xfProto = 'https') =>
+        ({
+          secure: false,
+          headers: { host, 'x-forwarded-proto': xfProto },
+          get: (name: string) => {
+            const k = name.toLowerCase();
+            if (k === 'host') return host;
+            if (k === 'x-forwarded-proto') return xfProto;
+            return undefined;
+          },
+        }) as any;
+
+      const prodReq = makeReq('app.dqianalyser.site', 'https');
+      for (const opts of [
+        getUserCookieOptions(prodReq),
+        getAdminCookieOptions(prodReq),
+        getQuantumCookieOptions(prodReq),
+        getDeviceCookieOptions(prodReq),
+      ]) {
+        assert.equal(opts.httpOnly, true);
+        assert.equal(opts.secure, true);
+        assert.equal(opts.sameSite, 'lax');
+        assert.equal((opts as any).partitioned, undefined, 'First-party production host must NOT set Partitioned');
+      }
+
+      const previewReq = makeReq('ais-dev-abc123.europe-west2.run.app', 'https');
+      for (const opts of [
+        getUserCookieOptions(previewReq),
+        getAdminCookieOptions(previewReq),
+        getQuantumCookieOptions(previewReq),
+        getDeviceCookieOptions(previewReq),
+      ]) {
+        assert.equal(opts.httpOnly, true);
+        assert.equal(opts.secure, true);
+        assert.equal(opts.sameSite, 'none');
+        assert.equal((opts as any).partitioned, true, 'AI Studio preview iframe host must keep SameSite=None; Partitioned');
+      }
+    });
+
+    await test('POST /api/auth/refresh enforces CSRF origin, renews cookie, and GET /api/auth/me auto-renews near-expiry tokens', async () => {
+      // Cross-site Origin must remain rejected (403)
+      const csrfFail = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { cookie: sessionCookie, origin: 'https://evil.example.com' },
+      });
+      assert.equal(csrfFail.status, 403);
+
+      // Same-origin refresh succeeds and emits fresh cookie
+      const refreshRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { cookie: sessionCookie, origin: baseUrl },
+      });
+      assert.equal(refreshRes.status, 200);
+      const refreshBody = (await refreshRes.json()) as any;
+      assert.equal(refreshBody.ok, true);
+      assert.equal(refreshBody.refreshed, true);
+      assert.equal(refreshBody.expiresInSeconds, 7 * 24 * 60 * 60);
+      assert.ok((refreshRes.headers.get('set-cookie') || '').includes('td_user_session='));
+
+      // Near-expiry valid token (< 3.5 days left) triggers sliding cookie renewal on /api/auth/me
+      const jwt = (await import('jsonwebtoken')).default;
+      const { config } = await import('../server/config.ts');
+      const nearExpiryToken = jwt.sign(
+        { id: activeUserId, email: 'legacy.active@example.com', role: 'user' },
+        config.jwtSecret,
+        { expiresIn: '2h' }
+      );
+      const renewRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { cookie: `td_user_session=${nearExpiryToken}` },
+      });
+      assert.equal(renewRes.status, 200);
+      assert.ok(
+        (renewRes.headers.get('set-cookie') || '').includes('td_user_session='),
+        'Expected sliding cookie renewal on /api/auth/me for near-expiry token'
+      );
+
+      // Clock tolerance accepts token issued 10s ahead of server clock
+      const slightlyExpiredToken = jwt.sign(
+        { id: activeUserId, email: 'legacy.active@example.com', role: 'user', exp: Math.floor(Date.now() / 1000) - 10 },
+        config.jwtSecret
+      );
+      const tolRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { cookie: `td_user_session=${slightlyExpiredToken}` },
+      });
+      assert.equal(tolRes.status, 200, 'Expected 30s clockTolerance to accept slightly skewed token');
+
+      // Genuinely expired token (-120s) is strictly rejected with 401
+      const expiredToken = jwt.sign(
+        { id: activeUserId, email: 'legacy.active@example.com', role: 'user', exp: Math.floor(Date.now() / 1000) - 120 },
+        config.jwtSecret
+      );
+      const expRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { cookie: `td_user_session=${expiredToken}` },
+      });
+      assert.equal(expRes.status, 401);
+
+      // Logout clears both lax and legacy partitioned cookie variants over HTTPS
+      const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: {
+          host: 'app.dqianalyser.site',
+          'x-forwarded-proto': 'https',
+          origin: 'https://app.dqianalyser.site',
+          cookie: sessionCookie,
+        },
+      });
+      assert.equal(logoutRes.status, 200);
+      const logoutCookieHeader = logoutRes.headers.get('set-cookie') || '';
+      assert.ok(logoutCookieHeader.includes('td_user_session=;'), 'Expected logout to clear session cookie');
+      assert.match(logoutCookieHeader, /SameSite=Lax/i);
+      assert.match(logoutCookieHeader, /SameSite=None/i);
+      assert.match(logoutCookieHeader, /Partitioned/i);
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

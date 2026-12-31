@@ -43,7 +43,7 @@
 | `METAT5_SWAP_ENABLED` | Optional | `true` | Enables idempotent daily UTC swap rollover. |
 | `METAT5_STRICT_DERIV_QUOTES` | Optional | `false` | When `true`, rejects non-`deriv_ws` quotes (`live_pulse`/`cached`) for order execution. |
 | `DERIV_WS_URL` | Optional | `wss://ws.derivws.com/websockets/v3` | Official Deriv public market-data WebSocket endpoint (sequentially falls back to `ws.binaryws.com`, `green.derivws.com`, `blue.derivws.com`). |
-| `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`004`/`005`). |
+| `DATABASE_URL_DIRECT` | Optional | — | Non-pooled Neon PostgreSQL URL used solely by a short-lived `max: 1` pool when running schema migrations (`001`–`007`, including `007_metat5_sso_tickets_id_repair.sql`). |
 | `PG_POOL_MAX` | Optional | `4` (remote) / `10` (local) | Bounded runtime pool size (`2..10`). Lower values minimize Neon idle compute-hours and connections. |
 | `FORCE_SCHEMA_SYNC` | Optional | `false` | Set `true` only once to bypass the `schema_migrations` fast-path check and force DDL re-verification. |
 
@@ -117,6 +117,7 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | `POST` | `/api/integrations/metat5/allocations` | Atomic, idempotent wallet → CFD allocation. |
 | `POST` | `/api/integrations/metat5/withdrawals` | Atomic, idempotent CFD → wallet withdrawal. |
 | `GET` | `/api/integrations/metat5/ledger` | Paginated append-only ledger entries for caller. |
+| `POST` | `/api/auth/refresh` | Renews authenticated TradeDeriv customer session cookie (7-day sliding TTL; `GET /api/auth/me` also auto-renews when `< 3.5d` remain). |
 
 ### B. Service-to-Service Endpoints (HMAC-SHA256 required — verified before DB access)
 > Unauthenticated or invalid-signature requests return `401` immediately in pure CPU with **0 DB queries**. Only validly signed requests trigger `ensureDatabaseSchema()` (fast-path cached) and atomic nonce persistence.
@@ -199,7 +200,7 @@ Canonical string to sign (UTF-8, `\n`-joined):
 | `409` | `INSUFFICIENT_MARGIN`, `STALE_PRICE`, `MARKET_CLOSED`, `SLIPPAGE_EXCEEDED`, `IDEMPOTENCY_KEY_CONFLICT`, `POSITION_ALREADY_CLOSED`, `ORDER_NOT_PENDING` | Business state / execution conflict. |
 | `429` | `RATE_LIMITED` | Too many direct-login or order requests. |
 | `503` | `METAT5_NOT_CONFIGURED`, `QUOTE_UNAVAILABLE`, `DATABASE_UNAVAILABLE` | Integration, live quote feed, or database temporarily unavailable. |
-| `500` | `DATABASE_SCHEMA_ERROR` | Required PostgreSQL migration/column missing (cooled down 60s to protect Neon compute). |
+| `500` | `DATABASE_SCHEMA_ERROR` | Required PostgreSQL migration/column missing (cooled down 15s to protect Neon compute). |
 
 ---
 
@@ -213,9 +214,9 @@ Canonical string to sign (UTF-8, `\n`-joined):
 // Response 200
 {
   "ok": true,
-  "user": { "userId": 42, "email": "trader@example.com", "fullName": "Jane Doe", "role": "user", "status": "active", "emailVerified": true },
-  "accounts": [{ "metat5AccountRef": "MT5A_...", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500 }],
-  "primaryAccount": { "metat5AccountRef": "MT5A_...", "allocatedBalance": 500, "equity": 500 },
+  "user": { "userId": 42, "email": "trader@example.com", "fullName": "Jane Doe", "country": "Kenya", "status": "active", "emailVerified": true },
+  "accounts": [{ "id": 7, "metat5AccountRef": "MT5A_...", "externalUserId": 42, "connectedAccountId": 12, "externalLoginId": "MT5-10001", "accountType": "mt5_standard", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "status": "active", "leverage": 1000, "allocatedBalance": 500, "reservedMargin": 0, "availableBalance": 500, "unrealizedPnl": 0, "equity": 500, "syncSequence": 1, "lastSyncedAt": null, "lastReconciledAt": null, "updatedAt": "2026-12-30T14:25:00.000Z" }],
+  "primaryAccount": { "id": 7, "metat5AccountRef": "MT5A_...", "walletBucket": "mt5_standard", "currency": "USD", "isVirtual": false, "allocatedBalance": 500, "equity": 500 },
   "stream": { "token": "<hs256-jwt>", "expiresAt": "2026-12-30T14:30:00.000Z", "expiresInSeconds": 300 }
 }
 ```

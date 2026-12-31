@@ -85,13 +85,30 @@ export const CfdsHub: React.FC = () => {
   }, [user?.id]);
 
   const launchCfdOrMetat5 = async (params: { bucket: CfdBucket; accountId: number | null }) => {
-    if (!metat5Config?.enabled) {
-      openCfdTrade(params);
-      return;
-    }
     if (launchingMetat5Ref.current) return;
     launchingMetat5Ref.current = true;
     try {
+      let resolvedConfig = metat5Config;
+      if (resolvedConfig === null && user?.id) {
+        const cfgRes = await apiFetch<{ ok?: boolean; enabled?: boolean; terminalUrl?: string }>(
+          '/api/integrations/metat5/config'
+        ).catch(() => null);
+        if (cfgRes) {
+          resolvedConfig = {
+            enabled: Boolean(cfgRes.enabled && cfgRes.terminalUrl),
+            terminalUrl: String(cfgRes.terminalUrl || ''),
+          };
+          setMetat5Config(resolvedConfig);
+        }
+      }
+      if (!resolvedConfig?.enabled) {
+        if (resolvedConfig === null) {
+          showToast('Unable to verify METAT5 terminal configuration. Please try again.', 'error');
+          return;
+        }
+        openCfdTrade(params);
+        return;
+      }
       const res = await apiFetch<{ ok?: boolean; launchUrl?: string }>('/api/integrations/metat5/sso/tickets', {
         method: 'POST',
         body: JSON.stringify({

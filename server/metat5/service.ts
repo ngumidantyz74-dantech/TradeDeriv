@@ -1542,7 +1542,7 @@ export async function verifyMetaT5DirectLogin(params: {
               COALESCE(email_verified, FALSE) AS email_verified,
               COALESCE(trading_suspended, FALSE) AS trading_suspended
        FROM users
-       WHERE LOWER(email) = $1
+       WHERE LOWER(TRIM(email)) = $1
        LIMIT 1
        FOR UPDATE`,
       [email]

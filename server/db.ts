@@ -381,6 +381,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '004_metat5_integration.sql', group: 'broker', required: true },
   { version: '005_metat5_broker_engine.sql', group: 'broker', required: true },
   { version: '006_schema_compat_status_repair.sql', group: 'core', required: true },
+  { version: '007_metat5_sso_tickets_id_repair.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {

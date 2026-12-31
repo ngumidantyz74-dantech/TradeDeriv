@@ -92,6 +92,25 @@ const rawMainSiteDomain = (process.env.MAIN_SITE_DOMAIN || `app.${rawQuantumDoma
 const resolvedIsProduction =
   process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
+if (resolvedIsProduction) {
+  const missingSecretEnvVars = (
+    [
+      ['JWT_SECRET', process.env.JWT_SECRET],
+      ['BOT_GATE_JWT_SECRET', process.env.BOT_GATE_JWT_SECRET],
+      ['TOKEN_ENCRYPTION_KEY', process.env.TOKEN_ENCRYPTION_KEY],
+    ] as const
+  )
+    .filter(([, val]) => !String(val || '').trim())
+    .map(([name]) => name);
+
+  if (missingSecretEnvVars.length > 0) {
+    console.warn(
+      `[SECURITY CONFIG] Missing persistent environment variable(s) in production: ${missingSecretEnvVars.join(', ')}. ` +
+        'Set them explicitly in your host environment so sessions and encrypted tokens survive restarts/deploys.'
+    );
+  }
+}
+
 const defaultProdMainUrl = rawMainSiteDomain ? `https://${rawMainSiteDomain}` : '';
 
 export const config = {
@@ -299,7 +318,7 @@ function getApprovedMainSiteHostSet(): Set<string> {
   return set;
 }
 
-function isAiStudioPreviewHost(hostname?: string | null): boolean {
+export function isAiStudioPreviewHost(hostname?: string | null): boolean {
   const h = parseSingleHostname(hostname);
   if (!h) return false;
   return /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(h);

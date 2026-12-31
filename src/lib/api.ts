@@ -99,10 +99,12 @@ export async function apiFetch<T = any>(
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const apiErr = new Error(sanitizeUiError(data.error, `Request failed (${resp.status})`)) as Error & {
+        status?: number;
         code?: string;
         email?: string;
         emailDispatch?: { sent?: boolean; status?: string };
       };
+      apiErr.status = resp.status;
       if (typeof data.code === 'string') apiErr.code = data.code;
       if (typeof data.email === 'string') apiErr.email = data.email;
       if (data.emailDispatch && typeof data.emailDispatch === 'object') {

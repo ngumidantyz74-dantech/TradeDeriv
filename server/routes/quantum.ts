@@ -9,6 +9,7 @@ import { CURATED_DERIV_INSTRUMENTS } from '../catalog.ts';
 import {
   QUANTUM_SESSION_COOKIE,
   getQuantumCookieOptions,
+  clearSessionCookieVariants,
   parseCookies,
   passesCsrfOriginCheck,
   requireAuth,
@@ -518,14 +519,7 @@ router.post('/quantum/auth/logout', async (req, res) => {
   } catch {
     // ignore malformed token during logout
   }
-  const opts = getQuantumCookieOptions(req);
-  res.clearCookie(QUANTUM_SESSION_COOKIE, {
-    httpOnly: true,
-    path: '/',
-    sameSite: opts.sameSite,
-    secure: opts.secure,
-    ...(opts.partitioned ? { partitioned: true } : {}),
-  });
+  clearSessionCookieVariants(res, QUANTUM_SESSION_COOKIE, req);
   res.json({ ok: true });
 });
 

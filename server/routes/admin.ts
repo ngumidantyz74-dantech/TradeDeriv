@@ -18,6 +18,7 @@ import { hashPasswordArgon2id, verifyPasswordHash } from '../password-hash.ts';
 import {
   ADMIN_SESSION_COOKIE,
   getAdminCookieOptions,
+  clearSessionCookieVariants,
   requireAdmin,
   extractRawToken,
   signAdminSessionToken,
@@ -553,13 +554,7 @@ router.post('/admin/logout', async (req, res) => {
   } catch {
     // ignore malformed token during logout
   }
-  const opts = getAdminCookieOptions(req);
-  res.clearCookie(ADMIN_SESSION_COOKIE, {
-    path: '/',
-    sameSite: opts.sameSite,
-    secure: opts.secure,
-    ...(opts.secure ? { partitioned: true } : {}),
-  });
+  clearSessionCookieVariants(res, ADMIN_SESSION_COOKIE, req);
   res.json({ ok: true });
 });
 
