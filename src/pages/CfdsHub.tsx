@@ -58,7 +58,13 @@ export const CfdsHub: React.FC = () => {
   const featuredTouchStartX = useRef<number | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
-  const [metat5Config, setMetat5Config] = useState<{ enabled: boolean; terminalUrl: string } | null>(null);
+  const [metat5Config, setMetat5Config] = useState<{
+    enabled: boolean;
+    terminalUrl: string;
+    status: 'available' | 'unavailable' | 'error';
+    realServerRegion?: string;
+    demoServerRegion?: string;
+  } | null>(null);
   const launchingMetat5Ref = useRef(false);
 
   useEffect(() => {
@@ -67,17 +73,27 @@ export const CfdsHub: React.FC = () => {
       return;
     }
     let active = true;
-    apiFetch<{ ok?: boolean; enabled?: boolean; terminalUrl?: string }>('/api/integrations/metat5/config')
+    apiFetch<{
+      ok?: boolean;
+      enabled?: boolean;
+      status?: string;
+      terminalUrl?: string;
+      broker?: { realServerRegion?: string; demoServerRegion?: string };
+    }>('/api/integrations/metat5/config')
       .then((res) => {
         if (!active) return;
+        const enabled = Boolean(res?.enabled && res?.terminalUrl);
         setMetat5Config({
-          enabled: Boolean(res?.enabled && res?.terminalUrl),
+          enabled,
           terminalUrl: String(res?.terminalUrl || ''),
+          status: enabled ? 'available' : 'unavailable',
+          realServerRegion: res?.broker?.realServerRegion,
+          demoServerRegion: res?.broker?.demoServerRegion,
         });
       })
       .catch(() => {
         if (!active) return;
-        setMetat5Config({ enabled: false, terminalUrl: '' });
+        setMetat5Config({ enabled: false, terminalUrl: '', status: 'error' });
       });
     return () => {
       active = false;
@@ -90,21 +106,29 @@ export const CfdsHub: React.FC = () => {
     try {
       let resolvedConfig = metat5Config;
       if (resolvedConfig === null && user?.id) {
-        const cfgRes = await apiFetch<{ ok?: boolean; enabled?: boolean; terminalUrl?: string }>(
-          '/api/integrations/metat5/config'
-        ).catch(() => null);
+        const cfgRes = await apiFetch<{
+          ok?: boolean;
+          enabled?: boolean;
+          terminalUrl?: string;
+          broker?: { realServerRegion?: string; demoServerRegion?: string };
+        }>('/api/integrations/metat5/config').catch(() => null);
         if (cfgRes) {
+          const enabled = Boolean(cfgRes.enabled && cfgRes.terminalUrl);
           resolvedConfig = {
-            enabled: Boolean(cfgRes.enabled && cfgRes.terminalUrl),
+            enabled,
             terminalUrl: String(cfgRes.terminalUrl || ''),
+            status: enabled ? 'available' : 'unavailable',
+            realServerRegion: cfgRes.broker?.realServerRegion,
+            demoServerRegion: cfgRes.broker?.demoServerRegion,
           };
           setMetat5Config(resolvedConfig);
         }
       }
       if (!resolvedConfig?.enabled) {
-        if (resolvedConfig === null) {
-          showToast('Unable to verify METAT5 terminal configuration. Please try again.', 'error');
-          return;
+        if (resolvedConfig === null || resolvedConfig.status === 'error') {
+          showToast('Unable to verify METAT5 terminal availability right now. Opening TradeDeriv terminal.', 'error');
+        } else {
+          showToast('METAT5 integration is currently unavailable. Opening TradeDeriv CFD terminal.', 'info');
         }
         openCfdTrade(params);
         return;
@@ -479,6 +503,26 @@ export const CfdsHub: React.FC = () => {
                   <span className="font-mono-num font-semibold">{liveDetail.server}</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-white/10">
+                  <span className="text-slate-400">Region</span>
+                  <span className="font-mono-num font-semibold">
+                    {liveDetail.isDemo
+                      ? metat5Config?.demoServerRegion || 'SVG'
+                      : metat5Config?.realServerRegion || 'SVG'}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-white/10">
+                  <span className="text-slate-400">METAT5 Terminal</span>
+                  <span className="font-semibold">
+                    {metat5Config === null
+                      ? 'Checking…'
+                      : metat5Config.status === 'available'
+                        ? 'Available'
+                        : metat5Config.status === 'error'
+                          ? 'Status unavailable'
+                          : 'Unavailable (TradeDeriv fallback)'}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-white/10">
                   <span className="text-slate-400">Login ID</span>
                   <span className="font-mono-num font-semibold">{liveDetail.loginId}</span>
                 </div>
@@ -495,7 +539,7 @@ export const CfdsHub: React.FC = () => {
                 }}
                 className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white font-semibold text-sm cursor-pointer"
               >
-                Open Web Terminal
+                {metat5Config?.status === 'available' ? 'Open METAT5 Terminal' : 'Open Web Terminal'}
               </button>
             </div>
           </div>

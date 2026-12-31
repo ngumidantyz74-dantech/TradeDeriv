@@ -243,7 +243,7 @@ export function serializeMetaT5Account(
     row.wallet_bucket === 'mt5_gold' ? 'mt5_gold' : 'mt5_standard';
   const isVirtual = Boolean(row.is_virtual);
   const brokerInfo = getBrokerIdentityForAccount(isVirtual);
-  const accountRef = String(row.metat5_account_ref || '').trim();
+  const accountRef = assertValidPersistedAccountRef(row, 'account synchronization');
   const allocated = fromCents(allocatedCents);
 
   return {
@@ -610,6 +610,7 @@ export async function issueMetaT5SsoTicket(params: {
   connectedAccountId?: number | null;
   accountRef?: string | null;
   isVirtual?: boolean;
+  expectedIsVirtual?: boolean;
   preferredBucket?: 'mt5_standard' | 'mt5_gold';
   originIp?: string;
   userAgent?: string;
@@ -647,6 +648,14 @@ export async function issueMetaT5SsoTicket(params: {
       isVirtual: params.isVirtual,
       preferredBucket: params.preferredBucket,
     });
+
+    if (params.expectedIsVirtual !== undefined && Boolean(account.is_virtual) !== params.expectedIsVirtual) {
+      throw new MetaT5Error(
+        400,
+        'ENVIRONMENT_MISMATCH',
+        `Requested environment (${params.expectedIsVirtual ? 'demo' : 'real'}) does not match account ${account.metat5_account_ref} (${account.is_virtual ? 'demo' : 'real'}).`
+      );
+    }
 
     if (account.status !== 'active') {
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', `CFD account is ${account.status}.`);
@@ -2383,6 +2392,13 @@ export async function verifyMetaT5DirectLogin(params: {
       accountRef: params.accountRef || undefined,
       isVirtual: params.isVirtual,
     });
+    if (params.isVirtual !== undefined && Boolean(primaryRow.is_virtual) !== params.isVirtual) {
+      throw new MetaT5Error(
+        400,
+        'ENVIRONMENT_MISMATCH',
+        `Requested environment (${params.isVirtual ? 'demo' : 'real'}) does not match account ${primaryRow.metat5_account_ref} (${primaryRow.is_virtual ? 'demo' : 'real'}).`
+      );
+    }
 
     const accountsRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',

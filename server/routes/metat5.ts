@@ -351,6 +351,7 @@ router.get('/integrations/metat5/config', requireAuth, (_req: AuthRequest, res: 
   res.json({
     ok: true,
     enabled: config.metat5.enabled,
+    status: config.metat5.enabled ? 'available' : 'unavailable',
     terminalUrl: config.metat5.enabled ? config.metat5.baseUrl : '',
     callbackPath: config.metat5.ssoCallbackPath,
     ticketTtlSeconds: config.metat5.ssoTicketTtlSeconds,
@@ -369,11 +370,12 @@ router.get('/integrations/metat5/accounts', requireAuth, requireDb, async (req: 
 
 router.post('/integrations/metat5/sso/tickets', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
-    const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
+    const ticketBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawAccountId = ticketBody.connectedAccountId ?? ticketBody.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
-    const accountRefRaw = typeof req.body?.accountRef === 'string' ? req.body.accountRef.trim() : '';
-    const accountRef = accountRefRaw ? assertValidAccountRef(accountRefRaw) : null;
-    const preferredBucketRaw = req.body?.preferredBucket;
+    const accountRef = parseOptionalAccountRef(ticketBody.accountRef);
+    const expectedIsVirtual = parseOptionalEnvironment(ticketBody);
+    const preferredBucketRaw = ticketBody.preferredBucket;
     const preferredBucket: 'mt5_standard' | 'mt5_gold' | undefined =
       preferredBucketRaw === 'mt5_gold'
         ? 'mt5_gold'
@@ -385,10 +387,11 @@ router.post('/integrations/metat5/sso/tickets', requireAuth, requireDb, async (r
       userId: req.user!.id,
       connectedAccountId,
       accountRef,
-      isVirtual: req.body?.isVirtual === true,
+      isVirtual: expectedIsVirtual === true,
+      expectedIsVirtual,
       preferredBucket,
       originIp: getClientIp(req),
-      userAgent: String(req.get('user-agent') || ''),
+      userAgent: String(req.get('user-agent') || '').slice(0, 250),
     });
 
     res.status(201).json({
@@ -484,6 +487,18 @@ function parseOptionalEnvironment(body: Record<string, unknown>): boolean | unde
 
 const VALID_CURRENCY_RE = /^[A-Z]{3,6}$/;
 
+function parseOptionalCurrency(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') {
+    throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid ISO currency code.');
+  }
+  const normalized = raw.trim().toUpperCase();
+  if (!VALID_CURRENCY_RE.test(normalized)) {
+    throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid 3-6 letter ISO currency code.');
+  }
+  return normalized;
+}
+
 async function handleUnifiedTransfer(params: {
   actorType: 'user' | 'service';
   actorId: string;
@@ -502,17 +517,7 @@ async function handleUnifiedTransfer(params: {
 
   const expectedIsVirtual = parseOptionalEnvironment(body);
   const idempotencyKey = getIdempotencyKey(params.req);
-  let currency: string | undefined;
-  if (body.currency !== undefined && body.currency !== null && body.currency !== '') {
-    if (typeof body.currency !== 'string') {
-      throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid ISO currency code.');
-    }
-    const normalizedCurrency = body.currency.trim().toUpperCase();
-    if (!VALID_CURRENCY_RE.test(normalizedCurrency)) {
-      throw new MetaT5Error(400, 'INVALID_CURRENCY', 'currency must be a valid 3-6 letter ISO currency code.');
-    }
-    currency = normalizedCurrency;
-  }
+  const currency = parseOptionalCurrency(body.currency);
   const referenceId = typeof body.referenceId === 'string' ? body.referenceId : undefined;
   const note = typeof body.note === 'string' ? body.note.slice(0, 200) : undefined;
   const ipAddress = getClientIp(params.req);
@@ -590,11 +595,13 @@ async function handleUnifiedTransfer(params: {
 
 router.post('/integrations/metat5/allocations', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
-    const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawAccountId = body.connectedAccountId ?? body.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
-    const accountRefRaw = typeof req.body?.accountRef === 'string' ? req.body.accountRef.trim() : '';
-    const accountRef = accountRefRaw ? assertValidAccountRef(accountRefRaw) : null;
-    const sourceBucket = parseWalletBucket(req.body?.sourceBucket, 'main_usd');
+    const accountRef = parseOptionalAccountRef(body.accountRef);
+    const expectedIsVirtual = parseOptionalEnvironment(body);
+    const currency = parseOptionalCurrency(body.currency);
+    const sourceBucket = parseWalletBucket(body.sourceBucket, 'main_usd');
 
     const result = await allocateFundsToMetaT5Account({
       actorType: 'user',
@@ -602,13 +609,14 @@ router.post('/integrations/metat5/allocations', requireAuth, requireDb, async (r
       userId: req.user!.id,
       connectedAccountId,
       accountRef,
-      isVirtual: req.body?.isVirtual === true,
-      amount: req.body?.amount,
-      currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
+      isVirtual: expectedIsVirtual === true,
+      expectedIsVirtual,
+      amount: body.amount,
+      currency,
       sourceBucket,
       idempotencyKey: getIdempotencyKey(req),
-      referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
-      note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : undefined,
+      referenceId: typeof body.referenceId === 'string' ? body.referenceId : undefined,
+      note: typeof body.note === 'string' ? body.note.slice(0, 200) : undefined,
       ipAddress: getClientIp(req),
     });
 
@@ -620,11 +628,13 @@ router.post('/integrations/metat5/allocations', requireAuth, requireDb, async (r
 
 router.post('/integrations/metat5/withdrawals', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
-    const rawAccountId = req.body?.connectedAccountId ?? req.body?.accountId;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawAccountId = body.connectedAccountId ?? body.accountId;
     const connectedAccountId = parseOptionalPositiveInt(rawAccountId);
-    const accountRefRaw = typeof req.body?.accountRef === 'string' ? req.body.accountRef.trim() : '';
-    const accountRef = accountRefRaw ? assertValidAccountRef(accountRefRaw) : null;
-    const destinationBucket = parseWalletBucket(req.body?.destinationBucket, 'main_usd');
+    const accountRef = parseOptionalAccountRef(body.accountRef);
+    const expectedIsVirtual = parseOptionalEnvironment(body);
+    const currency = parseOptionalCurrency(body.currency);
+    const destinationBucket = parseWalletBucket(body.destinationBucket, 'main_usd');
 
     const result = await withdrawFundsFromMetaT5Account({
       actorType: 'user',
@@ -632,12 +642,13 @@ router.post('/integrations/metat5/withdrawals', requireAuth, requireDb, async (r
       userId: req.user!.id,
       connectedAccountId,
       accountRef,
-      amount: req.body?.amount,
-      currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
+      expectedIsVirtual,
+      amount: body.amount,
+      currency,
       destinationBucket,
       idempotencyKey: getIdempotencyKey(req),
-      referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
-      note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : undefined,
+      referenceId: typeof body.referenceId === 'string' ? body.referenceId : undefined,
+      note: typeof body.note === 'string' ? body.note.slice(0, 200) : undefined,
       ipAddress: getClientIp(req),
     });
 
@@ -760,7 +771,23 @@ router.get(
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
       const accountRef = assertValidAccountRef(req.params.accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId ?? req.query.customerId);
+      const expectedIsVirtual = parseOptionalEnvironment({
+        environment: req.query.environment,
+        accountMode: req.query.accountMode,
+        mode: req.query.mode,
+      });
       const data = await getMetaT5AccountByRef(accountRef);
+      if (expectedUserId !== null && data.owner.userId !== expectedUserId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
+      if (expectedIsVirtual !== undefined && data.account.isVirtual !== expectedIsVirtual) {
+        throw new MetaT5Error(
+          400,
+          'ENVIRONMENT_MISMATCH',
+          `Requested environment (${expectedIsVirtual ? 'demo' : 'real'}) does not match account ${accountRef} (${data.account.environment}).`
+        );
+      }
       res.json({
         ok: true,
         broker: getBrokerIdentityForAccount(data.account.isVirtual),
@@ -777,21 +804,25 @@ router.post(
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const accountRef = assertValidAccountRef(req.params.accountRef);
-      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
-      const sourceBucket = parseWalletBucket(req.body?.sourceBucket, 'main_usd');
+      const expectedUserId = parseOptionalPositiveInt(body.externalUserId ?? body.userId);
+      const expectedIsVirtual = parseOptionalEnvironment(body);
+      const currency = parseOptionalCurrency(body.currency);
+      const sourceBucket = parseWalletBucket(body.sourceBucket, 'main_usd');
 
       const result = await allocateFundsToMetaT5Account({
         actorType: 'service',
         actorId: req.metat5KeyId!,
         userId: expectedUserId ?? undefined,
         accountRef,
-        amount: req.body?.amount,
-        currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
+        expectedIsVirtual,
+        amount: body.amount,
+        currency,
         sourceBucket,
         idempotencyKey: getIdempotencyKey(req),
-        referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
-        note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : undefined,
+        referenceId: typeof body.referenceId === 'string' ? body.referenceId : undefined,
+        note: typeof body.note === 'string' ? body.note.slice(0, 200) : undefined,
         ipAddress: getClientIp(req),
       });
 
@@ -807,21 +838,25 @@ router.post(
   requireMetaT5ServiceAuth,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const accountRef = assertValidAccountRef(req.params.accountRef);
-      const expectedUserId = parseOptionalPositiveInt(req.body?.externalUserId ?? req.body?.userId);
-      const destinationBucket = parseWalletBucket(req.body?.destinationBucket, 'main_usd');
+      const expectedUserId = parseOptionalPositiveInt(body.externalUserId ?? body.userId);
+      const expectedIsVirtual = parseOptionalEnvironment(body);
+      const currency = parseOptionalCurrency(body.currency);
+      const destinationBucket = parseWalletBucket(body.destinationBucket, 'main_usd');
 
       const result = await withdrawFundsFromMetaT5Account({
         actorType: 'service',
         actorId: req.metat5KeyId!,
         userId: expectedUserId ?? undefined,
         accountRef,
-        amount: req.body?.amount,
-        currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
+        expectedIsVirtual,
+        amount: body.amount,
+        currency,
         destinationBucket,
         idempotencyKey: getIdempotencyKey(req),
-        referenceId: typeof req.body?.referenceId === 'string' ? req.body.referenceId : undefined,
-        note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : undefined,
+        referenceId: typeof body.referenceId === 'string' ? body.referenceId : undefined,
+        note: typeof body.note === 'string' ? body.note.slice(0, 200) : undefined,
         ipAddress: getClientIp(req),
       });
 
@@ -924,7 +959,11 @@ router.get(
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
       const accountRef = assertValidAccountRef(req.params.accountRef);
-      await getMetaT5AccountByRef(accountRef);
+      const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId ?? req.query.customerId);
+      const acctInfo = await getMetaT5AccountByRef(accountRef);
+      if (expectedUserId !== null && acctInfo.owner.userId !== expectedUserId) {
+        throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to specified user.');
+      }
       const entries = await listLedgerEntries({
         accountRef,
         limit: Number(req.query.limit || 50),
@@ -1038,13 +1077,11 @@ router.post(
   directLoginRateLimiter,
   async (req: MetaT5ServiceRequest, res: Response) => {
     try {
-      const email = String(req.body?.email || '').trim();
-      const password = String(req.body?.password || '');
-      const accountRef =
-        typeof req.body?.accountRef === 'string' && req.body.accountRef.trim()
-          ? assertValidAccountRef(req.body.accountRef)
-          : null;
-      const isVirtual = typeof req.body?.isVirtual === 'boolean' ? req.body.isVirtual : undefined;
+      const loginBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const email = String(loginBody.email || '').trim();
+      const password = String(loginBody.password || '');
+      const accountRef = parseOptionalAccountRef(loginBody.accountRef);
+      const isVirtual = parseOptionalEnvironment(loginBody);
 
       const result = await verifyMetaT5DirectLogin({
         email,
@@ -1238,9 +1275,21 @@ router.get(
     try {
       const accountRef = assertValidAccountRef(req.params.accountRef);
       const expectedUserId = parseOptionalPositiveInt(req.query.externalUserId ?? req.query.userId);
+      const expectedIsVirtual = parseOptionalEnvironment({
+        environment: req.query.environment,
+        accountMode: req.query.accountMode,
+        mode: req.query.mode,
+      });
       const snapshot = await getBrokerAccountSnapshot(accountRef, {
         userId: expectedUserId ?? undefined,
       });
+      if (expectedIsVirtual !== undefined && snapshot.account.isVirtual !== expectedIsVirtual) {
+        throw new MetaT5Error(
+          400,
+          'ENVIRONMENT_MISMATCH',
+          `Requested environment (${expectedIsVirtual ? 'demo' : 'real'}) does not match account ${accountRef} (${snapshot.account.environment}).`
+        );
+      }
       res.json({ ok: true, ...snapshot });
     } catch (err) {
       sendMetaT5Error(res, err);

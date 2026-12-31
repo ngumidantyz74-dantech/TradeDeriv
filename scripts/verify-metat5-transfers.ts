@@ -957,6 +957,175 @@ async function main() {
       });
       assert.equal(streamWrongOwner.status, 403);
     });
+
+    await test('15. Account ref integrity, cross-user ownership isolation, and environment checks on read/SSO/login/legacy routes', async () => {
+      // serializeMetaT5Account rejects NULL/blank metat5_account_ref explicitly with 422
+      assert.throws(
+        () =>
+          serviceMod.serializeMetaT5Account({
+            id: 77,
+            metat5_account_ref: null,
+            user_id: alice.id,
+            connected_account_id: aliceStd1.id,
+            external_login_id: 'MT5-R-1001',
+            account_type: 'Standard',
+            wallet_bucket: 'mt5_standard',
+            currency: 'USD',
+            is_virtual: false,
+            leverage: 1000,
+            status: 'active',
+            allocated_balance: 0,
+            reserved_margin: 0,
+            unrealized_pnl: 0,
+            equity: 0,
+            sync_sequence: 0,
+            last_synced_at: null,
+            last_reconciled_at: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          } as any),
+        (err: any) => err?.status === 422 && err?.code === 'MISSING_ACCOUNT_REFERENCE'
+      );
+
+      // /config exposes accurate availability status + broker region metadata
+      const cfgRes = await userReq(aliceToken, 'GET', '/api/integrations/metat5/config');
+      assert.equal(cfgRes.status, 200);
+      assert.equal(cfgRes.json.enabled, true);
+      assert.equal(cfgRes.json.status, 'available');
+      assert.equal(cfgRes.json.broker.companyName, 'DERIV SVG LLC');
+      assert.equal(cfgRes.json.broker.realServerRegion, 'SVG');
+      assert.equal(cfgRes.json.broker.demoServerRegion, 'SVG');
+
+      // GET /accounts/:ref rejects cross-user externalUserId and wrong environment
+      const acctCrossUser = await svcReq(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}?externalUserId=${bob.id}`
+      );
+      assert.equal(acctCrossUser.status, 403);
+      assert.equal(acctCrossUser.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      const acctWrongEnv = await svcReq(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}?environment=demo`
+      );
+      assert.equal(acctWrongEnv.status, 400);
+      assert.equal(acctWrongEnv.json.code, 'ENVIRONMENT_MISMATCH');
+
+      // GET /accounts/:ref/snapshot rejects wrong environment
+      const snapWrongEnv = await svcReq(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/snapshot?environment=demo`
+      );
+      assert.equal(snapWrongEnv.status, 400);
+      assert.equal(snapWrongEnv.json.code, 'ENVIRONMENT_MISMATCH');
+
+      // GET /accounts/:ref/ledger rejects cross-user externalUserId
+      const ledgerCrossUser = await svcReq(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/ledger?externalUserId=${bob.id}`
+      );
+      assert.equal(ledgerCrossUser.status, 403);
+      assert.equal(ledgerCrossUser.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // Legacy S2S allocation/withdrawal enforce currency & environment validation
+      const s2sAllocBadEnv = await svcReq(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/allocations`,
+        { externalUserId: alice.id, amount: 5, currency: 'USD', environment: 'demo' },
+        { extraHeaders: { 'Idempotency-Key': 's2s-alloc-bad-env-001' } }
+      );
+      assert.equal(s2sAllocBadEnv.status, 400);
+      assert.equal(s2sAllocBadEnv.json.code, 'ENVIRONMENT_MISMATCH');
+
+      const s2sWithdrawBadCur = await svcReq(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceStd1Ref}/withdrawals`,
+        { externalUserId: alice.id, amount: 5, currency: 'BAD_123' },
+        { extraHeaders: { 'Idempotency-Key': 's2s-wd-bad-cur-001' } }
+      );
+      assert.equal(s2sWithdrawBadCur.status, 400);
+      assert.equal(s2sWithdrawBadCur.json.code, 'INVALID_CURRENCY');
+
+      // SSO ticket rejects mismatched real accountRef + environment=demo
+      const ssoMismatch = await userReq(aliceToken, 'POST', '/api/integrations/metat5/sso/tickets', {
+        accountRef: aliceStd1Ref,
+        environment: 'demo',
+      });
+      assert.equal(ssoMismatch.status, 400);
+      assert.equal(ssoMismatch.json.code, 'ENVIRONMENT_MISMATCH');
+
+      // verify-credentials rejects invalid environment and real/demo mismatch
+      const loginBadEnv = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'alice.transfer@example.com',
+        password: 'StrongPass!234',
+        environment: 'sandbox',
+      });
+      assert.equal(loginBadEnv.status, 400);
+      assert.equal(loginBadEnv.json.code, 'INVALID_ENVIRONMENT');
+
+      const loginEnvMismatch = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'alice.transfer@example.com',
+        password: 'StrongPass!234',
+        accountRef: aliceStd1Ref,
+        environment: 'demo',
+      });
+      assert.equal(loginEnvMismatch.status, 400);
+      assert.equal(loginEnvMismatch.json.code, 'ENVIRONMENT_MISMATCH');
+    });
+
+    await test('16. Customer integration routes verify auth before DB and never substitute external_account_ref/external_user_id', async () => {
+      // Unauthenticated calls to all 8 customer integration endpoints return 401
+      const customerChecks: Array<[string, string]> = [
+        ['GET', '/api/integrations/metat5/config'],
+        ['GET', '/api/integrations/metat5/accounts'],
+        ['POST', '/api/integrations/metat5/sso/tickets'],
+        ['POST', '/api/integrations/metat5/sso/tickets/m5sso_test/revoke'],
+        ['POST', '/api/integrations/metat5/allocations'],
+        ['POST', '/api/integrations/metat5/withdrawals'],
+        ['POST', '/api/integrations/metat5/transfers'],
+        ['GET', '/api/integrations/metat5/ledger'],
+        ['POST', `/api/integrations/metat5/accounts/${aliceStd1Ref}/stream-token`],
+      ];
+      for (const [method, url] of customerChecks) {
+        const res = await fetch(`${baseUrl}${url}`, {
+          method,
+          headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+          body: method === 'POST' ? '{}' : undefined,
+        });
+        assert.equal(res.status, 401, `Expected 401 for unauthenticated ${method} ${url}, got ${res.status}`);
+      }
+
+      // Passing unverified external_account_ref or external_user_id instead of accountRef never resolves an account
+      const badSub1 = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_wallet',
+          externalUserId: alice.id,
+          sourceAccountRef: String(alice.id),
+          amount: 5,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'no-sub-userid-001' } }
+      );
+      assert.equal(badSub1.status, 400);
+      assert.equal(badSub1.json.code, 'INVALID_ACCOUNT_REF');
+
+      const badSub2 = await svcReq(
+        'POST',
+        '/api/integrations/metat5/s2s/transfers',
+        {
+          transferType: 'metat5_to_wallet',
+          externalUserId: alice.id,
+          sourceAccountRef: 'MT5-R-1001',
+          amount: 5,
+          currency: 'USD',
+        },
+        { extraHeaders: { 'Idempotency-Key': 'no-sub-tdnum-001' } }
+      );
+      assert.equal(badSub2.status, 400);
+      assert.equal(badSub2.json.code, 'INVALID_ACCOUNT_REF');
+    });
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
