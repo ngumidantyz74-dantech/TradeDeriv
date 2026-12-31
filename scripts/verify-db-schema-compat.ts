@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 10);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 11);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -1339,6 +1339,113 @@ async function main() {
       assert.equal(report.brokerOk, true);
     } finally {
       client.release();
+    }
+  });
+
+  await test('011 repairs legacy NOT NULL metat5_accounts.account_mode (text + CHECK, idempotent)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp011 = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig011-'));
+    const pg011 = new PGlite(tmp011);
+    try {
+      await pg011.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          account_uid TEXT NOT NULL,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          is_virtual BOOLEAN NOT NULL DEFAULT FALSE,
+          account_mode TEXT NOT NULL
+        );
+        INSERT INTO users (email) VALUES ('mig011@example.com');
+        INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id, is_virtual, account_mode)
+          VALUES
+            ('MT5A_MIG011000001', 'MT5A_MIG011000001', 1, TRUE, 'demo'),
+            ('MT5A_MIG011000002', 'MT5A_MIG011000002', 1, TRUE, ''),
+            ('MT5A_MIG011000003', 'MT5A_MIG011000003', 1, FALSE, '');
+        ALTER TABLE metat5_accounts ADD CONSTRAINT chk_test_account_mode CHECK (account_mode IN ('demo', 'real', ''));
+      `);
+
+      const mig011Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '011_metat5_accounts_account_mode_repair.sql'),
+        'utf8'
+      );
+      await pg011.exec(mig011Sql);
+      // Re-run to verify idempotency
+      await pg011.exec(mig011Sql);
+
+      const rows = await pg011.query<{ metat5_account_ref: string; account_mode: string }>(
+        `SELECT metat5_account_ref, account_mode FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(rows.rows[0].account_mode, 'demo');
+      assert.equal(rows.rows[1].account_mode, 'demo');
+      assert.equal(rows.rows[2].account_mode, 'real');
+
+      // INSERT omitting account_mode must succeed via DEFAULT without 23502
+      const insOmitted = await pg011.query<{ account_mode: string }>(
+        `INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id, is_virtual)
+         VALUES ('MT5A_MIG011000004', 'MT5A_MIG011000004', 1, FALSE)
+         RETURNING account_mode`
+      );
+      assert.equal(insOmitted.rows[0].account_mode, 'real');
+
+      const migRow = await pg011.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '011_metat5_accounts_account_mode_repair.sql'`
+      );
+      assert.equal(migRow.rows.length, 1);
+    } finally {
+      await pg011.close();
+      fs.rmSync(tmp011, { recursive: true, force: true });
+    }
+  });
+
+  await test('011 repairs legacy NOT NULL metat5_accounts.account_mode (uppercase ENUM variant)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp011Enum = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig011-enum-'));
+    const pg011 = new PGlite(tmp011Enum);
+    try {
+      await pg011.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TYPE legacy_account_mode_enum AS ENUM ('DEMO', 'REAL');
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          account_uid TEXT NOT NULL,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          is_virtual BOOLEAN NOT NULL DEFAULT FALSE,
+          account_mode legacy_account_mode_enum
+        );
+        INSERT INTO users (email) VALUES ('mig011.enum@example.com');
+        INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id, is_virtual, account_mode)
+          VALUES
+            ('MT5A_ENUM00000001', 'MT5A_ENUM00000001', 1, TRUE, NULL),
+            ('MT5A_ENUM00000002', 'MT5A_ENUM00000002', 1, FALSE, NULL);
+        ALTER TABLE metat5_accounts ALTER COLUMN account_mode DROP DEFAULT;
+      `);
+
+      const mig011Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '011_metat5_accounts_account_mode_repair.sql'),
+        'utf8'
+      );
+      await pg011.exec(mig011Sql);
+
+      const rows = await pg011.query<{ account_mode: string }>(
+        `SELECT account_mode::text AS account_mode FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(rows.rows[0].account_mode, 'DEMO');
+      assert.equal(rows.rows[1].account_mode, 'REAL');
+
+      const insOmitted = await pg011.query<{ account_mode: string }>(
+        `INSERT INTO metat5_accounts (account_uid, metat5_account_ref, user_id, is_virtual)
+         VALUES ('MT5A_ENUM00000003', 'MT5A_ENUM00000003', 1, FALSE)
+         RETURNING account_mode::text AS account_mode`
+      );
+      assert.equal(insOmitted.rows[0].account_mode, 'REAL');
+    } finally {
+      await pg011.close();
+      fs.rmSync(tmp011Enum, { recursive: true, force: true });
     }
   });
 

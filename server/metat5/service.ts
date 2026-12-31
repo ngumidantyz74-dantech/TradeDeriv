@@ -73,6 +73,87 @@ async function resolveLegacyColumnKind(
   return kind;
 }
 
+interface LegacyAccountModeConfig {
+  present: boolean;
+  demoValue: string;
+  realValue: string;
+}
+
+let cachedAccountModeConfig: LegacyAccountModeConfig | null = null;
+
+async function resolveAccountModeConfig(client: PoolClient): Promise<LegacyAccountModeConfig> {
+  if (cachedAccountModeConfig) return cachedAccountModeConfig;
+
+  const colRes = await client.query<{ data_type: string; udt_schema: string; udt_name: string }>(
+    `SELECT data_type, udt_schema, udt_name
+       FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'metat5_accounts'
+        AND column_name = 'account_mode'
+      LIMIT 1`
+  );
+  const col = colRes.rows[0];
+  if (!col) {
+    cachedAccountModeConfig = { present: false, demoValue: 'demo', realValue: 'real' };
+    return cachedAccountModeConfig;
+  }
+
+  let demoValue = 'demo';
+  let realValue = 'real';
+
+  if (String(col.data_type).toLowerCase() === 'user-defined') {
+    const enumRes = await client.query<{ enumlabel: string }>(
+      `SELECT e.enumlabel
+         FROM pg_enum e
+         JOIN pg_type t ON t.oid = e.enumtypid
+         JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname = $1
+          AND t.typname = $2
+        ORDER BY e.enumsortorder ASC`,
+      [col.udt_schema, col.udt_name]
+    );
+    const labels = enumRes.rows.map((r) => r.enumlabel);
+    if (labels.length > 0) {
+      demoValue =
+        labels.find((l) => l === 'demo') ??
+        labels.find((l) => l === 'DEMO') ??
+        labels.find((l) => l === 'virtual') ??
+        labels.find((l) => l === 'VIRTUAL') ??
+        labels[0];
+      realValue =
+        labels.find((l) => l === 'real') ??
+        labels.find((l) => l === 'REAL') ??
+        labels.find((l) => l === 'live') ??
+        labels.find((l) => l === 'LIVE') ??
+        labels[0];
+    }
+  } else {
+    const chkRes = await client.query<{ def: string }>(
+      `SELECT pg_get_constraintdef(con.oid) AS def
+         FROM pg_constraint con
+         JOIN pg_class rel ON rel.oid = con.conrelid
+         JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+        WHERE nsp.nspname = current_schema()
+          AND rel.relname = 'metat5_accounts'
+          AND con.contype = 'c'
+          AND pg_get_constraintdef(con.oid) ILIKE '%account_mode%'`
+    );
+    const checkText = chkRes.rows.map((r) => r.def).join(' ');
+    if (checkText) {
+      if (/'DEMO'/.test(checkText) && !/'demo'/.test(checkText)) demoValue = 'DEMO';
+      else if (/'virtual'/.test(checkText) && !/'demo'/.test(checkText)) demoValue = 'virtual';
+      else if (/'VIRTUAL'/.test(checkText) && !/'demo'/.test(checkText)) demoValue = 'VIRTUAL';
+
+      if (/'REAL'/.test(checkText) && !/'real'/.test(checkText)) realValue = 'REAL';
+      else if (/'live'/.test(checkText) && !/'real'/.test(checkText)) realValue = 'live';
+      else if (/'LIVE'/.test(checkText) && !/'real'/.test(checkText)) realValue = 'LIVE';
+    }
+  }
+
+  cachedAccountModeConfig = { present: true, demoValue, realValue };
+  return cachedAccountModeConfig;
+}
+
 const ACCOUNT_CACHE_TTL_MS = 5_000;
 const userAccountsCache = new Map<number, { expiresAt: number; value: SerializedMetaT5Account[] }>();
 const userAccountsInFlight = new Map<number, Promise<SerializedMetaT5Account[]>>();
@@ -601,52 +682,54 @@ export async function resolveOrCreateMappingTx(
   const bucket = bucketForCfdAccount(connectedRow.account_type, connectedRow.platform);
   const leverage = bucket === 'mt5_gold' ? 500 : 1000;
   const accountRef = generateMetaT5AccountRef();
+  const isVirtual = Boolean(connectedRow.is_virtual);
   const accountUidKind = await resolveLegacyColumnKind(client, 'metat5_accounts', 'account_uid');
-  const includeAccountUid = accountUidKind !== 'missing';
-  const accountUidValue = accountUidKind === 'uuid' ? crypto.randomUUID() : accountRef;
+  const accountModeCfg = await resolveAccountModeConfig(client);
 
-  const inserted = includeAccountUid
-    ? await client.query<MetaT5AccountRow>(
-        `INSERT INTO metat5_accounts (
-          account_uid, metat5_account_ref, user_id, connected_account_id, external_login_id,
-          account_type, wallet_bucket, currency, is_virtual, leverage, status,
-          allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.00, 0.00, 0.00, 0.00, 0)
-        RETURNING *`,
-        [
-          accountUidValue,
-          accountRef,
-          userId,
-          connectedRow.id,
-          String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
-          String(connectedRow.account_type || 'CFDs | Standard'),
-          bucket,
-          String(connectedRow.currency || 'USD').toUpperCase(),
-          Boolean(connectedRow.is_virtual),
-          leverage,
-          connectedRow.status === 'active' ? 'active' : 'frozen',
-        ]
-      )
-    : await client.query<MetaT5AccountRow>(
-        `INSERT INTO metat5_accounts (
-          metat5_account_ref, user_id, connected_account_id, external_login_id,
-          account_type, wallet_bucket, currency, is_virtual, leverage, status,
-          allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0.00, 0.00, 0.00, 0.00, 0)
-        RETURNING *`,
-        [
-          accountRef,
-          userId,
-          connectedRow.id,
-          String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
-          String(connectedRow.account_type || 'CFDs | Standard'),
-          bucket,
-          String(connectedRow.currency || 'USD').toUpperCase(),
-          Boolean(connectedRow.is_virtual),
-          leverage,
-          connectedRow.status === 'active' ? 'active' : 'frozen',
-        ]
-      );
+  const insertCols: string[] = [];
+  const insertVals: unknown[] = [];
+  if (accountUidKind !== 'missing') {
+    insertCols.push('account_uid');
+    insertVals.push(accountUidKind === 'uuid' ? crypto.randomUUID() : accountRef);
+  }
+  if (accountModeCfg.present) {
+    insertCols.push('account_mode');
+    insertVals.push(isVirtual ? accountModeCfg.demoValue : accountModeCfg.realValue);
+  }
+  insertCols.push(
+    'metat5_account_ref',
+    'user_id',
+    'connected_account_id',
+    'external_login_id',
+    'account_type',
+    'wallet_bucket',
+    'currency',
+    'is_virtual',
+    'leverage',
+    'status'
+  );
+  insertVals.push(
+    accountRef,
+    userId,
+    connectedRow.id,
+    String(connectedRow.deriv_account_id || connectedRow.deriv_login_id),
+    String(connectedRow.account_type || 'CFDs | Standard'),
+    bucket,
+    String(connectedRow.currency || 'USD').toUpperCase(),
+    isVirtual,
+    leverage,
+    connectedRow.status === 'active' ? 'active' : 'frozen'
+  );
+
+  const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(', ');
+  const inserted = await client.query<MetaT5AccountRow>(
+    `INSERT INTO metat5_accounts (
+      ${insertCols.join(', ')},
+      allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+    ) VALUES (${placeholders}, 0.00, 0.00, 0.00, 0.00, 0)
+    RETURNING *`,
+    insertVals
+  );
 
   invalidateMetaT5AccountCaches({ userId, accountRef });
 

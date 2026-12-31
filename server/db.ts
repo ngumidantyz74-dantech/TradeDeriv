@@ -385,6 +385,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '008_metat5_account_ref_and_transfer_audit.sql', group: 'broker', required: true },
   { version: '009_metat5_legacy_account_uid_jti_repair.sql', group: 'broker', required: true },
   { version: '010_metat5_sso_tickets_code_hash_repair.sql', group: 'broker', required: true },
+  { version: '011_metat5_accounts_account_mode_repair.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {
