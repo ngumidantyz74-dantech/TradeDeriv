@@ -732,6 +732,9 @@ export async function resolveOrCreateMappingTx(
     [connectedRow.id]
   );
   if (mappedRes.rows[0]) {
+    if (Number(mappedRes.rows[0].user_id) !== userId) {
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Mapped METAT5 account does not belong to the authenticated user.');
+    }
     assertValidPersistedAccountRef(mappedRes.rows[0], 'connected account mapping');
     return {
       account: mappedRes.rows[0],
@@ -814,7 +817,7 @@ export async function ensureDemoMetaT5AccountTx(
   client: PoolClient,
   userId: number,
   opts?: { seedDefaultBalance?: boolean; defaultBalance?: number }
-): Promise<{ account: MetaT5AccountRow; created: boolean }> {
+): Promise<{ account: MetaT5AccountRow; created: boolean; event?: PublishedBrokerEvent }> {
   const existingRes = await client.query<MetaT5AccountRow>(
     `SELECT * FROM metat5_accounts
      WHERE user_id = $1 AND is_virtual = TRUE
@@ -846,17 +849,20 @@ export async function ensureDemoMetaT5AccountTx(
            sync_sequence = COALESCE(sync_sequence, 0) + 1,
            last_synced_at = NOW(),
            updated_at = NOW()
-       WHERE id = $2
+       WHERE id = $2 AND is_virtual = TRUE
        RETURNING *`,
       [seedAmount.toFixed(2), createdRow.id]
     );
     const updated = updatedRes.rows[0];
+    if (!updated) {
+      throw new MetaT5Error(500, 'DEMO_PROVISION_GUARD_FAILED', 'Refused to apply demo balance to a non-demo account.');
+    }
 
     if (createdRow.connected_account_id) {
       await client.query(
         `UPDATE connected_accounts
          SET balance = $1, last_known_balance = $1, updated_at = NOW()
-         WHERE id = $2`,
+         WHERE id = $2 AND is_virtual = TRUE`,
         [seedAmount, createdRow.connected_account_id]
       );
     }
@@ -888,8 +894,21 @@ export async function ensureDemoMetaT5AccountTx(
       ]
     );
 
+    const event = await appendBrokerEventInServiceTx(client, {
+      accountId: updated.id,
+      accountRef: updated.metat5_account_ref,
+      userId,
+      eventType: 'account.updated',
+      payload: {
+        account: serializeMetaT5Account(updated),
+        reason: 'initial_demo_provision',
+        balanceBefore: 0,
+        balanceAfter: seedAmount,
+      },
+    });
+
     invalidateMetaT5AccountCaches({ userId, accountRef: updated.metat5_account_ref });
-    return { account: updated, created: true };
+    return { account: updated, created: true, event };
   }
 
   return { account: createdRow, created: true };
@@ -899,7 +918,8 @@ export async function ensureDemoMetaT5Account(
   userId: number,
   opts?: { seedDefaultBalance?: boolean; defaultBalance?: number }
 ): Promise<{ account: SerializedMetaT5Account; created: boolean }> {
-  return withTransaction(async (client) => {
+  const postCommitEvents: PublishedBrokerEvent[] = [];
+  const res = await withTransaction(async (client) => {
     const userRes = await client.query<{ id: number; full_name: string }>(
       'SELECT id, full_name FROM users WHERE id = $1 FOR UPDATE',
       [userId]
@@ -908,15 +928,18 @@ export async function ensureDemoMetaT5Account(
     if (!user) {
       throw new MetaT5Error(404, 'USER_NOT_FOUND', 'User account not found.');
     }
-    const { account, created } = await ensureDemoMetaT5AccountTx(client, userId, {
+    const { account, created, event } = await ensureDemoMetaT5AccountTx(client, userId, {
       seedDefaultBalance: opts?.seedDefaultBalance ?? true,
       defaultBalance: opts?.defaultBalance,
     });
+    if (event) postCommitEvents.push(event);
     return {
       account: serializeMetaT5Account({ ...account, u_full_name: user.full_name }),
       created,
     };
   });
+  publishPostCommitBrokerEvents(postCommitEvents);
+  return res;
 }
 
 export async function listUserMetaT5Accounts(userId: number): Promise<SerializedMetaT5Account[]> {
@@ -1043,18 +1066,80 @@ export async function issueMetaT5SsoTicket(params: {
     }
     assertUserCanTransact(user, 'sso');
 
-    const { account, balanceLockedByAdmin } = await resolveOrCreateMappingTx(client, params.userId, {
-      connectedAccountId: params.connectedAccountId,
-      accountRef: params.accountRef,
-      isVirtual: params.isVirtual,
-      preferredBucket: params.preferredBucket,
-    });
+    let resolvedMapping: { account: MetaT5AccountRow; balanceLockedByAdmin: boolean };
+    try {
+      resolvedMapping = await resolveOrCreateMappingTx(client, params.userId, {
+        connectedAccountId: params.connectedAccountId,
+        accountRef: params.accountRef,
+        isVirtual: params.isVirtual,
+        preferredBucket: params.preferredBucket,
+      });
+    } catch (err) {
+      if (err instanceof MetaT5Error) {
+        logMetaT5AuthRejection({
+          endpoint: 'sso/tickets',
+          code: err.code,
+          userId: params.userId,
+          accountRef: params.accountRef ?? null,
+          ipAddress: params.originIp,
+          detail: err.code === 'ACCOUNT_OWNERSHIP_MISMATCH' ? 'ownership_denied' : undefined,
+        });
+      }
+      throw err;
+    }
+    const { account, balanceLockedByAdmin } = resolvedMapping;
 
-    if (params.expectedIsVirtual !== undefined && Boolean(account.is_virtual) !== params.expectedIsVirtual) {
+    if (Number(account.user_id) !== params.userId) {
+      logMetaT5AuthRejection({
+        endpoint: 'sso/tickets',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        userId: params.userId,
+        accountRef: account.metat5_account_ref,
+        ipAddress: params.originIp,
+        detail: 'post_resolve_owner_mismatch',
+      });
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
+    }
+
+    const rowAccountModeRaw = String((account as unknown as { account_mode?: unknown }).account_mode ?? '')
+      .trim()
+      .toLowerCase();
+    const rowModeIsVirtual =
+      rowAccountModeRaw === 'demo' || rowAccountModeRaw === 'virtual' || rowAccountModeRaw === 'paper'
+        ? true
+        : rowAccountModeRaw === 'real' || rowAccountModeRaw === 'live'
+          ? false
+          : undefined;
+    const effectiveIsVirtual = Boolean(account.is_virtual);
+    if (rowModeIsVirtual !== undefined && rowModeIsVirtual !== effectiveIsVirtual) {
+      logMetaT5AuthRejection({
+        endpoint: 'sso/tickets',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        userId: params.userId,
+        accountRef: account.metat5_account_ref,
+        ipAddress: params.originIp,
+        detail: `account_mode_conflict mode=${rowAccountModeRaw} isVirtual=${effectiveIsVirtual}`,
+      });
+      throw new MetaT5Error(
+        403,
+        'ACCOUNT_OWNERSHIP_MISMATCH',
+        `Account ${account.metat5_account_ref} has conflicting account_mode metadata.`
+      );
+    }
+
+    if (params.expectedIsVirtual !== undefined && effectiveIsVirtual !== params.expectedIsVirtual) {
+      logMetaT5AuthRejection({
+        endpoint: 'sso/tickets',
+        code: 'ENVIRONMENT_MISMATCH',
+        userId: params.userId,
+        accountRef: account.metat5_account_ref,
+        ipAddress: params.originIp,
+        detail: `requested=${params.expectedIsVirtual ? 'demo' : 'real'} actual=${effectiveIsVirtual ? 'demo' : 'real'}`,
+      });
       throw new MetaT5Error(
         400,
         'ENVIRONMENT_MISMATCH',
-        `Requested environment (${params.expectedIsVirtual ? 'demo' : 'real'}) does not match account ${account.metat5_account_ref} (${account.is_virtual ? 'demo' : 'real'}).`
+        `Requested environment (${params.expectedIsVirtual ? 'demo' : 'real'}) does not match account ${account.metat5_account_ref} (${effectiveIsVirtual ? 'demo' : 'real'}).`
       );
     }
 
@@ -1196,7 +1281,8 @@ export async function redeemMetaT5SsoTicket(params: {
   }
   const ticketHash = hashSsoTicket(cleanTicket);
 
-  return withTransaction(async (client) => {
+  const postCommitEvents: PublishedBrokerEvent[] = [];
+  const result = await withTransaction(async (client) => {
     // Atomic single-use transition prevents double redemption under race conditions
     const redeemedRes = await client.query<{
       ticket_id: string;
@@ -1327,16 +1413,35 @@ export async function redeemMetaT5SsoTicket(params: {
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', 'Associated CFD account is not active.');
     }
 
+    if (
+      Number(account.user_id) !== Number(ticket.user_id) ||
+      String(account.metat5_account_ref || '').toUpperCase() !== String(ticket.metat5_account_ref || '').toUpperCase()
+    ) {
+      logMetaT5AuthRejection({
+        endpoint: 'sso/redeem',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        keyId: params.keyId,
+        userId: Number(ticket.user_id),
+        accountRef: ticket.metat5_account_ref,
+        ticketId: ticket.ticket_id,
+        ipAddress: params.ipAddress,
+        detail: 'ticket_account_owner_mismatch',
+      });
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Ticket account does not belong to ticket owner.');
+    }
+
     // Ensure every user also has a Deriv-Demo account visible in the account switcher
-    await ensureDemoMetaT5AccountTx(client, Number(user.id), {
+    const demoEnsured = await ensureDemoMetaT5AccountTx(client, Number(user.id), {
       seedDefaultBalance: Number(user.virtual_workspace_balance || 0) > 0,
     });
+    if (demoEnsured.event) postCommitEvents.push(demoEnsured.event);
 
     const allAccountsRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
       [user.id]
     );
-    const accounts = allAccountsRes.rows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
+    const ownedRows = allAccountsRes.rows.filter((r) => Number(r.user_id) === Number(user.id));
+    const accounts = ownedRows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
     const serializedAccount = serializeMetaT5Account({ ...account, u_full_name: user.full_name });
     if (!accounts.some((a) => a.metat5AccountRef === serializedAccount.metat5AccountRef)) {
       accounts.push(serializedAccount);
@@ -1382,6 +1487,8 @@ export async function redeemMetaT5SsoTicket(params: {
       accounts,
     };
   });
+  publishPostCommitBrokerEvents(postCommitEvents);
+  return result;
 }
 
 export async function revokeMetaT5SsoTicket(params: {
@@ -2862,7 +2969,8 @@ export async function verifyMetaT5DirectLogin(params: {
     throw new MetaT5Error(403, 'USER_ACCOUNT_LOCKED', 'User account is temporarily locked.');
   }
 
-  return withTransaction(async (client) => {
+  const postCommitEvents: PublishedBrokerEvent[] = [];
+  const result = await withTransaction(async (client) => {
     const userRes = await client.query<any>(
       `SELECT id, email, password_hash, full_name, country, status, locked_until,
               COALESCE(virtual_workspace_balance, 0) AS virtual_workspace_balance,
@@ -2924,15 +3032,18 @@ export async function verifyMetaT5DirectLogin(params: {
       const prev = directLoginFailures.get(email);
       const nextAttempts = (prev?.count || 0) + 1;
       const shouldLock = nextAttempts >= 10;
-      if (shouldLock) {
-        directLoginFailures.set(email, { count: nextAttempts, lockedUntilMs: Date.now() + 15 * 60_000 });
-        await client.query(
-          `UPDATE users SET locked_until = NOW() + INTERVAL '15 minutes', updated_at = NOW() WHERE id = $1`,
-          [user.id]
-        );
-      } else {
-        directLoginFailures.set(email, { count: nextAttempts, lockedUntilMs: 0 });
+      if (directLoginFailures.size >= 5000) {
+        const nowTs = Date.now();
+        for (const [k, v] of directLoginFailures.entries()) {
+          if (v.lockedUntilMs > 0 && v.lockedUntilMs < nowTs) directLoginFailures.delete(k);
+        }
       }
+      // Keep direct-login lockouts strictly isolated from TradeDeriv's primary users.locked_until
+      // so failed METAT5 terminal login attempts can never kick out or lock a TradeDeriv web session.
+      directLoginFailures.set(email, {
+        count: nextAttempts,
+        lockedUntilMs: shouldLock ? Date.now() + 15 * 60_000 : 0,
+      });
       logMetaT5AuthRejection({
         endpoint: 'auth/verify-credentials',
         code: shouldLock ? 'ACCOUNT_LOCKED_MAX_ATTEMPTS' : 'INVALID_CREDENTIALS',
@@ -2972,16 +3083,16 @@ export async function verifyMetaT5DirectLogin(params: {
     }
     directLoginFailures.delete(email);
 
-    // Reset lockout & transparently upgrade legacy bcrypt hashes to Argon2id
+    // Transparently upgrade legacy bcrypt hashes to Argon2id without touching users.locked_until
     if (needsRehash) {
       const upgradedHash = await hashPasswordArgon2id(password);
       await client.query(
-        `UPDATE users SET locked_until = NULL, password_hash = $1, last_login_at = NOW(), updated_at = NOW() WHERE id = $2`,
+        `UPDATE users SET password_hash = $1, last_login_at = NOW(), updated_at = NOW() WHERE id = $2`,
         [upgradedHash, user.id]
       );
     } else {
       await client.query(
-        `UPDATE users SET locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
         [user.id]
       );
     }
@@ -3024,16 +3135,31 @@ export async function verifyMetaT5DirectLogin(params: {
       );
     }
 
+    if (Number(primaryRow.user_id) !== Number(user.id)) {
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: primaryRow.metat5_account_ref,
+        ipAddress: params.ipAddress,
+        detail: 'post_resolve_owner_mismatch',
+      });
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
+    }
+
     // Ensure every user also has a Deriv-Demo account visible in the account switcher
-    await ensureDemoMetaT5AccountTx(client, Number(user.id), {
+    const demoEnsured = await ensureDemoMetaT5AccountTx(client, Number(user.id), {
       seedDefaultBalance: Number(user.virtual_workspace_balance || 0) > 0,
     });
+    if (demoEnsured.event) postCommitEvents.push(demoEnsured.event);
 
     const accountsRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
       [user.id]
     );
-    const accounts = accountsRes.rows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
+    const ownedRows = accountsRes.rows.filter((r) => Number(r.user_id) === Number(user.id));
+    const accounts = ownedRows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
     const primaryAccount = serializeMetaT5Account({ ...primaryRow, u_full_name: user.full_name });
 
     await appendMetaT5AuditLog(client, {
@@ -3073,6 +3199,8 @@ export async function verifyMetaT5DirectLogin(params: {
       selectedAccount: primaryAccount,
     };
   });
+  publishPostCommitBrokerEvents(postCommitEvents);
+  return result;
 }
 
 export async function updateMetaT5AccountStatus(params: {

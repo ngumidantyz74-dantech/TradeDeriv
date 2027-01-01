@@ -47,6 +47,7 @@ async function main() {
     '../server/metat5/realtime.ts'
   );
   const { default: metat5Routes } = await import('../server/routes/metat5.ts');
+  const { default: authRoutes } = await import('../server/routes/auth.ts');
 
   await ensureDatabaseSchema();
   await seedBrokerInstruments();
@@ -64,6 +65,7 @@ async function main() {
       },
     })
   );
+  app.use('/api', authRoutes);
   app.use('/api', metat5Routes);
 
   const server = http.createServer(app);
@@ -1161,6 +1163,269 @@ async function main() {
       assert.equal(recRes.status, 200, JSON.stringify(recRes.json));
       assert.equal(recRes.json.driftAmount, 0);
       assert.equal(recRes.json.ledgerDriftAmount, 0);
+    });
+
+    await test('26. Strict 2-user isolation (User A vs User B) across SSO mint/redeem, snapshot, stream token, orders, and positions', async () => {
+      const crypto = await import('node:crypto');
+      const { signUserToken } = await import('../server/middleware/auth.ts');
+
+      const aliceJwt = signUserToken({ id: u1Id, email: 'alice.broker@example.com', role: 'user' });
+      const bobJwt = signUserToken({ id: u2Id, email: 'bob.legacy@example.com', role: 'user' });
+
+      const aliceAcctRow = await queryOne<{ id: number; connected_account_id: number | null; user_id: number }>(
+        'SELECT id, connected_account_id, user_id FROM metat5_accounts WHERE metat5_account_ref = $1',
+        [aliceAccountRef]
+      );
+      assert(aliceAcctRow && Number(aliceAcctRow.user_id) === u1Id);
+
+      // (a) Bob cannot mint SSO ticket for Alice's accountRef
+      const crossMintRef = await fetch(`${baseUrl}/api/integrations/metat5/sso/tickets`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bobJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountRef: aliceAccountRef, environment: 'real' }),
+      });
+      const crossMintRefJson: any = await crossMintRef.json();
+      assert.equal(crossMintRef.status, 403, JSON.stringify(crossMintRefJson));
+      assert.equal(crossMintRefJson.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // (b) Bob cannot mint SSO ticket for Alice's connectedAccountId
+      if (aliceAcctRow.connected_account_id) {
+        const crossMintConn = await fetch(`${baseUrl}/api/integrations/metat5/sso/tickets`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${bobJwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId: aliceAcctRow.connected_account_id, environment: 'real' }),
+        });
+        const crossMintConnJson: any = await crossMintConn.json();
+        assert.equal(crossMintConn.status, 403, JSON.stringify(crossMintConnJson));
+        assert.equal(crossMintConnJson.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+      }
+
+      // (c) Tampered SSO ticket (user_id=Bob, metat5_account_id=Alice) is blocked on redeem with 403
+      const rawTamperedTicket = 'm5t_' + crypto.randomBytes(24).toString('base64url');
+      const tamperedHash = crypto.createHash('sha256').update(rawTamperedTicket).digest('hex');
+      const tamperedTicketId = `m5sso_tamper_${crypto.randomBytes(6).toString('hex')}`;
+      await query(
+        `INSERT INTO metat5_sso_tickets (ticket_id, ticket_hash, user_id, metat5_account_id, metat5_account_ref, status, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'issued', NOW() + interval '5 minutes')`,
+        [tamperedTicketId, tamperedHash, u2Id, aliceAcctRow.id, aliceAccountRef]
+      );
+      const tamperedRedeem = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: rawTamperedTicket,
+      });
+      assert.equal(tamperedRedeem.status, 403, JSON.stringify(tamperedRedeem.json));
+      assert.equal(tamperedRedeem.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // (d) Cross-user snapshot reads blocked with 403 (both externalUserId and tradeDerivUserId)
+      const snapCross1 = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/snapshot?externalUserId=${u2Id}`
+      );
+      assert.equal(snapCross1.status, 403, JSON.stringify(snapCross1.json));
+      assert.equal(snapCross1.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      const snapCross2 = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/snapshot?tradeDerivUserId=${u2Id}`
+      );
+      assert.equal(snapCross2.status, 403, JSON.stringify(snapCross2.json));
+      assert.equal(snapCross2.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // Malformed expected userId fails closed with 400 INVALID_USER_ID (never bypasses ownership)
+      const snapMalformed = await signedFetch(
+        'GET',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/snapshot?externalUserId=invalid`
+      );
+      assert.equal(snapMalformed.status, 400, JSON.stringify(snapMalformed.json));
+      assert.equal(snapMalformed.json.code, 'INVALID_USER_ID');
+
+      // (e) Cross-user stream token mint blocked on both S2S and customer routes
+      const streamCrossS2S = await signedFetch('POST', '/api/integrations/metat5/stream/token', {
+        accountRef: aliceAccountRef,
+        tradeDerivUserId: u2Id,
+      });
+      assert.equal(streamCrossS2S.status, 403, JSON.stringify(streamCrossS2S.json));
+      assert.equal(streamCrossS2S.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      const streamCrossUser = await fetch(
+        `${baseUrl}/api/integrations/metat5/accounts/${aliceAccountRef}/stream-token`,
+        { method: 'POST', headers: { Authorization: `Bearer ${bobJwt}` } }
+      );
+      const streamCrossUserJson: any = await streamCrossUser.json();
+      assert.equal(streamCrossUser.status, 403, JSON.stringify(streamCrossUserJson));
+      assert.equal(streamCrossUserJson.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // (f) Cross-user order placement blocked with 403 (externalUserId & tradeDerivUserId)
+      const orderCross1 = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 0.01, externalUserId: u2Id },
+        { 'idempotency-key': `iso-ord-1-${Date.now()}` }
+      );
+      assert.equal(orderCross1.status, 403, JSON.stringify(orderCross1.json));
+      assert.equal(orderCross1.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      const orderCross2 = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'frxEURUSD', orderType: 'MARKET', side: 'BUY', volume: 0.01, tradeDerivUserId: u2Id },
+        { 'idempotency-key': `iso-ord-2-${Date.now()}` }
+      );
+      assert.equal(orderCross2.status, 403, JSON.stringify(orderCross2.json));
+      assert.equal(orderCross2.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // (g) Ensure Alice's open position cannot be modified or closed by Bob
+      quotes.R_75 = { bid: 10000.0, ask: 10012.4, receivedAtMs: Date.now() };
+      const aliceOpen = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/orders`,
+        { symbol: 'R_75', orderType: 'MARKET', side: 'BUY', volume: 0.1, externalUserId: u1Id },
+        { 'idempotency-key': `iso-alice-open-${Date.now()}` }
+      );
+      assert.equal(aliceOpen.status, 201, JSON.stringify(aliceOpen.json));
+      const alicePosUid: string = aliceOpen.json.position.positionUid;
+
+      const modCross = await signedFetch(
+        'PATCH',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${alicePosUid}`,
+        { sl: 9500, externalUserId: u2Id }
+      );
+      assert.equal(modCross.status, 403, JSON.stringify(modCross.json));
+      assert.equal(modCross.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      const closeCross = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${alicePosUid}/close`,
+        { externalUserId: u2Id }
+      );
+      assert.equal(closeCross.status, 403, JSON.stringify(closeCross.json));
+      assert.equal(closeCross.json.code, 'ACCOUNT_OWNERSHIP_MISMATCH');
+
+      // Cleanly close Alice's position as Alice
+      const closeOwner = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${aliceAccountRef}/positions/${alicePosUid}/close`,
+        { externalUserId: u1Id }
+      );
+      assert.equal(closeOwner.status, 200, JSON.stringify(closeOwner.json));
+
+      // (h) Verify accounts-list & SSO redeem for Alice never include Bob's accountRef
+      const byUserAlice = await signedFetch('GET', `/api/integrations/metat5/accounts/by-user/${u1Id}`);
+      assert.equal(byUserAlice.status, 200);
+      assert(byUserAlice.json.accounts.every((a: any) => a.metat5AccountRef !== bobAccountRef));
+      assert(byUserAlice.json.accounts.every((a: any) => Number(a.externalUserId) === u1Id));
+
+      const aliceValidMint = await fetch(`${baseUrl}/api/integrations/metat5/sso/tickets`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${aliceJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountRef: aliceAccountRef, environment: 'real' }),
+      });
+      const aliceValidMintJson: any = await aliceValidMint.json();
+      assert.equal(aliceValidMint.status, 201, JSON.stringify(aliceValidMintJson));
+      const aliceTicket = new URLSearchParams(new URL(aliceValidMintJson.launchUrl).hash.slice(1)).get('ticket');
+      const aliceValidRedeem = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: aliceTicket,
+      });
+      assert.equal(aliceValidRedeem.status, 200, JSON.stringify(aliceValidRedeem.json));
+      assert.equal(aliceValidRedeem.json.selectedAccount.externalUserId, u1Id);
+      assert(aliceValidRedeem.json.accounts.every((a: any) => Number(a.externalUserId) === u1Id));
+      assert(aliceValidRedeem.json.accounts.every((a: any) => a.metat5AccountRef !== bobAccountRef));
+    });
+
+    await test('27. Direct-login lockout isolation, MT5 symbol alias mapping, Demo post-commit event sync, and feed-status transparency', async () => {
+      const { signUserToken } = await import('../server/middleware/auth.ts');
+
+      // (a) Direct login isolation: 10 failed METAT5 terminal logins must lock ONLY METAT5 direct login,
+      //     never setting users.locked_until and never breaking TradeDeriv's primary /api/auth/me session.
+      const isoUser = await queryOne<{ id: number; email: string; role: string }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id)
+         VALUES ('iso.session@example.com', $1, 'Isolated Session User', 'user', 'active', TRUE, 5000.00, $2, $3, 'CR900123', 'VRTC900123')
+         RETURNING id, email, role`,
+        [
+          argonHash,
+          JSON.stringify({ main_usd: 250, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+          JSON.stringify({ main_usd: 5000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        ]
+      );
+      assert(isoUser);
+      const isoJwt = signUserToken(isoUser);
+
+      for (let i = 0; i < 10; i++) {
+        const failRes = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+          email: isoUser.email,
+          password: 'WrongPassword!999',
+        });
+        assert.equal(failRes.status, 401);
+      }
+
+      // 11th attempt on METAT5 direct login is rate-locked in METAT5's isolated map
+      const lockedRes = await signedFetch('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: isoUser.email,
+        password: 'TraderPass!2026',
+      });
+      assert.equal(lockedRes.status, 403);
+      assert.equal(lockedRes.json.code, 'USER_ACCOUNT_LOCKED');
+
+      // TradeDeriv users.locked_until MUST remain NULL and active web session MUST stay valid
+      const dbUser = await queryOne<{ locked_until: string | null }>('SELECT locked_until FROM users WHERE id = $1', [isoUser.id]);
+      assert.equal(dbUser?.locked_until, null);
+
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${isoJwt}` },
+      });
+      assert.equal(meRes.status, 200);
+
+      // (b) Explicit MT5-to-Deriv symbol alias mapping
+      const aliasExpectations: Array<[string, string]> = [
+        ['EURUSD', 'frxEURUSD'],
+        ['GBPUSD', 'frxGBPUSD'],
+        ['USDJPY', 'frxUSDJPY'],
+        ['XAUUSD', 'frxXAUUSD'],
+        ['Volatility 75 Index', 'R_75'],
+        ['Volatility 100 (1s) Index', '1HZ100V'],
+        ['Step Index', 'stpRNG'],
+        ['Jump 75 Index', 'JD75'],
+        ['Boom 1000 Index', 'BOOM1000'],
+        ['Crash 1000 Index', 'CRASH1000'],
+      ];
+      for (const [alias, expectedDeriv] of aliasExpectations) {
+        const instRes = await signedFetch('GET', `/api/integrations/metat5/instruments/${encodeURIComponent(alias)}`);
+        assert.equal(instRes.status, 200, `${alias}: ${JSON.stringify(instRes.json)}`);
+        assert.equal(instRes.json.instrument.symbol, expectedDeriv);
+        assert.equal(instRes.json.instrument.derivSymbol, expectedDeriv);
+        assert.equal(instRes.json.instrument.specSource, 'authoritative_broker_config');
+        assert.ok(instRes.json.instrument.mt5Symbol);
+      }
+
+      // (c) Demo provisioning emits ordered post-commit account.updated event & never touches Real balance
+      const demoEnsure = await fetch(`${baseUrl}/api/integrations/metat5/accounts/demo/ensure`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${isoJwt}` },
+      });
+      const demoEnsureJson: any = await demoEnsure.json();
+      assert.equal(demoEnsure.status, 201, JSON.stringify(demoEnsureJson));
+      const isoDemoRef: string = demoEnsureJson.account.metat5AccountRef;
+      assert.equal(demoEnsureJson.account.balance, 10000);
+
+      const evtsRes = await signedFetch('GET', `/api/integrations/metat5/accounts/${isoDemoRef}/events?sinceSeq=0`);
+      assert.equal(evtsRes.status, 200, JSON.stringify(evtsRes.json));
+      const initEvt = evtsRes.json.events.find((e: any) => e.eventType === 'account.updated');
+      assert(initEvt, `Expected account.updated event after Demo provision, got ${JSON.stringify(evtsRes.json.events)}`);
+      assert.equal(initEvt.payload.reason, 'initial_demo_provision');
+      assert.equal(initEvt.payload.balanceAfter, 10000);
+
+      const isoUserAfter = await queryOne<{ real_wallets_json: string }>('SELECT real_wallets_json FROM users WHERE id = $1', [isoUser.id]);
+      const realWallets = JSON.parse(isoUserAfter!.real_wallets_json);
+      assert.equal(realWallets.main_usd, 250);
+      assert.equal(realWallets.mt5_standard, 0);
+
+      // (d) Quote endpoint surfaces derivFeedConnected & strictDerivQuotes transparently
+      const qRes = await signedFetch('GET', '/api/integrations/metat5/quotes?symbols=R_75,EURUSD');
+      assert.equal(qRes.status, 200, JSON.stringify(qRes.json));
+      assert.equal(typeof qRes.json.derivFeedConnected, 'boolean');
+      assert.equal(typeof qRes.json.strictDerivQuotes, 'boolean');
+      if (qRes.json.quotes.R_75) {
+        assert.equal(qRes.json.quotes.R_75.isLiveDerivFeed, false);
+      }
     });
 
     // Print concise summary of table row counts for confidence

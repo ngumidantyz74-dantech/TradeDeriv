@@ -47,6 +47,9 @@ export interface BrokerInstrumentSpec {
   volume_step?: number;
   margin_rate?: number;
   trade_mode?: 'full' | 'disabled';
+  derivSymbol?: string;
+  mt5Symbol?: string;
+  specSource?: 'authoritative_broker_config';
 }
 
 export interface ValidatedBrokerQuote {
@@ -62,6 +65,47 @@ export interface ValidatedBrokerQuote {
   receivedAtMs: number;
   ageMs: number;
   source: 'deriv_ws' | 'live_pulse' | 'test_override';
+  isLiveDerivFeed?: boolean;
+}
+
+const MT5_SYMBOL_ALIAS_MAP: Record<string, string> = {
+  EURUSD: 'frxEURUSD',
+  GBPUSD: 'frxGBPUSD',
+  USDJPY: 'frxUSDJPY',
+  XAUUSD: 'frxXAUUSD',
+  'VOLATILITY 10 INDEX': 'R_10',
+  'VOLATILITY 25 INDEX': 'R_25',
+  'VOLATILITY 50 INDEX': 'R_50',
+  'VOLATILITY 75 INDEX': 'R_75',
+  'VOLATILITY 100 INDEX': 'R_100',
+  'VOLATILITY 10 (1S) INDEX': '1HZ10V',
+  'VOLATILITY 25 (1S) INDEX': '1HZ25V',
+  'VOLATILITY 50 (1S) INDEX': '1HZ50V',
+  'VOLATILITY 75 (1S) INDEX': '1HZ75V',
+  'VOLATILITY 100 (1S) INDEX': '1HZ100V',
+  'BOOM 1000 INDEX': 'BOOM1000',
+  'BOOM 900 INDEX': 'BOOM900',
+  'BOOM 600 INDEX': 'BOOM600',
+  'BOOM 500 INDEX': 'BOOM500',
+  'BOOM 300 INDEX': 'BOOM300N',
+  'CRASH 1000 INDEX': 'CRASH1000',
+  'CRASH 900 INDEX': 'CRASH900',
+  'CRASH 600 INDEX': 'CRASH600',
+  'CRASH 500 INDEX': 'CRASH500',
+  'CRASH 300 INDEX': 'CRASH300N',
+  'STEP INDEX': 'stpRNG',
+  'JUMP 10 INDEX': 'JD10',
+  'JUMP 25 INDEX': 'JD25',
+  'JUMP 50 INDEX': 'JD50',
+  'JUMP 75 INDEX': 'JD75',
+  'JUMP 100 INDEX': 'JD100',
+};
+
+function deriveMt5SymbolAlias(derivSymbol: string, displayName: string): string {
+  if (derivSymbol.startsWith('frx') && derivSymbol.length === 9) {
+    return derivSymbol.slice(3).toUpperCase();
+  }
+  return displayName || derivSymbol;
 }
 
 export interface BrokerQuoteOverride {
@@ -277,6 +321,9 @@ export function buildDefaultInstrumentSpec(inst: SeedInstrument): BrokerInstrume
     volume_step: defaults.volumeStep,
     margin_rate: marginRate,
     trade_mode: 'full',
+    derivSymbol: inst.symbol,
+    mt5Symbol: deriveMt5SymbolAlias(inst.symbol, inst.display_name),
+    specSource: 'authoritative_broker_config',
   };
 }
 
@@ -334,6 +381,9 @@ function rowToSpec(row: any): BrokerInstrumentSpec {
     volume_step: volumeStep,
     margin_rate: marginRate,
     trade_mode: isTradable ? 'full' : 'disabled',
+    derivSymbol: row.symbol,
+    mt5Symbol: deriveMt5SymbolAlias(String(row.symbol), String(row.display_name || '')),
+    specSource: 'authoritative_broker_config',
   };
 }
 
@@ -478,21 +528,25 @@ export async function getBrokerInstrument(symbol: string, client?: PoolClient): 
       return cached.spec;
     }
   }
+  const resolvedAlias = MT5_SYMBOL_ALIAS_MAP[cacheKey] || clean;
   const sql = 'SELECT * FROM metat5_instruments WHERE symbol = $1 LIMIT 1';
   let row = client
-    ? (await client.query<any>(sql, [clean])).rows[0]
-    : await queryOne<any>(sql, [clean]);
+    ? (await client.query<any>(sql, [resolvedAlias])).rows[0]
+    : await queryOne<any>(sql, [resolvedAlias]);
   if (!row) {
-    // Case-insensitive fallback lookup
-    const ciSql = 'SELECT * FROM metat5_instruments WHERE UPPER(symbol) = UPPER($1) LIMIT 1';
+    // Case-insensitive symbol or display_name fallback lookup
+    const ciSql =
+      'SELECT * FROM metat5_instruments WHERE UPPER(symbol) = UPPER($1) OR UPPER(display_name) = UPPER($2) LIMIT 1';
     row = client
-      ? (await client.query<any>(ciSql, [clean])).rows[0]
-      : await queryOne<any>(ciSql, [clean]);
+      ? (await client.query<any>(ciSql, [resolvedAlias, clean])).rows[0]
+      : await queryOne<any>(ciSql, [resolvedAlias, clean]);
   }
   if (!row) {
     // Seed from curated catalog once if table wasn't populated yet
     const seedMatch = CURATED_DERIV_INSTRUMENTS.find(
-      (i) => i.symbol.toUpperCase() === clean.toUpperCase()
+      (i) =>
+        i.symbol.toUpperCase() === resolvedAlias.toUpperCase() ||
+        i.display_name.toUpperCase() === clean.toUpperCase()
     );
     if (seedMatch) {
       await seedBrokerInstruments(client);
@@ -604,6 +658,7 @@ export async function getValidatedBrokerQuote(
         receivedAtMs,
         ageMs,
         source: 'test_override',
+        isLiveDerivFeed: false,
       };
     }
   }
@@ -683,6 +738,7 @@ export async function getValidatedBrokerQuote(
     receivedAtMs: tickEpochMs,
     ageMs,
     source: tickSource === 'deriv_ws' ? 'deriv_ws' : 'live_pulse',
+    isLiveDerivFeed: tickSource === 'deriv_ws',
   };
 }
 

@@ -518,6 +518,12 @@ export async function getBrokerAccountSnapshot(accountRef: string, opts?: { user
   }
 
   if (opts?.userId !== undefined && Number(snapshot.account.externalUserId) !== opts.userId) {
+    console.warn('[METAT5] Ownership rejected', {
+      op: 'snapshot',
+      code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+      accountRef,
+      expectedUserId: opts.userId,
+    });
     throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
   }
   return snapshot;
@@ -712,6 +718,12 @@ export async function submitBrokerOrder(params: {
       throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
     }
     if (params.userId !== undefined && Number(account.user_id) !== params.userId) {
+      console.warn('[METAT5] Ownership rejected', {
+        op: 'submit_order',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        accountRef: params.accountRef,
+        expectedUserId: params.userId,
+      });
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
     }
     if (account.status !== 'active') {
@@ -1131,6 +1143,12 @@ export async function modifyBrokerPosition(params: {
       throw new MetaT5Error(404, 'POSITION_NOT_FOUND', 'Open position not found.');
     }
     if (params.userId !== undefined && Number(pos.user_id) !== params.userId) {
+      console.warn('[METAT5] Ownership rejected', {
+        op: 'modify_position',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        accountRef: params.accountRef,
+        expectedUserId: params.userId,
+      });
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Position does not belong to this user.');
     }
     if (pos.status !== 'open') {
@@ -1593,13 +1611,22 @@ export async function closeBrokerPosition(params: {
     volume: params.volume ?? 'full',
   });
 
-  // Lookup symbol outside tx so quote fetch never holds row locks
-  const lookup = await queryOne<{ symbol: string }>('SELECT symbol FROM metat5_positions WHERE position_uid = $1 AND metat5_account_ref = $2', [
-    params.positionUid,
-    params.accountRef,
-  ]);
+  // Lookup symbol & verify ownership outside tx so quote fetch never holds row locks or leaks foreign quotes
+  const lookup = await queryOne<{ symbol: string; user_id: number }>(
+    'SELECT symbol, user_id FROM metat5_positions WHERE position_uid = $1 AND metat5_account_ref = $2',
+    [params.positionUid, params.accountRef]
+  );
   if (!lookup) {
     throw new MetaT5Error(404, 'POSITION_NOT_FOUND', 'Position not found.');
+  }
+  if (params.userId !== undefined && Number(lookup.user_id) !== params.userId) {
+    console.warn('[METAT5] Ownership rejected', {
+      op: 'close_position',
+      code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+      accountRef: params.accountRef,
+      expectedUserId: params.userId,
+    });
+    throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Position does not belong to this user.');
   }
   const spec = await getBrokerInstrument(lookup.symbol);
   const quote = await getValidatedBrokerQuote(spec, { fetchIfMissing: true });
@@ -1620,6 +1647,15 @@ export async function closeBrokerPosition(params: {
     if (!account) {
       throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
     }
+    if (params.userId !== undefined && Number(account.user_id) !== params.userId) {
+      console.warn('[METAT5] Ownership rejected', {
+        op: 'close_position',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        accountRef: params.accountRef,
+        expectedUserId: params.userId,
+      });
+      throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to this user.');
+    }
 
     const posRes = await client.query<any>(
       `SELECT * FROM metat5_positions WHERE position_uid = $1 AND metat5_account_ref = $2 FOR UPDATE`,
@@ -1629,7 +1665,16 @@ export async function closeBrokerPosition(params: {
     if (!pos) {
       throw new MetaT5Error(404, 'POSITION_NOT_FOUND', 'Position not found.');
     }
-    if (params.userId !== undefined && Number(pos.user_id) !== params.userId) {
+    if (
+      Number(pos.user_id) !== Number(account.user_id) ||
+      (params.userId !== undefined && Number(pos.user_id) !== params.userId)
+    ) {
+      console.warn('[METAT5] Ownership rejected', {
+        op: 'close_position',
+        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
+        accountRef: params.accountRef,
+        expectedUserId: params.userId ?? null,
+      });
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Position does not belong to this user.');
     }
     if (pos.status !== 'open') {
