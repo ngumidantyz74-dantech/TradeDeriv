@@ -388,6 +388,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '011_metat5_accounts_account_mode_repair.sql', group: 'broker', required: true },
   { version: '012_metat5_accounts_mode_reconcile.sql', group: 'broker', required: true },
   { version: '013_mt5_terminal_consolidation.sql', group: 'broker', required: true },
+  { version: '014_embedded_terminal.sql', group: 'broker', required: true },
 ] as const;
 
 export interface SchemaValidationReport {

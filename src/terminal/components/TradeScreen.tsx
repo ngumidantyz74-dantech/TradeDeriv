@@ -1,0 +1,311 @@
+import React, { useState } from 'react';
+import { Menu, Plus, X } from 'lucide-react';
+import type { TerminalAccount, TerminalMetrics, TerminalOrder, TerminalPosition } from '../types';
+
+interface Props {
+  account: TerminalAccount | null;
+  metrics: TerminalMetrics;
+  positions: TerminalPosition[];
+  pendingOrders: TerminalOrder[];
+  onOpenMenu: () => void;
+  onOpenNewOrder: (symbol?: string) => void;
+  onOpenChart: (symbol: string) => void;
+  onClosePosition: (positionId: number, volume?: number) => Promise<void>;
+  onModifyPosition: (positionId: number, sl: number | null, tp: number | null) => Promise<void>;
+  onCancelOrder: (orderId: number) => Promise<void>;
+}
+
+function DottedRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline gap-2 text-[12px]">
+      <span className="text-slate-400 shrink-0">{label}</span>
+      <span className="flex-1 border-b border-dotted border-[#232A38] -translate-y-0.5" />
+      <span className="terminal-mono font-semibold text-white shrink-0">{value}</span>
+    </div>
+  );
+}
+
+export const TradeScreen: React.FC<Props> = ({
+  account,
+  metrics,
+  positions,
+  pendingOrders,
+  onOpenMenu,
+  onOpenNewOrder,
+  onOpenChart,
+  onClosePosition,
+  onModifyPosition,
+  onCancelOrder,
+}) => {
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [modPos, setModPos] = useState<TerminalPosition | null>(null);
+  const [slInput, setSlInput] = useState('');
+  const [tpInput, setTpInput] = useState('');
+  const [closePos, setClosePos] = useState<TerminalPosition | null>(null);
+  const [closeVol, setCloseVol] = useState('');
+
+  const ccy = account?.currency || 'USD';
+  const pnlColor = metrics.floatingPnl >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]';
+
+  const openModify = (p: TerminalPosition) => {
+    setModPos(p);
+    setSlInput(p.stopLoss ? String(p.stopLoss) : '');
+    setTpInput(p.takeProfit ? String(p.takeProfit) : '');
+  };
+
+  const openClose = (p: TerminalPosition) => {
+    setClosePos(p);
+    setCloseVol(String(p.volume));
+  };
+
+  return (
+    <div className="h-full bg-[#000000] text-white flex flex-col">
+      <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <button type="button" onClick={onOpenMenu} className="p-2 text-slate-300 hover:text-white cursor-pointer">
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <div className="text-[11px] text-slate-400 leading-none">Trade</div>
+            <div className={`text-[15px] font-bold terminal-mono leading-tight ${pnlColor}`}>
+              {metrics.floatingPnl >= 0 ? '' : ''}
+              {metrics.floatingPnl.toFixed(2)} {ccy}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onOpenNewOrder()}
+          className="p-2 text-slate-300 hover:text-white cursor-pointer"
+          title="New order"
+        >
+          <Plus className="w-5 h-5" />
+        </button>
+      </header>
+
+      <div className="flex-1 overflow-y-auto">
+        {/* Account Metrics Summary */}
+        <div className="px-4 py-3 bg-[#080A0F] border-b border-[#1A1F2B] space-y-1.5">
+          <DottedRow label="Balance:" value={metrics.balance.toFixed(2)} />
+          <DottedRow label="Equity:" value={metrics.equity.toFixed(2)} />
+          <DottedRow label="Margin:" value={metrics.margin.toFixed(2)} />
+          <DottedRow label="Free margin:" value={metrics.freeMargin.toFixed(2)} />
+          <DottedRow
+            label="Margin Level (%):"
+            value={metrics.margin > 0 ? metrics.marginLevelPct.toFixed(2) : '—'}
+          />
+          {metrics.credit > 0 && <DottedRow label="Credit:" value={metrics.credit.toFixed(2)} />}
+        </div>
+
+        {/* Open Positions */}
+        {positions.length > 0 && (
+          <div>
+            <div className="px-4 py-1.5 bg-[#0B0D12] border-b border-[#161B26] text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Positions ({positions.length})
+            </div>
+            <div className="divide-y divide-[#141821]">
+              {positions.map((pos) => {
+                const isBuy = pos.side === 'buy';
+                const expanded = expandedId === pos.id;
+                return (
+                  <div key={pos.id} className="bg-[#000000]">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(expanded ? null : pos.id)}
+                      className="w-full px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-[#0D1017] text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-[13px] font-bold text-white">{pos.symbol},</span>
+                          <span className={`text-[12px] font-semibold ${isBuy ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                            {pos.side} {pos.volume}
+                          </span>
+                        </div>
+                        <div className="text-[11px] terminal-mono text-slate-400 mt-0.5">
+                          {pos.openPrice.toFixed(pos.digits)} → {pos.currentPrice.toFixed(pos.digits)}
+                        </div>
+                      </div>
+                      <div className={`text-[14px] font-bold terminal-mono shrink-0 ${pos.profit >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                        {pos.profit.toFixed(2)}
+                      </div>
+                    </button>
+
+                    {expanded && (
+                      <div className="px-4 pb-3 pt-1 bg-[#080A0F] space-y-2.5 border-t border-[#141821]">
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] terminal-mono text-slate-400">
+                          <div>Ticket: <span className="text-slate-200">#{pos.ticketNumber}</span></div>
+                          <div>S/L: <span className="text-slate-200">{pos.stopLoss ? pos.stopLoss.toFixed(pos.digits) : '—'}</span></div>
+                          <div>T/P: <span className="text-slate-200">{pos.takeProfit ? pos.takeProfit.toFixed(pos.digits) : '—'}</span></div>
+                          <div>Margin: <span className="text-slate-200">{pos.margin.toFixed(2)}</span></div>
+                          <div>Swap: <span className="text-slate-200">{pos.swap.toFixed(2)}</span></div>
+                          <div>Comm: <span className="text-slate-200">{pos.commission.toFixed(2)}</span></div>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openClose(pos)}
+                            className="py-1.5 rounded bg-[#EF5350]/20 text-[#EF5350] text-[11px] font-semibold cursor-pointer hover:bg-[#EF5350]/30"
+                          >
+                            Close
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openModify(pos)}
+                            className="py-1.5 rounded bg-[#1A2233] text-slate-200 text-[11px] font-semibold cursor-pointer hover:bg-[#232D42]"
+                          >
+                            Modify
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenChart(pos.symbol)}
+                            className="py-1.5 rounded bg-[#1A2233] text-slate-200 text-[11px] font-semibold cursor-pointer hover:bg-[#232D42]"
+                          >
+                            Chart
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenNewOrder(pos.symbol)}
+                            className="py-1.5 rounded bg-[#2196F3]/20 text-[#2196F3] text-[11px] font-semibold cursor-pointer hover:bg-[#2196F3]/30"
+                          >
+                            Trade
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Pending Orders */}
+        {pendingOrders.length > 0 && (
+          <div>
+            <div className="px-4 py-1.5 bg-[#0B0D12] border-y border-[#161B26] text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Orders ({pendingOrders.length})
+            </div>
+            <div className="divide-y divide-[#141821]">
+              {pendingOrders.map((ord) => (
+                <div key={ord.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-[13px] font-bold text-white">{ord.symbol},</span>
+                      <span className={`text-[11px] font-semibold uppercase ${ord.side === 'buy' ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                        {ord.type.replace(/_/g, ' ')} {ord.volume}
+                      </span>
+                    </div>
+                    <div className="text-[11px] terminal-mono text-slate-400 mt-0.5">
+                      @ {ord.requestedPrice ? ord.requestedPrice.toFixed(ord.digits) : '—'}
+                      {ord.limitPrice ? ` / limit ${ord.limitPrice.toFixed(ord.digits)}` : ''}
+                      {ord.stopLoss ? ` · SL ${ord.stopLoss.toFixed(ord.digits)}` : ''}
+                      {ord.takeProfit ? ` · TP ${ord.takeProfit.toFixed(ord.digits)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelOrder(ord.id)}
+                    className="px-2.5 py-1 rounded bg-[#EF5350]/15 text-[#EF5350] text-[11px] font-semibold cursor-pointer hover:bg-[#EF5350]/25 shrink-0"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {positions.length === 0 && pendingOrders.length === 0 && (
+          <div className="py-16 text-center text-xs text-slate-500">
+            No open positions or pending orders.
+          </div>
+        )}
+      </div>
+
+      {/* Modify SL/TP Modal */}
+      {modPos && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setModPos(null)}>
+          <div className="w-full max-w-xs bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+              <span className="text-sm font-bold">Modify #{modPos.ticketNumber}</span>
+              <button type="button" onClick={() => setModPos(null)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <label className="text-[11px] text-[#EF5350] font-semibold">Stop Loss</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={slInput}
+                  onChange={(e) => setSlInput(e.target.value)}
+                  className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[#26A69A] font-semibold">Take Profit</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={tpInput}
+                  onChange={(e) => setTpInput(e.target.value)}
+                  className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onModifyPosition(modPos.id, slInput ? Number(slInput) : null, tpInput ? Number(tpInput) : null);
+                  setModPos(null);
+                }}
+                className="w-full py-2.5 rounded-lg bg-[#2196F3] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+              >
+                Modify
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Close (Full / Partial) Modal */}
+      {closePos && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setClosePos(null)}>
+          <div className="w-full max-w-xs bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+              <span className="text-sm font-bold">Close {closePos.symbol}</span>
+              <button type="button" onClick={() => setClosePos(null)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="text-xs terminal-mono text-slate-400">
+              {closePos.side.toUpperCase()} {closePos.volume} @ {closePos.openPrice.toFixed(closePos.digits)} · P/L{' '}
+              <span className={closePos.profit >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]'}>
+                {closePos.profit.toFixed(2)} {ccy}
+              </span>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400">Volume to close (max {closePos.volume})</label>
+              <input
+                type="number"
+                step={closePos.volumeStep}
+                min={closePos.volumeStep}
+                max={closePos.volume}
+                value={closeVol}
+                onChange={(e) => setCloseVol(e.target.value)}
+                className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const v = Number(closeVol);
+                await onClosePosition(closePos.id, v > 0 && v < closePos.volume ? v : undefined);
+                setClosePos(null);
+              }}
+              className="w-full py-2.5 rounded-lg bg-[#EF5350] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+            >
+              Close Position
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

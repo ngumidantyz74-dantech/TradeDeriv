@@ -1,0 +1,1016 @@
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { Menu, Crosshair, SlidersHorizontal, Clock, ChevronDown, X, Plus, Trash2, Ruler, ShoppingCart } from 'lucide-react';
+import type { IndicatorConfig, TerminalCandle, TerminalInstrument, TerminalOrder, TerminalPosition, TerminalQuote } from '../types';
+import type { Mt5OrderType } from '../utils/mt5Math';
+import { computeBollingerBands, computeEMA, computeMACD, computeRSI, computeSMA, getCandleCloses } from '../indicators';
+
+interface Props {
+  symbol: string;
+  timeframe: string;
+  instruments: TerminalInstrument[];
+  watchlist: string[];
+  quotes: Record<string, TerminalQuote>;
+  candles: TerminalCandle[];
+  positions: TerminalPosition[];
+  pendingOrders: TerminalOrder[];
+  indicators: IndicatorConfig[];
+  defaultLot: number;
+  onOpenMenu: () => void;
+  onChangeSymbol: (symbol: string) => void;
+  onChangeTimeframe: (tf: string) => void;
+  onUpdateIndicators: (indicators: IndicatorConfig[]) => void;
+  onQuickOrder: (params: {
+    symbol: string;
+    side: 'buy' | 'sell';
+    type: Mt5OrderType;
+    volume: number;
+    price?: number | null;
+    limitPrice?: number | null;
+    stopLoss?: number | null;
+    takeProfit?: number | null;
+  }) => Promise<void>;
+  onOpenOrderModal: (symbol: string) => void;
+}
+
+const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'];
+
+function tfToSec(tf: string): number {
+  const map: Record<string, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800, MN: 2592000 };
+  return map[tf] || 300;
+}
+
+function formatCountdown(tf: string): string {
+  const sec = tfToSec(tf);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rem = sec - (nowSec % sec);
+  const h = Math.floor(rem / 3600);
+  const m = Math.floor((rem % 3600) / 60);
+  const s = rem % 60;
+  if (h > 0) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export const ChartsScreen: React.FC<Props> = ({
+  symbol,
+  timeframe,
+  instruments,
+  watchlist,
+  quotes,
+  candles,
+  positions,
+  pendingOrders,
+  indicators,
+  defaultLot,
+  onOpenMenu,
+  onChangeSymbol,
+  onChangeTimeframe,
+  onUpdateIndicators,
+  onQuickOrder,
+  onOpenOrderModal,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [symDropOpen, setSymDropOpen] = useState(false);
+  const [tfOpen, setTfOpen] = useState(false);
+  const [indOpen, setIndOpen] = useState(false);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [crosshairMode, setCrosshairMode] = useState(false);
+  const [rulerMode, setRulerMode] = useState(false);
+  const [lot, setLot] = useState<string>(String(defaultLot));
+  const [flashSide, setFlashSide] = useState<'buy' | 'sell' | null>(null);
+  const [countdown, setCountdown] = useState(formatCountdown(timeframe));
+
+  // Order-on-chart dock state (all 7 types)
+  const [dockType, setDockType] = useState<Mt5OrderType>('buy_limit');
+  const [dockPrice, setDockPrice] = useState('');
+  const [dockLimitPrice, setDockLimitPrice] = useState('');
+  const [dockSL, setDockSL] = useState('');
+  const [dockTP, setDockTP] = useState('');
+  const [dockError, setDockError] = useState<string | null>(null);
+
+  // Viewport pan/zoom & pointer refs
+  const viewRef = useRef({ visibleCount: 80, offset: 0 });
+  const pointerRef = useRef<{
+    active: boolean;
+    x: number;
+    y: number;
+    dragStartX: number;
+    dragStartOffset: number;
+    rulerStart: { idx: number; price: number } | null;
+    rulerEnd: { idx: number; price: number } | null;
+  }>({ active: false, x: 0, y: 0, dragStartX: 0, dragStartOffset: 0, rulerStart: null, rulerEnd: null });
+
+  const inst = useMemo(() => instruments.find((i) => i.symbol === symbol), [instruments, symbol]);
+  const quote = quotes[symbol];
+  const digits = quote?.digits ?? inst?.digits ?? 2;
+  const step = inst?.volumeStep ?? 0.01;
+  const minVol = inst?.minVolume ?? 0.01;
+
+  useEffect(() => {
+    setLot(String(Math.max(minVol, defaultLot)));
+  }, [symbol, defaultLot, minVol]);
+
+  useEffect(() => {
+    const id = setInterval(() => setCountdown(formatCountdown(timeframe)), 1000);
+    return () => clearInterval(id);
+  }, [timeframe]);
+
+  // Keep candle preview price populated when dock opens
+  useEffect(() => {
+    if (dockOpen && quote && !dockPrice) {
+      const offset = (inst?.tickSize || 0.01) * 50;
+      const suggested = dockType.startsWith('buy') ? quote.ask - offset : quote.bid + offset;
+      setDockPrice(suggested.toFixed(digits));
+      if (dockType.includes('stop_limit')) {
+        setDockLimitPrice((suggested + (dockType.startsWith('buy') ? -offset * 0.5 : offset * 0.5)).toFixed(digits));
+      }
+    }
+  }, [dockOpen, dockType, quote, inst, digits, dockPrice]);
+
+  // Live candle overlay combining historical candles + live tick
+  const displayCandles = useMemo(() => {
+    if (candles.length === 0 && !quote) return [];
+    const list = candles.map((c) => ({ ...c }));
+    if (quote) {
+      const bucketSec = tfToSec(timeframe);
+      const qBucket = Math.floor(quote.timestamp / 1000 / bucketSec) * bucketSec;
+      const last = list[list.length - 1];
+      if (!last || qBucket > last.time) {
+        list.push({
+          time: qBucket,
+          open: quote.bid,
+          high: quote.bid,
+          low: quote.bid,
+          close: quote.bid,
+          volume: 1,
+        });
+      } else {
+        last.close = quote.bid;
+        if (quote.bid > last.high) last.high = quote.bid;
+        if (quote.bid < last.low) last.low = quote.bid;
+      }
+    }
+    return list;
+  }, [candles, quote, timeframe]);
+
+  const symbolPositions = useMemo(
+    () => positions.filter((p) => p.symbol === symbol),
+    [positions, symbol]
+  );
+  const symbolPending = useMemo(
+    () => pendingOrders.filter((o) => o.symbol === symbol),
+    [pendingOrders, symbol]
+  );
+
+  // Canvas 2D DPR-aware render loop
+  const drawChart = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
+    const rect = container.getBoundingClientRect();
+    const w = Math.max(100, Math.floor(rect.width));
+    const h = Math.max(120, Math.floor(rect.height));
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Background AMOLED black
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    const hasSubPane = indicators.some((ind) => ind.type === 'RSI' || ind.type === 'MACD');
+    const axisW = 68;
+    const timeAxisH = 24;
+    const subPaneH = hasSubPane ? Math.min(110, Math.floor(h * 0.24)) : 0;
+    const plotW = Math.max(40, w - axisW);
+    const plotH = Math.max(60, h - timeAxisH - subPaneH);
+    const subTop = plotH;
+
+    // Empty state
+    if (displayCandles.length === 0) {
+      ctx.fillStyle = '#64748B';
+      ctx.font = '12px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Waiting for live market candles...', plotW / 2, plotH / 2);
+      ctx.restore();
+      return;
+    }
+
+    const total = displayCandles.length;
+    const visCount = Math.max(15, Math.min(180, viewRef.current.visibleCount));
+    const maxOffset = Math.max(0, total - visCount);
+    const offset = Math.max(0, Math.min(maxOffset, viewRef.current.offset));
+    viewRef.current.offset = offset;
+
+    const endIdx = total - offset;
+    const startIdx = Math.max(0, endIdx - visCount);
+    const slice = displayCandles.slice(startIdx, endIdx);
+
+    // Compute min/max price
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (const c of slice) {
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+    }
+    if (quote) {
+      minP = Math.min(minP, quote.bid);
+      maxP = Math.max(maxP, quote.ask);
+    }
+    if (dockOpen && dockPrice && Number(dockPrice) > 0) {
+      const dp = Number(dockPrice);
+      minP = Math.min(minP, dp);
+      maxP = Math.max(maxP, dp);
+    }
+    for (const p of symbolPositions) {
+      minP = Math.min(minP, p.openPrice);
+      maxP = Math.max(maxP, p.openPrice);
+      if (p.stopLoss) { minP = Math.min(minP, p.stopLoss); maxP = Math.max(maxP, p.stopLoss); }
+      if (p.takeProfit) { minP = Math.min(minP, p.takeProfit); maxP = Math.max(maxP, p.takeProfit); }
+    }
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+      const base = minP && Number.isFinite(minP) ? minP : 100;
+      minP = base - 1;
+      maxP = base + 1;
+    }
+    const pad = (maxP - minP) * 0.1;
+    minP -= pad;
+    maxP += pad;
+
+    const priceToY = (p: number) => plotH - ((p - minP) / (maxP - minP)) * plotH;
+    const yToPrice = (y: number) => maxP - (y / plotH) * (maxP - minP);
+    const candleSlot = plotW / Math.max(1, slice.length + 4);
+    const idxToX = (localIdx: number) => (localIdx + 0.5) * candleSlot;
+
+    // Grid lines
+    ctx.strokeStyle = '#141821';
+    ctx.lineWidth = 1;
+    const gridRows = 6;
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#6B7280';
+    ctx.textAlign = 'left';
+    for (let i = 1; i < gridRows; i++) {
+      const y = Math.round((plotH / gridRows) * i) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotW, y);
+      ctx.stroke();
+      const priceVal = yToPrice(y);
+      ctx.fillText(priceVal.toFixed(digits), plotW + 6, y + 3);
+    }
+
+    // Time grid
+    const timeStep = Math.max(1, Math.floor(slice.length / 5));
+    ctx.textAlign = 'center';
+    for (let i = 0; i < slice.length; i += timeStep) {
+      const x = Math.round(idxToX(i)) + 0.5;
+      ctx.strokeStyle = '#10141C';
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, plotH + subPaneH);
+      ctx.stroke();
+      const d = new Date(slice[i].time * 1000);
+      const label =
+        timeframe === 'D1' || timeframe === 'W1' || timeframe === 'MN'
+          ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+          : d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
+      ctx.fillStyle = '#6B7280';
+      ctx.fillText(label, x, h - 7);
+    }
+
+    // Candlesticks
+    const bodyW = Math.max(2, Math.min(12, candleSlot * 0.66));
+    slice.forEach((c, i) => {
+      const x = idxToX(i);
+      const yOpen = priceToY(c.open);
+      const yClose = priceToY(c.close);
+      const yHigh = priceToY(c.high);
+      const yLow = priceToY(c.low);
+      const bullish = c.close >= c.open;
+      const color = bullish ? '#26A69A' : '#EF5350';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, yHigh);
+      ctx.lineTo(Math.round(x) + 0.5, yLow);
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      const top = Math.min(yOpen, yClose);
+      const bh = Math.max(1.5, Math.abs(yClose - yOpen));
+      ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
+    });
+
+    // Overlay Indicators (SMA, EMA, BB)
+    const allCloses = getCandleCloses(displayCandles);
+    for (const ind of indicators) {
+      if (ind.type === 'SMA' || ind.type === 'EMA') {
+        const series = ind.type === 'SMA' ? computeSMA(allCloses, ind.period) : computeEMA(allCloses, ind.period);
+        ctx.strokeStyle = ind.color || '#2196F3';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < slice.length; i++) {
+          const val = series[startIdx + i];
+          if (val === null || val === undefined) continue;
+          const x = idxToX(i);
+          const y = priceToY(val);
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      } else if (ind.type === 'BB') {
+        const bb = computeBollingerBands(allCloses, ind.period, ind.stdDev || 2);
+        const drawLine = (arr: Array<number | null>, color: string) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < slice.length; i++) {
+            const val = arr[startIdx + i];
+            if (val === null || val === undefined) continue;
+            const x = idxToX(i);
+            const y = priceToY(val);
+            if (!started) { ctx.moveTo(x, y); started = true; }
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        };
+        drawLine(bb.upper, '#7E57C2');
+        drawLine(bb.middle, '#9575CD');
+        drawLine(bb.lower, '#7E57C2');
+      }
+    }
+
+    // Open Positions horizontal lines
+    for (const pos of symbolPositions) {
+      const y = priceToY(pos.openPrice);
+      const color = pos.side === 'buy' ? '#2196F3' : '#EF5350';
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotW, y);
+      ctx.stroke();
+      ctx.restore();
+
+      const label = `${pos.side.toUpperCase()} ${pos.volume}  ${pos.profit >= 0 ? '+' : ''}${pos.profit.toFixed(2)}`;
+      ctx.fillStyle = color;
+      ctx.fillRect(6, y - 9, Math.min(148, label.length * 6.5 + 12), 16);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(label, 12, y + 2);
+
+      if (pos.stopLoss) {
+        const sly = priceToY(pos.stopLoss);
+        ctx.save(); ctx.setLineDash([2, 3]); ctx.strokeStyle = '#EF5350';
+        ctx.beginPath(); ctx.moveTo(0, sly); ctx.lineTo(plotW, sly); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = '#EF5350'; ctx.font = 'bold 9px "JetBrains Mono", monospace';
+        ctx.fillText('SL', 6, sly - 3);
+      }
+      if (pos.takeProfit) {
+        const tpy = priceToY(pos.takeProfit);
+        ctx.save(); ctx.setLineDash([2, 3]); ctx.strokeStyle = '#26A69A';
+        ctx.beginPath(); ctx.moveTo(0, tpy); ctx.lineTo(plotW, tpy); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = '#26A69A'; ctx.font = 'bold 9px "JetBrains Mono", monospace';
+        ctx.fillText('TP', 6, tpy - 3);
+      }
+    }
+
+    // Existing pending orders lines
+    for (const ord of symbolPending) {
+      if (!ord.requestedPrice) continue;
+      const y = priceToY(ord.requestedPrice);
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#FFB74D';
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.restore();
+      ctx.fillStyle = '#FFB74D';
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${ord.type.replace(/_/g, ' ').toUpperCase()} ${ord.volume}`, 6, y - 3);
+    }
+
+    // Order-on-chart preview dashed lines
+    if (dockOpen) {
+      const drawPreview = (priceStr: string, label: string, color: string) => {
+        const p = Number(priceStr);
+        if (!Number.isFinite(p) || p <= 0) return;
+        const y = priceToY(p);
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = color;
+        ctx.fillRect(plotW, y - 9, axisW, 18);
+        ctx.fillStyle = '#000000';
+        ctx.font = 'bold 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(p.toFixed(digits), plotW + 4, y + 3);
+        ctx.fillStyle = color;
+        ctx.fillText(label, 8, y - 4);
+      };
+      drawPreview(dockPrice, dockType.replace(/_/g, ' ').toUpperCase(), dockType.startsWith('buy') ? '#2196F3' : '#EF5350');
+      if (dockType.includes('stop_limit')) drawPreview(dockLimitPrice, 'LIMIT', '#FFA726');
+      drawPreview(dockSL, 'SL', '#EF5350');
+      drawPreview(dockTP, 'TP', '#26A69A');
+    }
+
+    // Live Ask & Bid lines + Teal Countdown Pill
+    if (quote) {
+      const askY = priceToY(quote.ask);
+      const bidY = priceToY(quote.bid);
+      ctx.strokeStyle = '#EF5350';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath(); ctx.moveTo(0, askY); ctx.lineTo(plotW, askY); ctx.stroke();
+
+      ctx.strokeStyle = '#26A69A';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.moveTo(0, bidY); ctx.lineTo(plotW, bidY); ctx.stroke();
+
+      // Right axis Bid pill + candle countdown
+      ctx.fillStyle = '#26A69A';
+      ctx.fillRect(plotW, bidY - 11, axisW, 30);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(quote.bid.toFixed(digits), plotW + 4, bidY + 1);
+      ctx.font = '9px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#E0F2F1';
+      ctx.fillText(countdown, plotW + 4, bidY + 13);
+    }
+
+    // Sub-pane (RSI or MACD)
+    if (hasSubPane) {
+      ctx.fillStyle = '#05070B';
+      ctx.fillRect(0, subTop, plotW, subPaneH);
+      ctx.strokeStyle = '#1E2433';
+      ctx.beginPath(); ctx.moveTo(0, subTop + 0.5); ctx.lineTo(w, subTop + 0.5); ctx.stroke();
+
+      const rsiInd = indicators.find((i) => i.type === 'RSI');
+      const macdInd = indicators.find((i) => i.type === 'MACD');
+      if (rsiInd) {
+        const rsi = computeRSI(allCloses, rsiInd.period || 14);
+        const rY = (v: number) => subTop + 14 + (1 - v / 100) * (subPaneH - 22);
+        [30, 70].forEach((lvl) => {
+          ctx.save(); ctx.setLineDash([3, 3]); ctx.strokeStyle = '#283142';
+          ctx.beginPath(); ctx.moveTo(0, rY(lvl)); ctx.lineTo(plotW, rY(lvl)); ctx.stroke(); ctx.restore();
+          ctx.fillStyle = '#6B7280'; ctx.font = '9px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+          ctx.fillText(String(lvl), plotW + 6, rY(lvl) + 3);
+        });
+        ctx.strokeStyle = rsiInd.color || '#29B6F6';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        let s = false;
+        for (let i = 0; i < slice.length; i++) {
+          const val = rsi[startIdx + i];
+          if (val === null) continue;
+          const x = idxToX(i);
+          const y = rY(val);
+          if (!s) { ctx.moveTo(x, y); s = true; } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        const latest = rsi[endIdx - 1];
+        ctx.fillStyle = '#94A3B8'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(`RSI(${rsiInd.period || 14}) ${latest !== null && latest !== undefined ? latest.toFixed(2) : '—'}`, 6, subTop + 12);
+      } else if (macdInd) {
+        const macd = computeMACD(allCloses, macdInd.fast || 12, macdInd.slow || 26, macdInd.signal || 9);
+        let maxAbs = 0.0001;
+        for (let i = 0; i < slice.length; i++) {
+          const m = Math.abs(macd.macd[startIdx + i] || 0);
+          const hVal = Math.abs(macd.histogram[startIdx + i] || 0);
+          if (m > maxAbs) maxAbs = m;
+          if (hVal > maxAbs) maxAbs = hVal;
+        }
+        const mY = (v: number) => subTop + subPaneH / 2 - (v / (maxAbs * 1.15)) * (subPaneH * 0.42);
+        for (let i = 0; i < slice.length; i++) {
+          const hv = macd.histogram[startIdx + i];
+          if (hv === null) continue;
+          const x = idxToX(i);
+          const y = mY(hv);
+          const zeroY = mY(0);
+          ctx.fillStyle = hv >= 0 ? '#26A69A66' : '#EF535066';
+          ctx.fillRect(x - bodyW / 3, Math.min(y, zeroY), Math.max(1.5, bodyW * 0.66), Math.abs(y - zeroY));
+        }
+        const drawM = (arr: Array<number | null>, color: string) => {
+          ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath(); let s = false;
+          for (let i = 0; i < slice.length; i++) {
+            const v = arr[startIdx + i]; if (v === null) continue;
+            const x = idxToX(i), y = mY(v);
+            if (!s) { ctx.moveTo(x, y); s = true; } else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        };
+        drawM(macd.macd, '#2196F3');
+        drawM(macd.signal, '#EF5350');
+        ctx.fillStyle = '#94A3B8'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(`MACD(${macdInd.fast || 12},${macdInd.slow || 26},${macdInd.signal || 9})`, 6, subTop + 12);
+      }
+    }
+
+    // Borders
+    ctx.strokeStyle = '#1A1F2B';
+    ctx.beginPath(); ctx.moveTo(plotW + 0.5, 0); ctx.lineTo(plotW + 0.5, h - timeAxisH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, h - timeAxisH + 0.5); ctx.lineTo(w, h - timeAxisH + 0.5); ctx.stroke();
+
+    // Crosshair + A->B Ruler
+    if (crosshairMode && pointerRef.current.active) {
+      const cx = Math.max(0, Math.min(plotW, pointerRef.current.x));
+      const cy = Math.max(0, Math.min(plotH, pointerRef.current.y));
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, plotH + subPaneH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(plotW, cy); ctx.stroke();
+      ctx.restore();
+
+      const priceAtY = yToPrice(cy);
+      ctx.fillStyle = '#2563EB';
+      ctx.fillRect(plotW, cy - 9, axisW, 18);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(priceAtY.toFixed(digits), plotW + 4, cy + 3);
+
+      const barIdx = Math.max(0, Math.min(slice.length - 1, Math.floor(cx / candleSlot)));
+      const bar = slice[barIdx];
+      if (bar) {
+        const ts = new Date(bar.time * 1000).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
+        ctx.fillStyle = '#2563EB';
+        ctx.fillRect(cx - 28, h - timeAxisH + 2, 56, 18);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.fillText(ts, cx, h - 9);
+      }
+
+      // Ruler A->B
+      if (rulerMode && pointerRef.current.rulerStart && pointerRef.current.rulerEnd) {
+        const a = pointerRef.current.rulerStart;
+        const b = pointerRef.current.rulerEnd;
+        const ax = idxToX(a.idx - startIdx);
+        const ay = priceToY(a.price);
+        const bx = idxToX(b.idx - startIdx);
+        const by = priceToY(b.price);
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        const bars = Math.abs(b.idx - a.idx);
+        const diff = b.price - a.price;
+        const pts = Math.round(diff * Math.pow(10, digits));
+        const label = `${bars} bars / ${pts >= 0 ? '+' : ''}${pts} pts (${diff >= 0 ? '+' : ''}${diff.toFixed(digits)})`;
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(Math.min(plotW - 190, Math.max(8, bx + 8)), Math.max(8, by - 22), 185, 18);
+        ctx.fillStyle = '#FACC15';
+        ctx.textAlign = 'left';
+        ctx.fillText(label, Math.min(plotW - 184, Math.max(14, bx + 14)), Math.max(20, by - 10));
+      }
+    }
+
+    ctx.restore();
+  }, [displayCandles, quote, digits, indicators, symbolPositions, symbolPending, crosshairMode, rulerMode, dockOpen, dockPrice, dockLimitPrice, dockSL, dockTP, dockType, timeframe, countdown]);
+
+  useEffect(() => {
+    let raf = 0;
+    const render = () => {
+      drawChart();
+    };
+    raf = requestAnimationFrame(render);
+    const onResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(render);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [drawChart]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    pointerRef.current.active = true;
+    pointerRef.current.x = x;
+    pointerRef.current.y = y;
+    pointerRef.current.dragStartX = x;
+    pointerRef.current.dragStartOffset = viewRef.current.offset;
+    if (crosshairMode && rulerMode && displayCandles.length > 0) {
+      const plotW = Math.max(40, rect.width - 68);
+      const visCount = Math.min(viewRef.current.visibleCount, displayCandles.length);
+      const slot = plotW / Math.max(1, visCount + 4);
+      const startIdx = Math.max(0, displayCandles.length - viewRef.current.offset - visCount);
+      const idx = startIdx + Math.max(0, Math.floor(x / slot));
+      pointerRef.current.rulerStart = { idx, price: quote?.bid || displayCandles[displayCandles.length - 1].close };
+      pointerRef.current.rulerEnd = pointerRef.current.rulerStart;
+    }
+    drawChart();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    pointerRef.current.x = x;
+    pointerRef.current.y = y;
+    if (crosshairMode) {
+      pointerRef.current.active = true;
+      if (rulerMode && e.buttons === 1 && pointerRef.current.rulerStart) {
+        const plotW = Math.max(40, rect.width - 68);
+        const visCount = Math.min(viewRef.current.visibleCount, displayCandles.length);
+        const slot = plotW / Math.max(1, visCount + 4);
+        const startIdx = Math.max(0, displayCandles.length - viewRef.current.offset - visCount);
+        const idx = startIdx + Math.max(0, Math.floor(x / slot));
+        pointerRef.current.rulerEnd = { idx, price: displayCandles[Math.min(displayCandles.length - 1, idx)]?.close ?? quote?.bid ?? 0 };
+      }
+      drawChart();
+    } else if (e.buttons === 1) {
+      const dx = x - pointerRef.current.dragStartX;
+      const barsShift = Math.round(dx / 8);
+      viewRef.current.offset = Math.max(0, pointerRef.current.dragStartOffset + barsShift);
+      drawChart();
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    const delta = e.deltaY > 0 ? 8 : -8;
+    viewRef.current.visibleCount = Math.max(20, Math.min(180, viewRef.current.visibleCount + delta));
+    drawChart();
+  };
+
+  const adjustLot = (delta: number) => {
+    const cur = Number(lot) || minVol;
+    const next = Math.max(minVol, Number((cur + delta).toFixed(6)));
+    setLot(String(next));
+  };
+
+  const handleInstantClick = async (side: 'buy' | 'sell') => {
+    setFlashSide(side);
+    setTimeout(() => setFlashSide(null), 220);
+    try {
+      await onQuickOrder({ symbol, side, type: 'market', volume: Number(lot) || minVol });
+    } catch {
+      // toast handled upstream
+    }
+  };
+
+  const submitDockOrder = async () => {
+    setDockError(null);
+    const side: 'buy' | 'sell' = dockType.startsWith('sell') ? 'sell' : 'buy';
+    try {
+      await onQuickOrder({
+        symbol,
+        side,
+        type: dockType,
+        volume: Number(lot) || minVol,
+        price: dockType === 'market' ? null : Number(dockPrice),
+        limitPrice: dockType.includes('stop_limit') ? Number(dockLimitPrice) : null,
+        stopLoss: dockSL ? Number(dockSL) : null,
+        takeProfit: dockTP ? Number(dockTP) : null,
+      });
+      setDockOpen(false);
+    } catch (err: any) {
+      setDockError(err?.message || 'Failed to place order');
+    }
+  };
+
+  const addIndicator = (type: IndicatorConfig['type']) => {
+    const colors: Record<IndicatorConfig['type'], string> = {
+      SMA: '#FACC15',
+      EMA: '#2196F3',
+      BB: '#9575CD',
+      RSI: '#29B6F6',
+      MACD: '#26A69A',
+    };
+    const next: IndicatorConfig = {
+      id: `${type}-${Date.now()}`,
+      type,
+      period: type === 'RSI' ? 14 : type === 'BB' ? 20 : 14,
+      color: colors[type],
+      stdDev: 2,
+      fast: 12,
+      slow: 26,
+      signal: 9,
+    };
+    onUpdateIndicators([...indicators, next]);
+  };
+
+  return (
+    <div className="h-full bg-[#000000] text-white flex flex-col">
+      {/* Top Toolbar */}
+      <header className="h-12 bg-[#0B0D12] border-b border-[#1A1F2B] px-2 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={onOpenMenu} className="p-2 text-slate-300 hover:text-white cursor-pointer">
+            <Menu className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSymDropOpen((v) => !v)}
+            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#151A24] text-sm font-bold cursor-pointer"
+          >
+            <span className="truncate max-w-[130px]">{symbol}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTfOpen((v) => !v)}
+            className="px-1.5 py-1 rounded bg-[#141925] text-[11px] font-bold text-[#2196F3] cursor-pointer"
+          >
+            {timeframe}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setCrosshairMode((v) => !v);
+              if (crosshairMode) setRulerMode(false);
+            }}
+            className={`p-2 rounded cursor-pointer ${crosshairMode ? 'text-[#2196F3] bg-[#2196F3]/10' : 'text-slate-300 hover:text-white'}`}
+            title="Crosshair"
+          >
+            <Crosshair className="w-4 h-4" />
+          </button>
+          {crosshairMode && (
+            <button
+              type="button"
+              onClick={() => setRulerMode((v) => !v)}
+              className={`p-2 rounded cursor-pointer ${rulerMode ? 'text-[#FACC15] bg-[#FACC15]/10' : 'text-slate-300 hover:text-white'}`}
+              title="A→B Ruler"
+            >
+              <Ruler className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIndOpen(true)}
+            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            title="Indicators"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDockOpen((v) => !v)}
+            className={`p-2 rounded cursor-pointer ${dockOpen ? 'text-[#26A69A] bg-[#26A69A]/10' : 'text-slate-300 hover:text-white'}`}
+            title="Order on Chart"
+          >
+            <Clock className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenOrderModal(symbol)}
+            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            title="New Order"
+          >
+            <ShoppingCart className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* One-Click Execution Bar */}
+      <div className="h-11 bg-[#080A0F] border-b border-[#1A1F2B] px-2 flex items-center justify-between gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => handleInstantClick('sell')}
+          className={`flex-1 h-8 rounded flex items-center justify-between px-2.5 text-white transition-colors cursor-pointer ${
+            flashSide === 'sell' ? 'bg-[#C62828]' : 'bg-[#EF5350]/90 hover:bg-[#EF5350]'
+          }`}
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider">SELL</span>
+          <span className="text-xs font-bold terminal-mono">{quote ? quote.bid.toFixed(digits) : '—'}</span>
+        </button>
+
+        <div className="flex items-center bg-[#12161F] border border-[#1E2433] rounded h-8 px-1">
+          <button type="button" onClick={() => adjustLot(-step)} className="px-1.5 text-slate-300 hover:text-white font-bold cursor-pointer">
+            −
+          </button>
+          <input
+            type="number"
+            step={step}
+            min={minVol}
+            value={lot}
+            onChange={(e) => setLot(e.target.value)}
+            className="w-14 text-center bg-transparent text-xs terminal-mono text-white outline-none"
+          />
+          <button type="button" onClick={() => adjustLot(step)} className="px-1.5 text-slate-300 hover:text-white font-bold cursor-pointer">
+            +
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => handleInstantClick('buy')}
+          className={`flex-1 h-8 rounded flex items-center justify-between px-2.5 text-white transition-colors cursor-pointer ${
+            flashSide === 'buy' ? 'bg-[#1565C0]' : 'bg-[#2196F3]/90 hover:bg-[#2196F3]'
+          }`}
+        >
+          <span className="text-xs font-bold terminal-mono">{quote ? quote.ask.toFixed(digits) : '—'}</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider">BUY</span>
+        </button>
+      </div>
+
+      {/* Main Canvas Chart Area */}
+      <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden bg-[#000000]">
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onWheel={handleWheel}
+          className="w-full h-full block touch-none select-none cursor-crosshair"
+        />
+
+        {/* Quick Symbol Dropdown */}
+        {symDropOpen && (
+          <div className="absolute top-2 left-2 z-30 w-56 max-h-64 overflow-y-auto bg-[#0B0D12] border border-[#1E2433] rounded-xl shadow-2xl divide-y divide-[#151A24]">
+            {(watchlist.length ? watchlist : instruments.map((i) => i.symbol)).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  onChangeSymbol(s);
+                  setSymDropOpen(false);
+                }}
+                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between cursor-pointer hover:bg-[#141925] ${
+                  s === symbol ? 'text-[#2196F3] font-bold' : 'text-slate-200'
+                }`}
+              >
+                <span className="truncate">{s}</span>
+                <span className="terminal-mono text-[10px] text-slate-400">
+                  {quotes[s] ? quotes[s].bid.toFixed(quotes[s].digits) : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Floating Timeframe Selector */}
+        {tfOpen && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 bg-[#0B0D12] border border-[#1E2433] rounded-full px-2 py-1.5 flex items-center gap-1 shadow-2xl">
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => {
+                  onChangeTimeframe(tf);
+                  setTfOpen(false);
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
+                  tf === timeframe ? 'bg-[#2196F3] text-white' : 'text-slate-300 hover:bg-[#161C28]'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Order-on-Chart Dock (All 7 order types) */}
+      {dockOpen && (
+        <div className="bg-[#0B0D12] border-t border-[#1A1F2B] p-3 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <select
+              value={dockType}
+              onChange={(e) => setDockType(e.target.value as Mt5OrderType)}
+              className="flex-1 px-2.5 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs text-white outline-none"
+            >
+              <option value="buy_limit">Buy Limit</option>
+              <option value="sell_limit">Sell Limit</option>
+              <option value="buy_stop">Buy Stop</option>
+              <option value="sell_stop">Sell Stop</option>
+              <option value="buy_stop_limit">Buy Stop Limit</option>
+              <option value="sell_stop_limit">Sell Stop Limit</option>
+              <option value="market">Market Execution</option>
+            </select>
+            <button type="button" onClick={() => setDockOpen(false)} className="p-1 text-slate-400 hover:text-white cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {dockType !== 'market' && (
+              <input
+                type="number"
+                step="any"
+                value={dockPrice}
+                onChange={(e) => setDockPrice(e.target.value)}
+                placeholder="Price"
+                className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs terminal-mono text-white outline-none"
+              />
+            )}
+            {dockType.includes('stop_limit') && (
+              <input
+                type="number"
+                step="any"
+                value={dockLimitPrice}
+                onChange={(e) => setDockLimitPrice(e.target.value)}
+                placeholder="Stop Limit"
+                className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs terminal-mono text-white outline-none"
+              />
+            )}
+            <input
+              type="number"
+              step="any"
+              value={dockSL}
+              onChange={(e) => setDockSL(e.target.value)}
+              placeholder="Stop Loss"
+              className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#EF5350]/40 text-xs terminal-mono text-white outline-none"
+            />
+            <input
+              type="number"
+              step="any"
+              value={dockTP}
+              onChange={(e) => setDockTP(e.target.value)}
+              placeholder="Take Profit"
+              className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#26A69A]/40 text-xs terminal-mono text-white outline-none"
+            />
+          </div>
+          {dockError && <div className="text-[11px] text-[#EF5350]">{dockError}</div>}
+          <button
+            type="button"
+            onClick={submitDockOrder}
+            className="w-full py-2 rounded bg-[#2196F3] hover:bg-[#1E88E5] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+          >
+            Place {dockType.replace(/_/g, ' ')} ({lot} lot)
+          </button>
+        </div>
+      )}
+
+      {/* Indicators Modal */}
+      {indOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setIndOpen(false)}>
+          <div className="w-full max-w-sm bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+              <span className="text-sm font-bold">Indicators</span>
+              <button type="button" onClick={() => setIndOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(['SMA', 'EMA', 'BB', 'RSI', 'MACD'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => addIndicator(t)}
+                  className="px-3 py-1.5 rounded-lg bg-[#141925] hover:bg-[#1D2536] border border-[#263044] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#2196F3]" /> {t}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {indicators.map((ind) => (
+                <div key={ind.id} className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#080A0F] border border-[#1A1F2B] text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: ind.color }} />
+                    <span className="font-semibold">{ind.type}</span>
+                    {ind.type !== 'MACD' && (
+                      <input
+                        type="number"
+                        min={2}
+                        max={200}
+                        value={ind.period}
+                        onChange={(e) => {
+                          const p = Math.max(2, Number(e.target.value) || 14);
+                          onUpdateIndicators(indicators.map((x) => (x.id === ind.id ? { ...x, period: p } : x)));
+                        }}
+                        className="w-12 px-1.5 py-0.5 rounded bg-[#141925] text-center terminal-mono text-white outline-none"
+                      />
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateIndicators(indicators.filter((x) => x.id !== ind.id))}
+                    className="text-slate-400 hover:text-[#EF5350] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+              {indicators.length === 0 && (
+                <div className="text-xs text-slate-500 text-center py-4">No active indicators. Tap one above to add.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

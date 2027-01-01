@@ -37,6 +37,7 @@ import { invalidateBotStrategiesCache } from './orders.ts';
 import adminRbacDevicesRouter from './admin-rbac-devices.ts';
 import adminQuantumRouter from './admin-quantum.ts';
 import adminMt5Router from './admin-mt5.ts';
+import adminTerminalRouter from './admin-terminal.ts';
 import { parseBoundedInt, parsePositiveIntId, isSafeHttpUrl, isSafeDerivWssUrl, EMAIL_RE } from '../validation.ts';
 import {
   getEffectiveBridgeConfig,
@@ -85,6 +86,7 @@ router.use((_req, res, next) => {
 router.use(adminRbacDevicesRouter);
 router.use(adminQuantumRouter);
 router.use(adminMt5Router);
+router.use(adminTerminalRouter);
 
 const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_USER_ROLES = new Set(['user', 'trader', 'admin', 'owner']);

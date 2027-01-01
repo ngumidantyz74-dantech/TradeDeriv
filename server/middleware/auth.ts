@@ -48,6 +48,18 @@ export const ADMIN_SESSION_COOKIE = 'td_admin_session';
 export const USER_SESSION_COOKIE = 'td_user_session';
 export const QUANTUM_SESSION_COOKIE = 'td_quantum_session';
 export const MT5_SESSION_COOKIE = 'td_mt5_session';
+export const TERMINAL_SESSION_COOKIE = 'td_terminal_session';
+
+export function resolveSharedCookieDomain(req?: Request): string | undefined {
+  if (!req || !isSecureTransport(req)) return undefined;
+  const validated = resolveValidatedRequestHost(req);
+  if (!validated.valid || !validated.host) return undefined;
+  const h = validated.host.toLowerCase();
+  if (h === 'dqianalyser.site' || h.endsWith('.dqianalyser.site')) {
+    return '.dqianalyser.site';
+  }
+  return undefined;
+}
 
 export function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -84,14 +96,16 @@ export function usesPartitionedCrossSiteCookie(req?: Request): boolean {
   return Boolean(validated.valid && validated.host && isAiStudioPreviewHost(validated.host));
 }
 
-function buildSessionCookieOptions(req: Request | undefined, maxAge: number) {
+function buildSessionCookieOptions(req: Request | undefined, maxAge: number, shareSubdomains = false) {
   const secure = isSecureTransport(req);
   const partitionedCrossSite = secure && usesPartitionedCrossSiteCookie(req);
+  const domain = shareSubdomains && !partitionedCrossSite ? resolveSharedCookieDomain(req) : undefined;
   return {
     httpOnly: true,
     sameSite: partitionedCrossSite ? ('none' as const) : ('lax' as const),
     secure,
     ...(partitionedCrossSite ? { partitioned: true } : {}),
+    ...(domain ? { domain } : {}),
     path: '/',
     maxAge,
   };
@@ -102,7 +116,7 @@ export function getAdminCookieOptions(req?: Request) {
 }
 
 export function getUserCookieOptions(req?: Request) {
-  return buildSessionCookieOptions(req, USER_SESSION_MAX_AGE_MS); // 7 days
+  return buildSessionCookieOptions(req, USER_SESSION_MAX_AGE_MS, true); // 7 days (shared on *.dqianalyser.site)
 }
 
 export function getQuantumCookieOptions(req?: Request) {
@@ -110,7 +124,11 @@ export function getQuantumCookieOptions(req?: Request) {
 }
 
 export function getMt5CookieOptions(req?: Request) {
-  return buildSessionCookieOptions(req, 24 * 60 * 60 * 1000); // 24 hours
+  return buildSessionCookieOptions(req, 24 * 60 * 60 * 1000, true); // 24 hours
+}
+
+export function getTerminalCookieOptions(req?: Request) {
+  return buildSessionCookieOptions(req, USER_SESSION_MAX_AGE_MS, true); // 7 days (shared on *.dqianalyser.site)
 }
 
 export function clearSessionCookieVariants(res: Response, cookieName: string, req?: Request): void {
@@ -121,6 +139,16 @@ export function clearSessionCookieVariants(res: Response, cookieName: string, re
     secure,
     path: '/',
   });
+  const domain = resolveSharedCookieDomain(req);
+  if (domain) {
+    res.clearCookie(cookieName, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure,
+      domain,
+      path: '/',
+    });
+  }
   if (secure) {
     // Also clear any legacy SameSite=None; Partitioned cookie emitted prior to first-party cookie fix
     res.clearCookie(cookieName, {

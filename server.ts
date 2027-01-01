@@ -50,6 +50,10 @@ import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/
 import quantumRoutes from './server/routes/quantum.ts';
 import metat5Routes from './server/routes/metat5.ts';
 import mt5TerminalRoutes from './server/routes/mt5-terminal.ts';
+import terminalRoutes from './server/routes/terminal.ts';
+import { derivFeed } from './server/terminal/deriv-feed.ts';
+import { initTerminalEngine } from './server/terminal/engine.ts';
+import { createTerminalWebSocketServer } from './server/terminal/ws-terminal.ts';
 import {
   getActiveExposureSymbols,
   getBrokerEngineStats,
@@ -654,6 +658,7 @@ async function bootstrapServer() {
   app.use('/api', quantumRoutes);
   app.use('/api', metat5Routes);
   app.use('/api', mt5TerminalRoutes);
+  app.use('/api', terminalRoutes);
 
   // Root /callback and / OAuth redirect fallback for Deriv OAuth redirect URIs (main host only)
   app.get(['/callback', '/callback/'], requireDb, handleDerivOAuthCallback);
@@ -680,6 +685,7 @@ async function bootstrapServer() {
     maxPayload: 64 * 1024,
   });
   const metat5Wss = createMetaT5BrokerWebSocketServer();
+  const terminalWss = createTerminalWebSocketServer();
 
   server.on('upgrade', (req, socket, head) => {
     let pathname = '/';
@@ -688,6 +694,13 @@ async function bootstrapServer() {
     } catch {
       socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
       socket.destroy();
+      return;
+    }
+
+    if (pathname === '/ws/terminal') {
+      terminalWss.handleUpgrade(req, socket, head, (ws) => {
+        terminalWss.emit('connection', ws, req);
+      });
       return;
     }
 
@@ -1249,6 +1262,7 @@ async function bootstrapServer() {
     stopPendingWithdrawalScheduler();
     stopLogRetentionScheduler();
     shutdownMetaT5BrokerWebSocketServer();
+    derivFeed.shutdown();
     derivWs.stopMarketFeed();
 
     for (const sock of wss.clients) {
@@ -1259,6 +1273,13 @@ async function bootstrapServer() {
       }
     }
     for (const sock of metat5Wss.clients) {
+      try {
+        sock.terminate();
+      } catch {
+        // ignore WS terminate errors during shutdown
+      }
+    }
+    for (const sock of terminalWss.clients) {
       try {
         sock.terminate();
       } catch {
@@ -1291,6 +1312,10 @@ async function bootstrapServer() {
             console.error('[Startup] PostgreSQL schema initialization/validation error:', formatDatabaseErrorSummary(err));
           })
           .finally(() => {
+            initTerminalEngine();
+            derivFeed.init().catch((feedErr) => {
+              console.warn('[Startup] Embedded terminal Deriv feed init deferred:', formatDatabaseErrorSummary(feedErr));
+            });
             if (config.enableBackgroundStrategyEngine) {
               restoreBotRunsOnStartup().catch((botErr) => {
                 console.warn('[Startup] Optional bot run recovery deferred:', formatDatabaseErrorSummary(botErr));

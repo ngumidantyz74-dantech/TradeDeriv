@@ -1,0 +1,684 @@
+import { Router, type Response } from 'express';
+import { query, queryOne, execute, requireDb } from '../db.ts';
+import { verifyPasswordHash, hashPasswordArgon2id } from '../password-hash.ts';
+import {
+  USER_SESSION_COOKIE,
+  TERMINAL_SESSION_COOKIE,
+  getTerminalCookieOptions,
+  getUserCookieOptions,
+  clearSessionCookieVariants,
+  parseCookies,
+  signUserToken,
+  verifyJwtToken,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import { derivFeed } from '../terminal/deriv-feed.ts';
+import {
+  appendJournalLog,
+  assertOwnedAccount,
+  cancelTerminalOrder,
+  closeTerminalPosition,
+  ensureDemoTerminalAccount,
+  ensureUserPreferences,
+  getAccountOverview,
+  modifyTerminalPosition,
+  placeTerminalOrder,
+  resolveActiveUserAccount,
+  serializeTerminalAccount,
+} from '../terminal/engine.ts';
+
+const router = Router();
+
+interface TerminalUser {
+  id: number;
+  email: string;
+  role: string;
+  fullName: string;
+}
+
+async function resolveTerminalUser(req: AuthRequest): Promise<TerminalUser | null> {
+  const header = req.headers.authorization || '';
+  const cookies = parseCookies(req.headers.cookie);
+  const token = header.startsWith('Bearer ')
+    ? header.slice(7).trim()
+    : cookies[TERMINAL_SESSION_COOKIE] || cookies[USER_SESSION_COOKIE] || '';
+  if (!token) return null;
+  const decoded = verifyJwtToken(token);
+  if (!decoded?.id) return null;
+  const dbUser = await queryOne<any>(
+    `SELECT id, email, role, full_name, status FROM users WHERE id = $1`,
+    [decoded.id]
+  );
+  if (!dbUser || dbUser.status !== 'active') return null;
+  return {
+    id: Number(dbUser.id),
+    email: String(dbUser.email),
+    role: String(dbUser.role),
+    fullName: String(dbUser.full_name || dbUser.email.split('@')[0]),
+  };
+}
+
+async function requireTerminalUser(req: AuthRequest, res: Response, next: () => void): Promise<void> {
+  const u = await resolveTerminalUser(req);
+  if (!u) {
+    res.status(401).json({ error: 'Authentication required', code: 'TERMINAL_AUTH_REQUIRED' });
+    return;
+  }
+  req.user = { id: u.id, email: u.email, role: u.role };
+  (req as any).terminalUser = u;
+  next();
+}
+
+function getReqUser(req: AuthRequest): TerminalUser {
+  return (req as any).terminalUser;
+}
+
+function handleErr(res: Response, err: any) {
+  const status = Number(err?.status || 500);
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: err?.message || 'Terminal operation failed',
+    ...(err?.code ? { code: err.code } : {}),
+  });
+}
+
+// Public broker & server directory
+router.get('/terminal/brokers', requireDb, async (_req, res) => {
+  try {
+    const brokers = await query<any>(
+      `SELECT id, code, name, company, website, is_active, sort_order
+       FROM terminal_brokers WHERE is_active = TRUE ORDER BY sort_order ASC, name ASC`
+    );
+    const servers = await query<any>(
+      `SELECT s.id, s.broker_id, b.code AS broker_code, b.name AS broker_name,
+              s.server_name, s.display_name, s.classification, s.region, s.margin_mode, s.is_active, s.sort_order
+       FROM terminal_servers s
+       LEFT JOIN terminal_brokers b ON b.id = s.broker_id
+       WHERE s.is_active = TRUE
+       ORDER BY s.sort_order ASC, s.server_name ASC`
+    );
+    res.json({ ok: true, brokers, servers });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Direct Login (Account Number + Server + Password OR Email + Password)
+router.post('/terminal/auth/login', requireDb, async (req, res) => {
+  try {
+    const { accountNumber, serverName, email, password } = req.body || {};
+    const rawPassword = String(password || '');
+    if (!rawPassword) {
+      res.status(400).json({ error: 'Password is required' });
+      return;
+    }
+
+    let userRow: any = null;
+    let targetAccount: any = null;
+
+    if (accountNumber && String(accountNumber).trim()) {
+      const cleanAcc = String(accountNumber).trim();
+      const cleanSrv = String(serverName || '').trim();
+      const accRow = cleanSrv
+        ? await queryOne<any>(
+            `SELECT * FROM terminal_accounts
+             WHERE LOWER(account_number) = LOWER($1) AND LOWER(server_name) = LOWER($2)
+             LIMIT 1`,
+            [cleanAcc, cleanSrv]
+          )
+        : await queryOne<any>(
+            `SELECT * FROM terminal_accounts WHERE LOWER(account_number) = LOWER($1) LIMIT 1`,
+            [cleanAcc]
+          );
+
+      if (!accRow) {
+        res.status(401).json({ error: 'Invalid account number or server' });
+        return;
+      }
+      userRow = await queryOne<any>(
+        `SELECT id, email, role, full_name, status, password_hash FROM users WHERE id = $1`,
+        [accRow.user_id]
+      );
+      if (!userRow || userRow.status !== 'active') {
+        res.status(401).json({ error: 'Account unavailable' });
+        return;
+      }
+
+      // Verify per-account password hash first (if set), else fall back to owning user's password hash
+      let valid = false;
+      if (accRow.password_hash) {
+        const check = await verifyPasswordHash(rawPassword, String(accRow.password_hash));
+        valid = check.valid;
+      }
+      if (!valid && userRow.password_hash) {
+        const check = await verifyPasswordHash(rawPassword, String(userRow.password_hash));
+        valid = check.valid;
+      }
+      if (!valid) {
+        res.status(401).json({ error: 'Invalid trading password' });
+        return;
+      }
+      targetAccount = accRow;
+    } else if (email && String(email).trim()) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      userRow = await queryOne<any>(
+        `SELECT id, email, role, full_name, status, password_hash FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        [cleanEmail]
+      );
+      if (!userRow || userRow.status !== 'active' || !userRow.password_hash) {
+        res.status(401).json({ error: 'Invalid email or password' });
+        return;
+      }
+      const check = await verifyPasswordHash(rawPassword, String(userRow.password_hash));
+      if (!check.valid) {
+        res.status(401).json({ error: 'Invalid email or password' });
+        return;
+      }
+      if (check.needsRehash) {
+        const upgraded = await hashPasswordArgon2id(rawPassword);
+        await execute('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, userRow.id]);
+      }
+      targetAccount = await resolveActiveUserAccount(Number(userRow.id));
+    } else {
+      res.status(400).json({ error: 'Enter your account number or email' });
+      return;
+    }
+
+    const userId = Number(userRow.id);
+    if (!targetAccount) {
+      await ensureDemoTerminalAccount(userId, String(userRow.full_name || ''));
+      targetAccount = await resolveActiveUserAccount(userId);
+    }
+
+    const token = signUserToken({ id: userId, email: userRow.email, role: userRow.role }, '7d');
+    res.cookie(TERMINAL_SESSION_COOKIE, token, getTerminalCookieOptions(req));
+    res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
+
+    const accounts = await query<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+      [userId]
+    );
+    const prefs = await ensureUserPreferences(userId);
+
+    await appendJournalLog({
+      userId,
+      accountId: targetAccount ? Number(targetAccount.id) : null,
+      source: 'Authorization',
+      message: `Authorized on ${targetAccount?.server_name || 'Deriv-Demo'} (${targetAccount?.account_number || ''})`,
+    });
+
+    res.json({
+      ok: true,
+      user: {
+        id: userId,
+        email: String(userRow.email),
+        fullName: String(userRow.full_name || userRow.email.split('@')[0]),
+        role: String(userRow.role),
+      },
+      activeAccount: targetAccount ? serializeTerminalAccount(targetAccount) : null,
+      accounts: accounts.map(serializeTerminalAccount),
+      preferences: prefs,
+    });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/auth/logout', (req, res) => {
+  clearSessionCookieVariants(res, TERMINAL_SESSION_COOKIE, req);
+  res.json({ ok: true });
+});
+
+router.get('/terminal/auth/session', requireDb, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveTerminalUser(req);
+    if (!user) {
+      res.json({ ok: true, authenticated: false, user: null, accounts: [], activeAccount: null, preferences: null });
+      return;
+    }
+
+    let accounts = await query<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+      [user.id]
+    );
+    if (accounts.length === 0) {
+      await ensureDemoTerminalAccount(user.id, user.fullName);
+      accounts = await query<any>(
+        `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+        [user.id]
+      );
+    }
+
+    // Optional preferred account query param (?account=<num>&server=<srv>) from CFDs launch
+    const prefNum = String(req.query.account || '').trim();
+    const prefSrv = String(req.query.server || '').trim();
+    let active = accounts[0] || null;
+    if (prefNum) {
+      const matched = accounts.find(
+        (a: any) =>
+          String(a.account_number).toLowerCase() === prefNum.toLowerCase() &&
+          (!prefSrv || String(a.server_name).toLowerCase() === prefSrv.toLowerCase())
+      );
+      if (matched) active = matched;
+    }
+
+    const prefs = await ensureUserPreferences(user.id);
+    const unreadRow = await queryOne<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM terminal_mailbox_messages
+       WHERE (user_id = $1 OR user_id IS NULL) AND is_read = FALSE`,
+      [user.id]
+    );
+
+    res.json({
+      ok: true,
+      authenticated: true,
+      user,
+      activeAccount: active ? serializeTerminalAccount(active) : null,
+      accounts: accounts.map(serializeTerminalAccount),
+      preferences: prefs,
+      unreadMailbox: Number(unreadRow?.cnt || 0),
+    });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/auth/consent', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    await ensureUserPreferences(user.id);
+    await execute(
+      `UPDATE terminal_user_preferences SET consent_accepted_at = NOW(), updated_at = NOW() WHERE user_id = $1`,
+      [user.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Accounts
+router.get('/terminal/accounts', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const rows = await query<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+      [user.id]
+    );
+    res.json({ ok: true, accounts: rows.map(serializeTerminalAccount) });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/accounts/demo/ensure', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const account = await ensureDemoTerminalAccount(user.id, user.fullName);
+    const rows = await query<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+      [user.id]
+    );
+    res.json({ ok: true, account, accounts: rows.map(serializeTerminalAccount) });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/accounts/:id/select', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const accountId = Number(req.params.id);
+    const row = await assertOwnedAccount(user.id, accountId);
+    const overview = await getAccountOverview(user.id, accountId);
+    res.json({ ok: true, account: serializeTerminalAccount(row), overview });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.patch('/terminal/accounts/:id/notifications', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const accountId = Number(req.params.id);
+    await assertOwnedAccount(user.id, accountId);
+    const enabled = Boolean(req.body?.enabled);
+    const updated = await queryOne<any>(
+      `UPDATE terminal_accounts SET notifications_enabled = $1, updated_at = NOW()
+       WHERE id = $2 AND user_id = $3 RETURNING *`,
+      [enabled, accountId, user.id]
+    );
+    res.json({ ok: true, account: serializeTerminalAccount(updated) });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Market data
+router.get('/terminal/instruments', requireDb, async (req, res) => {
+  try {
+    const search = String(req.query.q || '').trim().toLowerCase();
+    const all = derivFeed.getInstruments(true);
+    const filtered = search
+      ? all.filter(
+          (i) =>
+            i.symbol.toLowerCase().includes(search) ||
+            i.description.toLowerCase().includes(search) ||
+            i.category.toLowerCase().includes(search)
+        )
+      : all;
+    res.json({ ok: true, instruments: filtered, feedStatus: derivFeed.getStatus() });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/terminal/quotes', requireDb, async (req, res) => {
+  try {
+    const symsParam = String(req.query.symbols || '').trim();
+    const symbols = symsParam ? symsParam.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    res.json({ ok: true, quotes: derivFeed.getAllQuotes(symbols), feedStatus: derivFeed.getStatus() });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/terminal/candles', requireDb, async (req, res) => {
+  try {
+    const symbol = String(req.query.symbol || 'Step Index').trim();
+    const timeframe = String(req.query.timeframe || 'M5').trim().toUpperCase();
+    const count = Math.max(10, Math.min(500, Number(req.query.count || 200)));
+    const candles = await derivFeed.getCandles(symbol, timeframe, count);
+    res.json({ ok: true, symbol, timeframe, candles, quote: derivFeed.getQuote(symbol) });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Preferences
+router.get('/terminal/preferences', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const prefs = await ensureUserPreferences(user.id);
+    res.json({ ok: true, preferences: prefs });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.put('/terminal/preferences', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const current = await ensureUserPreferences(user.id);
+    const watchlist = Array.isArray(req.body?.watchlist)
+      ? req.body.watchlist.map((s: any) => String(s)).filter(Boolean).slice(0, 80)
+      : current.watchlist;
+    const defaultLotRaw = Number(req.body?.defaultLot);
+    const defaultLot = Number.isFinite(defaultLotRaw) && defaultLotRaw > 0 && defaultLotRaw <= 1000 ? defaultLotRaw : current.defaultLot;
+    const quoteMode = req.body?.quoteMode === 'simple' || req.body?.quoteMode === 'advanced' ? req.body.quoteMode : current.quoteMode;
+    const timeframe = typeof req.body?.timeframe === 'string' && req.body.timeframe.trim() ? req.body.timeframe.trim().toUpperCase() : current.timeframe;
+    const indicators = Array.isArray(req.body?.indicators) ? req.body.indicators.slice(0, 12) : current.indicators;
+
+    await execute(
+      `UPDATE terminal_user_preferences
+       SET watchlist_json = $1::jsonb, default_lot = $2, quote_mode = $3, timeframe = $4, indicators_json = $5::jsonb, updated_at = NOW()
+       WHERE user_id = $6`,
+      [JSON.stringify(watchlist), defaultLot, quoteMode, timeframe, JSON.stringify(indicators), user.id]
+    );
+    res.json({
+      ok: true,
+      preferences: { ...current, watchlist, defaultLot, quoteMode, timeframe, indicators },
+    });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Trading overview & operations
+router.get('/terminal/overview', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const requestedId = req.query.accountId ? Number(req.query.accountId) : null;
+    const acc = await resolveActiveUserAccount(user.id, requestedId);
+    const overview = await getAccountOverview(user.id, Number(acc.id));
+    res.json({ ok: true, ...overview, feedStatus: derivFeed.getStatus() });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/orders', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const { accountId, symbol, side, type, volume, price, limitPrice, stopLoss, takeProfit, deviation, comment } = req.body || {};
+    const targetAcc = accountId ? await assertOwnedAccount(user.id, Number(accountId)) : await resolveActiveUserAccount(user.id);
+    const result = await placeTerminalOrder({
+      userId: user.id,
+      accountId: Number(targetAcc.id),
+      symbol: String(symbol || ''),
+      side: side === 'sell' ? 'sell' : 'buy',
+      type: type || 'market',
+      volume: Number(volume),
+      price: price !== undefined && price !== null && price !== '' ? Number(price) : null,
+      limitPrice: limitPrice !== undefined && limitPrice !== null && limitPrice !== '' ? Number(limitPrice) : null,
+      stopLoss: stopLoss !== undefined && stopLoss !== null && stopLoss !== '' ? Number(stopLoss) : null,
+      takeProfit: takeProfit !== undefined && takeProfit !== null && takeProfit !== '' ? Number(takeProfit) : null,
+      deviation: deviation !== undefined ? Number(deviation) : 20,
+      comment: comment ? String(comment) : '',
+    });
+    res.status(201).json({ ok: true, ...result });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.patch('/terminal/positions/:id', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const posId = Number(req.params.id);
+    const result = await modifyTerminalPosition({
+      userId: user.id,
+      positionId: posId,
+      stopLoss: req.body?.stopLoss !== undefined ? (req.body.stopLoss === null || req.body.stopLoss === '' ? null : Number(req.body.stopLoss)) : undefined,
+      takeProfit: req.body?.takeProfit !== undefined ? (req.body.takeProfit === null || req.body.takeProfit === '' ? null : Number(req.body.takeProfit)) : undefined,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/positions/:id/close', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const posId = Number(req.params.id);
+    const vol = req.body?.volume !== undefined && Number(req.body.volume) > 0 ? Number(req.body.volume) : undefined;
+    const result = await closeTerminalPosition({ userId: user.id, positionId: posId, volume: vol, reason: 'Manual Close' });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.delete('/terminal/orders/:id', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const orderId = Number(req.params.id);
+    const result = await cancelTerminalOrder({ userId: user.id, orderId });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// History (separate real datasets for positions, orders, deals)
+router.get('/terminal/history', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const requestedId = req.query.accountId ? Number(req.query.accountId) : null;
+    const acc = await resolveActiveUserAccount(user.id, requestedId);
+    const period = String(req.query.period || 'month').toLowerCase();
+    const symbolFilter = String(req.query.symbol || '').trim();
+
+    let cutoffIso: string | null = null;
+    const now = new Date();
+    if (period === 'today') {
+      cutoffIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+    } else if (period === 'week') {
+      cutoffIso = new Date(now.getTime() - 7 * 86400_000).toISOString();
+    } else if (period === 'month') {
+      cutoffIso = new Date(now.getTime() - 30 * 86400_000).toISOString();
+    } else if (period === '3months') {
+      cutoffIso = new Date(now.getTime() - 90 * 86400_000).toISOString();
+    }
+
+    const dealParams: any[] = [Number(acc.id), user.id];
+    let dealWhere = 'WHERE account_id = $1 AND user_id = $2';
+    if (cutoffIso) {
+      dealParams.push(cutoffIso);
+      dealWhere += ` AND closed_at >= $${dealParams.length}`;
+    }
+    if (symbolFilter && symbolFilter !== 'ALL') {
+      dealParams.push(symbolFilter);
+      dealWhere += ` AND symbol = $${dealParams.length}`;
+    }
+
+    const deals = await query<any>(
+      `SELECT * FROM terminal_history_deals ${dealWhere} ORDER BY closed_at DESC, id DESC LIMIT 500`,
+      dealParams
+    );
+
+    const ordParams: any[] = [Number(acc.id), user.id];
+    let ordWhere = 'WHERE account_id = $1 AND user_id = $2';
+    if (cutoffIso) {
+      ordParams.push(cutoffIso);
+      ordWhere += ` AND created_at >= $${ordParams.length}`;
+    }
+    if (symbolFilter && symbolFilter !== 'ALL') {
+      ordParams.push(symbolFilter);
+      ordWhere += ` AND symbol = $${ordParams.length}`;
+    }
+    const orders = await query<any>(
+      `SELECT * FROM terminal_orders ${ordWhere} ORDER BY created_at DESC, id DESC LIMIT 500`,
+      ordParams
+    );
+
+    const positions = deals.filter((d: any) => d.entry_type === 'out' || d.entry_type === 'inout');
+    const summary = positions.reduce(
+      (accSum: any, d: any) => {
+        const profit = Number(d.profit || 0);
+        const swap = Number(d.swap || 0);
+        const commission = Number(d.commission || 0);
+        accSum.profit += profit;
+        accSum.swap += swap;
+        accSum.commission += commission;
+        return accSum;
+      },
+      { profit: 0, swap: 0, commission: 0, deposits: 0, balance: Number(acc.balance || 0) }
+    );
+    for (const d of deals) {
+      if (d.entry_type === 'balance' || d.entry_type === 'credit') {
+        summary.deposits += Number(d.profit || 0);
+      }
+    }
+
+    res.json({
+      ok: true,
+      positions,
+      orders,
+      deals,
+      summary: {
+        profit: Number(summary.profit.toFixed(2)),
+        swap: Number(summary.swap.toFixed(2)),
+        commission: Number(summary.commission.toFixed(2)),
+        deposits: Number(summary.deposits.toFixed(2)),
+        balance: Number(summary.balance.toFixed(2)),
+      },
+    });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// Utility screens
+router.get('/terminal/mailbox', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const rows = await query<any>(
+      `SELECT id, user_id, account_id, sender, subject, body, is_read, created_at
+       FROM terminal_mailbox_messages
+       WHERE user_id = $1 OR user_id IS NULL
+       ORDER BY created_at DESC, id DESC LIMIT 100`,
+      [user.id]
+    );
+    res.json({ ok: true, messages: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/mailbox/:id/read', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const id = Number(req.params.id);
+    await execute(
+      `UPDATE terminal_mailbox_messages SET is_read = TRUE WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)`,
+      [id, user.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.delete('/terminal/mailbox/:id', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const id = Number(req.params.id);
+    await execute(`DELETE FROM terminal_mailbox_messages WHERE id = $1 AND user_id = $2`, [id, user.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/terminal/news', requireDb, async (_req, res) => {
+  try {
+    const rows = await query<any>(
+      `SELECT id, title, source, category, summary, body, published_at
+       FROM terminal_news WHERE is_active = TRUE ORDER BY published_at DESC LIMIT 100`
+    );
+    res.json({ ok: true, news: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/terminal/calendar', requireDb, async (_req, res) => {
+  try {
+    const rows = await query<any>(
+      `SELECT id, title, currency, country, impact, forecast, previous, actual, event_time
+       FROM terminal_calendar_events WHERE is_active = TRUE ORDER BY event_time ASC LIMIT 100`
+    );
+    res.json({ ok: true, events: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/terminal/journal', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const rows = await query<any>(
+      `SELECT id, level, source, message, created_at
+       FROM terminal_journal_logs
+       WHERE user_id = $1 OR user_id IS NULL
+       ORDER BY id DESC LIMIT 200`,
+      [user.id]
+    );
+    res.json({ ok: true, logs: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+export default router;

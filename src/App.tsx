@@ -30,6 +30,9 @@ const MpesaMessagesModal = lazy(() =>
 const Mt5TerminalApp = lazy(() =>
   import('./components/mt5-terminal/Mt5TerminalApp').then((m) => ({ default: m.Mt5TerminalApp }))
 );
+const TerminalApp = lazy(() =>
+  import('./terminal/TerminalApp').then((m) => ({ default: m.TerminalApp }))
+);
 
 const isMt5Host = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -40,7 +43,17 @@ const isMt5Host = (): boolean => {
   return h.startsWith('mt5.');
 };
 
+const isEmbeddedTerminalRoute = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  if (window.location.hostname.toLowerCase() === 'mt5.dqianalyser.site') return true;
+  const p = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (p === 'terminal' || p.startsWith('terminal/')) return true;
+  const qs = new URLSearchParams(window.location.search);
+  return qs.get('terminal') === '1';
+};
+
 const isMt5Path = (): boolean => {
+  if (isEmbeddedTerminalRoute()) return false;
   if (isMt5Host()) return true;
   if (typeof window === 'undefined') return false;
   const p = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
@@ -462,6 +475,14 @@ const MainRouter: React.FC = () => {
     setMinisiteLoading(false);
     return undefined;
   }, [activeTab]);
+
+  if (!quantumHostLocked && isEmbeddedTerminalRoute()) {
+    return (
+      <Suspense fallback={<div className="min-h-screen w-full bg-[#000000]" />}>
+        <TerminalApp />
+      </Suspense>
+    );
+  }
 
   if (!quantumHostLocked && isMt5Route) {
     return (

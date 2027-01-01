@@ -1,0 +1,961 @@
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { query, queryOne, execute, withTransaction } from '../db.ts';
+import { derivFeed, type LiveQuote, type TerminalInstrumentRecord } from './deriv-feed.ts';
+import {
+  calculateAccountMetrics,
+  calculatePnl,
+  calculateRequiredMargin,
+  getExitPrice,
+  getFillPrice,
+  roundToDigits,
+  validateOrderVolume,
+  type Mt5OrderType,
+  type Mt5Side,
+} from '../../src/terminal/utils/mt5Math.ts';
+
+export const terminalEvents = new EventEmitter();
+
+const DEFAULT_WATCHLIST = [
+  'Step Index',
+  'Boom 1000 Index',
+  'Crash 1000 Index',
+  'Boom 500 Index',
+  'Crash 500 Index',
+  'Volatility 10 Index',
+  'Volatility 25 Index',
+  'Volatility 50 Index',
+  'Volatility 75 Index',
+  'Volatility 100 Index',
+  'Volatility 25 (1s) Index',
+  'Volatility 50 (1s) Index',
+  'Volatility 100 (1s) Index',
+  'EURUSD',
+  'GBPUSD',
+  'XAUUSD',
+];
+
+function generateTicketNumber(): number {
+  const tsPart = Date.now() % 1_000_000_000;
+  const randPart = crypto.randomInt(100, 999);
+  return tsPart * 1000 + randPart;
+}
+
+function generateDemoAccountNumber(): string {
+  return String(crypto.randomInt(40_000_000, 49_999_999));
+}
+
+export function serializeTerminalAccount(row: any) {
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    accountNumber: String(row.account_number),
+    serverName: String(row.server_name),
+    brokerCode: String(row.broker_code),
+    brokerName: String(row.broker_name),
+    holderName: String(row.holder_name || 'DERIV TRADER'),
+    classification: (row.classification === 'real' ? 'real' : 'demo') as 'real' | 'demo',
+    region: String(row.region || 'SVG'),
+    marginMode: String(row.margin_mode || 'Hedging'),
+    currency: String(row.currency || 'USD'),
+    leverage: Number(row.leverage || 1000),
+    balance: Number(row.balance ?? 0),
+    credit: Number(row.credit ?? 0),
+    tradingEnabled: Boolean(row.trading_enabled),
+    status: String(row.status || 'active'),
+    notificationsEnabled: Boolean(row.notifications_enabled ?? true),
+    hasPassword: Boolean(row.password_hash),
+    linkedMetaT5Ref: row.linked_metat5_ref || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function appendJournalLog(params: {
+  userId?: number | null;
+  accountId?: number | null;
+  level?: 'info' | 'warn' | 'error';
+  source?: string;
+  message: string;
+}): Promise<void> {
+  try {
+    await execute(
+      `INSERT INTO terminal_journal_logs (user_id, account_id, level, source, message)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        params.userId ?? null,
+        params.accountId ?? null,
+        params.level || 'info',
+        (params.source || 'Terminal').slice(0, 60),
+        String(params.message).slice(0, 600),
+      ]
+    );
+  } catch {
+    // non-fatal logging
+  }
+}
+
+export async function ensureDemoTerminalAccount(userId: number, holderName?: string) {
+  const existing = await queryOne<any>(
+    `SELECT * FROM terminal_accounts
+     WHERE user_id = $1 AND classification = 'demo' AND server_name = 'Deriv-Demo'
+     ORDER BY id ASC LIMIT 1`,
+    [userId]
+  );
+  if (existing) return serializeTerminalAccount(existing);
+
+  let resolvedHolder = (holderName || '').trim().toUpperCase();
+  if (!resolvedHolder) {
+    const u = await queryOne<any>('SELECT full_name, email FROM users WHERE id = $1', [userId]);
+    resolvedHolder = String(u?.full_name || u?.email?.split('@')[0] || 'DERIV TRADER')
+      .trim()
+      .toUpperCase();
+  }
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const accNum = generateDemoAccountNumber();
+    const row = await queryOne<any>(
+      `INSERT INTO terminal_accounts (
+         user_id, account_number, server_name, broker_code, broker_name, holder_name,
+         classification, region, margin_mode, currency, leverage, balance, credit, trading_enabled, status
+       )
+       VALUES ($1, $2, 'Deriv-Demo', 'DerivSVG', 'Deriv (SVG) LLC', $3, 'demo', 'SVG', 'Hedging', 'USD', 1000, 10000.00, 0.00, TRUE, 'active')
+       ON CONFLICT (user_id, account_number, server_name) DO NOTHING
+       RETURNING *`,
+      [userId, accNum, resolvedHolder]
+    );
+    if (row) {
+      await appendJournalLog({
+        userId,
+        accountId: Number(row.id),
+        source: 'Accounts',
+        message: `Demo account ${accNum} provisioned on Deriv-Demo (10,000.00 USD)`,
+      });
+      return serializeTerminalAccount(row);
+    }
+  }
+  const fallback = await queryOne<any>(
+    `SELECT * FROM terminal_accounts WHERE user_id = $1 AND classification = 'demo' ORDER BY id ASC LIMIT 1`,
+    [userId]
+  );
+  return fallback ? serializeTerminalAccount(fallback) : null;
+}
+
+export async function ensureUserPreferences(userId: number) {
+  let row = await queryOne<any>(
+    'SELECT * FROM terminal_user_preferences WHERE user_id = $1',
+    [userId]
+  );
+  if (!row) {
+    row = await queryOne<any>(
+      `INSERT INTO terminal_user_preferences (user_id, watchlist_json, default_lot, quote_mode, timeframe, indicators_json)
+       VALUES ($1, $2::jsonb, 0.01, 'advanced', 'M5', '[]'::jsonb)
+       ON CONFLICT (user_id) DO UPDATE SET updated_at = NOW()
+       RETURNING *`,
+      [userId, JSON.stringify(DEFAULT_WATCHLIST)]
+    );
+  }
+  return {
+    watchlist: Array.isArray(row?.watchlist_json) ? row.watchlist_json : DEFAULT_WATCHLIST,
+    defaultLot: Number(row?.default_lot ?? 0.01),
+    quoteMode: (row?.quote_mode === 'simple' ? 'simple' : 'advanced') as 'simple' | 'advanced',
+    timeframe: String(row?.timeframe || 'M5'),
+    indicators: Array.isArray(row?.indicators_json) ? row.indicators_json : [],
+    consentAcceptedAt: row?.consent_accepted_at || null,
+  };
+}
+
+export async function assertOwnedAccount(userId: number, accountId: number) {
+  const row = await queryOne<any>(
+    'SELECT * FROM terminal_accounts WHERE id = $1 AND user_id = $2',
+    [accountId, userId]
+  );
+  if (!row) {
+    const err = new Error('Account not found or access denied') as Error & { status?: number; code?: string };
+    err.status = 403;
+    err.code = 'ACCOUNT_OWNERSHIP_MISMATCH';
+    throw err;
+  }
+  return row;
+}
+
+export async function resolveActiveUserAccount(userId: number, requestedAccountId?: number | null) {
+  if (requestedAccountId && Number.isInteger(requestedAccountId) && requestedAccountId > 0) {
+    return assertOwnedAccount(userId, requestedAccountId);
+  }
+  const existing = await queryOne<any>(
+    `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC LIMIT 1`,
+    [userId]
+  );
+  if (existing) return existing;
+  await ensureDemoTerminalAccount(userId);
+  return queryOne<any>(
+    `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY id ASC LIMIT 1`,
+    [userId]
+  );
+}
+
+function getSpecOrThrow(symbol: string): TerminalInstrumentRecord {
+  const spec = derivFeed.getInstrument(symbol);
+  if (!spec) {
+    const err = new Error(`Instrument ${symbol} is not available`) as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  return spec;
+}
+
+function enrichPosition(row: any, accountCurrency: string, leverage: number) {
+  const spec = derivFeed.getInstrument(String(row.symbol));
+  const quote = derivFeed.getQuote(String(row.symbol));
+  const side: Mt5Side = row.side === 'sell' ? 'sell' : 'buy';
+  const openPrice = Number(row.open_price);
+  const volume = Number(row.volume);
+  const exitPrice = quote ? getExitPrice(side, quote) : Number(row.current_price || openPrice);
+  const profit = spec
+    ? calculatePnl({
+        side,
+        openPrice,
+        closePrice: exitPrice,
+        volume,
+        spec,
+        accountCurrency,
+        getFxBid: (pair) => derivFeed.getFxBid(pair),
+      })
+    : Number(row.profit ?? 0);
+  const margin = spec
+    ? calculateRequiredMargin({
+        spec,
+        volume,
+        price: openPrice,
+        leverage,
+        accountCurrency,
+        getFxBid: (pair) => derivFeed.getFxBid(pair),
+      })
+    : 0;
+  return {
+    id: Number(row.id),
+    ticketNumber: String(row.ticket_number),
+    accountId: Number(row.account_id),
+    symbol: String(row.symbol),
+    side,
+    volume,
+    openPrice,
+    currentPrice: exitPrice,
+    stopLoss: row.stop_loss !== null && row.stop_loss !== undefined ? Number(row.stop_loss) : null,
+    takeProfit: row.take_profit !== null && row.take_profit !== undefined ? Number(row.take_profit) : null,
+    swap: Number(row.swap ?? 0),
+    commission: Number(row.commission ?? 0),
+    profit,
+    margin,
+    digits: spec?.digits ?? 2,
+    volumeStep: spec?.volumeStep ?? 0.01,
+    comment: String(row.comment || ''),
+    openedAt: row.opened_at,
+  };
+}
+
+function serializeOrder(row: any) {
+  const spec = derivFeed.getInstrument(String(row.symbol));
+  return {
+    id: Number(row.id),
+    ticketNumber: String(row.ticket_number),
+    accountId: Number(row.account_id),
+    symbol: String(row.symbol),
+    side: row.side === 'sell' ? 'sell' : 'buy',
+    type: String(row.type) as Mt5OrderType,
+    volume: Number(row.volume),
+    requestedPrice: row.requested_price !== null && row.requested_price !== undefined ? Number(row.requested_price) : null,
+    limitPrice: row.limit_price !== null && row.limit_price !== undefined ? Number(row.limit_price) : null,
+    stopTriggeredAt: row.stop_triggered_at || null,
+    stopLoss: row.stop_loss !== null && row.stop_loss !== undefined ? Number(row.stop_loss) : null,
+    takeProfit: row.take_profit !== null && row.take_profit !== undefined ? Number(row.take_profit) : null,
+    deviation: Number(row.deviation ?? 20),
+    comment: String(row.comment || ''),
+    status: String(row.status),
+    filledPrice: row.filled_price !== null && row.filled_price !== undefined ? Number(row.filled_price) : null,
+    filledAt: row.filled_at || null,
+    digits: spec?.digits ?? 2,
+    volumeStep: spec?.volumeStep ?? 0.01,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function getAccountOverview(userId: number, accountId: number) {
+  const accRow = await assertOwnedAccount(userId, accountId);
+  const account = serializeTerminalAccount(accRow);
+  const posRows = await query<any>(
+    `SELECT * FROM terminal_positions WHERE account_id = $1 AND user_id = $2 ORDER BY id DESC`,
+    [account.id, userId]
+  );
+  const ordRows = await query<any>(
+    `SELECT * FROM terminal_orders WHERE account_id = $1 AND user_id = $2 AND status = 'pending' ORDER BY id DESC`,
+    [account.id, userId]
+  );
+  const positions = posRows.map((p) => enrichPosition(p, account.currency, account.leverage));
+  const pendingOrders = ordRows.map(serializeOrder);
+  const metrics = calculateAccountMetrics({
+    balance: account.balance,
+    credit: account.credit,
+    positions,
+  });
+
+  return {
+    account,
+    metrics,
+    positions,
+    pendingOrders,
+  };
+}
+
+export interface PlaceOrderInput {
+  userId: number;
+  accountId: number;
+  symbol: string;
+  side: Mt5Side;
+  type: Mt5OrderType;
+  volume: number;
+  price?: number | null;
+  limitPrice?: number | null;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  deviation?: number;
+  comment?: string;
+}
+
+const VALID_ORDER_TYPES = new Set<Mt5OrderType>([
+  'market',
+  'buy_limit',
+  'sell_limit',
+  'buy_stop',
+  'sell_stop',
+  'buy_stop_limit',
+  'sell_stop_limit',
+]);
+
+export async function placeTerminalOrder(input: PlaceOrderInput) {
+  const accRow = await assertOwnedAccount(input.userId, input.accountId);
+  if (accRow.status !== 'active' || !accRow.trading_enabled) {
+    const err = new Error('Trading is disabled on this account') as Error & { status?: number };
+    err.status = 403;
+    throw err;
+  }
+
+  const orderType = VALID_ORDER_TYPES.has(input.type) ? input.type : 'market';
+  const side: Mt5Side =
+    orderType.startsWith('sell') ? 'sell' : orderType.startsWith('buy') ? 'buy' : input.side === 'sell' ? 'sell' : 'buy';
+
+  const spec = getSpecOrThrow(input.symbol);
+  if (!spec.isActive || spec.tradeMode !== 'full') {
+    const err = new Error(`${spec.symbol} is currently not open for new orders`) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+
+  const volume = Number(input.volume);
+  const volErr = validateOrderVolume(volume, spec);
+  if (volErr) {
+    const err = new Error(volErr) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+
+  const quote = derivFeed.getQuote(spec.symbol);
+  if (!quote) {
+    const err = new Error(`Waiting for live market quote for ${spec.symbol}`) as Error & { status?: number };
+    err.status = 503;
+    throw err;
+  }
+
+  const stopLoss =
+    input.stopLoss !== null && input.stopLoss !== undefined && Number(input.stopLoss) > 0
+      ? roundToDigits(Number(input.stopLoss), spec.digits)
+      : null;
+  const takeProfit =
+    input.takeProfit !== null && input.takeProfit !== undefined && Number(input.takeProfit) > 0
+      ? roundToDigits(Number(input.takeProfit), spec.digits)
+      : null;
+  const requestedPrice =
+    input.price !== null && input.price !== undefined && Number(input.price) > 0
+      ? roundToDigits(Number(input.price), spec.digits)
+      : null;
+  const limitPrice =
+    input.limitPrice !== null && input.limitPrice !== undefined && Number(input.limitPrice) > 0
+      ? roundToDigits(Number(input.limitPrice), spec.digits)
+      : null;
+
+  if (orderType !== 'market' && (!requestedPrice || requestedPrice <= 0)) {
+    const err = new Error('Pending orders require a valid trigger price') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  if ((orderType === 'buy_stop_limit' || orderType === 'sell_stop_limit') && (!limitPrice || limitPrice <= 0)) {
+    const err = new Error('Stop Limit orders require both stop price and limit price') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+
+  const comment = String(input.comment || '').slice(0, 120);
+  const deviation = Math.max(0, Math.min(500, Math.round(Number(input.deviation ?? 20))));
+  const currency = String(accRow.currency || 'USD');
+  const leverage = Number(accRow.leverage || 1000);
+
+  if (orderType === 'market') {
+    const fillPrice = getFillPrice(side, quote);
+    const reqMargin = calculateRequiredMargin({
+      spec,
+      volume,
+      price: fillPrice,
+      leverage,
+      accountCurrency: currency,
+      getFxBid: (pair) => derivFeed.getFxBid(pair),
+    });
+
+    const result = await withTransaction(async (client) => {
+      const freshAcc = await client.query(
+        'SELECT * FROM terminal_accounts WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [input.accountId, input.userId]
+      );
+      if (freshAcc.rows.length === 0) {
+        const err = new Error('Account not found') as Error & { status?: number };
+        err.status = 404;
+        throw err;
+      }
+      const existingPos = await client.query(
+        'SELECT * FROM terminal_positions WHERE account_id = $1 AND user_id = $2',
+        [input.accountId, input.userId]
+      );
+      const enriched = existingPos.rows.map((p: any) => enrichPosition(p, currency, leverage));
+      const metrics = calculateAccountMetrics({
+        balance: Number(freshAcc.rows[0].balance),
+        credit: Number(freshAcc.rows[0].credit),
+        positions: enriched,
+      });
+
+      if (metrics.freeMargin + 0.001 < reqMargin) {
+        const err = new Error(
+          `Not enough free margin. Required ${reqMargin.toFixed(2)} ${currency}, available ${metrics.freeMargin.toFixed(2)} ${currency}.`
+        ) as Error & { status?: number; code?: string };
+        err.status = 400;
+        err.code = 'INSUFFICIENT_MARGIN';
+        throw err;
+      }
+
+      const orderTicket = generateTicketNumber();
+      const posTicket = generateTicketNumber() + 1;
+      const dealTicket = generateTicketNumber() + 2;
+
+      const ordRes = await client.query(
+        `INSERT INTO terminal_orders (
+           ticket_number, account_id, user_id, symbol, side, type, volume,
+           requested_price, stop_loss, take_profit, deviation, comment, status, filled_price, filled_at
+         )
+         VALUES ($1,$2,$3,$4,$5,'market',$6,$7,$8,$9,$10,$11,'filled',$7,NOW())
+         RETURNING *`,
+        [orderTicket, input.accountId, input.userId, spec.symbol, side, volume, fillPrice, stopLoss, takeProfit, deviation, comment]
+      );
+
+      const posRes = await client.query(
+        `INSERT INTO terminal_positions (
+           ticket_number, account_id, user_id, order_id, symbol, side, volume,
+           open_price, current_price, stop_loss, take_profit, swap, commission, profit, comment
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,$12,$13)
+         RETURNING *`,
+        [
+          posTicket,
+          input.accountId,
+          input.userId,
+          ordRes.rows[0].id,
+          spec.symbol,
+          side,
+          volume,
+          fillPrice,
+          getExitPrice(side, quote),
+          stopLoss,
+          takeProfit,
+          calculatePnl({
+            side,
+            openPrice: fillPrice,
+            closePrice: getExitPrice(side, quote),
+            volume,
+            spec,
+            accountCurrency: currency,
+            getFxBid: (pair) => derivFeed.getFxBid(pair),
+          }),
+          comment,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO terminal_history_deals (
+           deal_ticket, order_ticket, position_ticket, account_id, user_id, symbol, side, entry_type,
+           volume, open_price, close_price, stop_loss, take_profit, swap, commission, profit, comment
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'in',$8,$9,$9,$10,$11,0,0,0,$12)`,
+        [dealTicket, orderTicket, posTicket, input.accountId, input.userId, spec.symbol, side, volume, fillPrice, stopLoss, takeProfit, comment]
+      );
+
+      return { order: ordRes.rows[0], position: posRes.rows[0] };
+    });
+
+    await appendJournalLog({
+      userId: input.userId,
+      accountId: input.accountId,
+      source: 'Orders',
+      message: `${side.toUpperCase()} ${volume} ${spec.symbol} filled at ${fillPrice.toFixed(spec.digits)} (#${result.position.ticket_number})`,
+    });
+
+    const overview = await getAccountOverview(input.userId, input.accountId);
+    terminalEvents.emit('trade:update', { userId: input.userId, accountId: input.accountId, overview });
+    return {
+      order: serializeOrder(result.order),
+      position: enrichPosition(result.position, currency, leverage),
+      overview,
+    };
+  }
+
+  // Pending Order
+  const orderTicket = generateTicketNumber();
+  const inserted = await queryOne<any>(
+    `INSERT INTO terminal_orders (
+       ticket_number, account_id, user_id, symbol, side, type, volume,
+       requested_price, limit_price, stop_loss, take_profit, deviation, comment, status
+     )
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending')
+     RETURNING *`,
+    [
+      orderTicket,
+      input.accountId,
+      input.userId,
+      spec.symbol,
+      side,
+      orderType,
+      volume,
+      requestedPrice,
+      limitPrice,
+      stopLoss,
+      takeProfit,
+      deviation,
+      comment,
+    ]
+  );
+
+  await appendJournalLog({
+    userId: input.userId,
+    accountId: input.accountId,
+    source: 'Orders',
+    message: `Pending ${orderType.replace(/_/g, ' ').toUpperCase()} ${volume} ${spec.symbol} @ ${requestedPrice?.toFixed(spec.digits)} (#${orderTicket})`,
+  });
+
+  const overview = await getAccountOverview(input.userId, input.accountId);
+  terminalEvents.emit('trade:update', { userId: input.userId, accountId: input.accountId, overview });
+  return { order: serializeOrder(inserted), position: null, overview };
+}
+
+export async function modifyTerminalPosition(params: {
+  userId: number;
+  positionId: number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+}) {
+  const existing = await queryOne<any>(
+    'SELECT * FROM terminal_positions WHERE id = $1 AND user_id = $2',
+    [params.positionId, params.userId]
+  );
+  if (!existing) {
+    const err = new Error('Position not found or access denied') as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  const spec = derivFeed.getInstrument(String(existing.symbol));
+  const digits = spec?.digits ?? 2;
+  const sl =
+    params.stopLoss !== undefined
+      ? params.stopLoss && Number(params.stopLoss) > 0
+        ? roundToDigits(Number(params.stopLoss), digits)
+        : null
+      : existing.stop_loss;
+  const tp =
+    params.takeProfit !== undefined
+      ? params.takeProfit && Number(params.takeProfit) > 0
+        ? roundToDigits(Number(params.takeProfit), digits)
+        : null
+      : existing.take_profit;
+
+  const updated = await queryOne<any>(
+    `UPDATE terminal_positions SET stop_loss = $1, take_profit = $2, updated_at = NOW()
+     WHERE id = $3 AND user_id = $4 RETURNING *`,
+    [sl, tp, params.positionId, params.userId]
+  );
+  const overview = await getAccountOverview(params.userId, Number(existing.account_id));
+  terminalEvents.emit('trade:update', {
+    userId: params.userId,
+    accountId: Number(existing.account_id),
+    overview,
+  });
+  return { position: updated, overview };
+}
+
+export async function closeTerminalPosition(params: {
+  userId: number;
+  positionId: number;
+  volume?: number;
+  reason?: string;
+  overrideClosePrice?: number;
+  adminBypass?: boolean;
+}) {
+  const posQuery = params.adminBypass
+    ? await queryOne<any>('SELECT * FROM terminal_positions WHERE id = $1', [params.positionId])
+    : await queryOne<any>('SELECT * FROM terminal_positions WHERE id = $1 AND user_id = $2', [
+        params.positionId,
+        params.userId,
+      ]);
+
+  if (!posQuery) {
+    const err = new Error('Position not found or access denied') as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+
+  const ownerUserId = Number(posQuery.user_id);
+  const accountId = Number(posQuery.account_id);
+  const spec = getSpecOrThrow(String(posQuery.symbol));
+  const fullVol = Number(posQuery.volume);
+  const closeVol =
+    params.volume !== undefined && Number(params.volume) > 0
+      ? Math.min(fullVol, Number(params.volume))
+      : fullVol;
+  const isPartial = closeVol + 1e-9 < fullVol;
+
+  const quote = derivFeed.getQuote(spec.symbol);
+  const side: Mt5Side = posQuery.side === 'sell' ? 'sell' : 'buy';
+  const closePrice =
+    params.overrideClosePrice !== undefined && Number.isFinite(params.overrideClosePrice)
+      ? roundToDigits(params.overrideClosePrice, spec.digits)
+      : quote
+        ? getExitPrice(side, quote)
+        : Number(posQuery.current_price || posQuery.open_price);
+
+  const result = await withTransaction(async (client) => {
+    const accRes = await client.query('SELECT * FROM terminal_accounts WHERE id = $1 FOR UPDATE', [accountId]);
+    const posRes = await client.query('SELECT * FROM terminal_positions WHERE id = $1 FOR UPDATE', [params.positionId]);
+    if (accRes.rows.length === 0 || posRes.rows.length === 0) {
+      const err = new Error('Position already closed') as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+    const p = posRes.rows[0];
+    const currency = String(accRes.rows[0].currency || 'USD');
+    const realizedProfit = calculatePnl({
+      side,
+      openPrice: Number(p.open_price),
+      closePrice,
+      volume: closeVol,
+      spec,
+      accountCurrency: currency,
+      getFxBid: (pair) => derivFeed.getFxBid(pair),
+    });
+    const ratio = closeVol / Number(p.volume);
+    const closedSwap = Number((Number(p.swap || 0) * ratio).toFixed(2));
+    const closedComm = Number((Number(p.commission || 0) * ratio).toFixed(2));
+    const netDelta = Number((realizedProfit + closedSwap + closedComm).toFixed(2));
+
+    const newBalance = Number((Number(accRes.rows[0].balance) + netDelta).toFixed(2));
+    await client.query(
+      'UPDATE terminal_accounts SET balance = $1, updated_at = NOW() WHERE id = $2',
+      [newBalance, accountId]
+    );
+
+    if (isPartial) {
+      const remainVol = Number((Number(p.volume) - closeVol).toFixed(6));
+      await client.query(
+        'UPDATE terminal_positions SET volume = $1, swap = $2, commission = $3, updated_at = NOW() WHERE id = $4',
+        [
+          remainVol,
+          Number((Number(p.swap || 0) - closedSwap).toFixed(2)),
+          Number((Number(p.commission || 0) - closedComm).toFixed(2)),
+          p.id,
+        ]
+      );
+    } else {
+      await client.query('DELETE FROM terminal_positions WHERE id = $1', [p.id]);
+    }
+
+    const dealTicket = generateTicketNumber();
+    const dealRes = await client.query(
+      `INSERT INTO terminal_history_deals (
+         deal_ticket, order_ticket, position_ticket, account_id, user_id, symbol, side, entry_type,
+         volume, open_price, close_price, stop_loss, take_profit, swap, commission, profit, comment, opened_at, closed_at
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'out',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
+       RETURNING *`,
+      [
+        dealTicket,
+        p.order_id,
+        p.ticket_number,
+        accountId,
+        ownerUserId,
+        spec.symbol,
+        side,
+        closeVol,
+        Number(p.open_price),
+        closePrice,
+        p.stop_loss,
+        p.take_profit,
+        closedSwap,
+        closedComm,
+        realizedProfit,
+        (params.reason || p.comment || '').slice(0, 120),
+        p.opened_at,
+      ]
+    );
+
+    return { deal: dealRes.rows[0], realizedProfit, newBalance };
+  });
+
+  await appendJournalLog({
+    userId: ownerUserId,
+    accountId,
+    source: 'Trades',
+    message: `Closed ${isPartial ? 'partial ' : ''}${closeVol} ${spec.symbol} @ ${closePrice.toFixed(spec.digits)} · P/L ${result.realizedProfit >= 0 ? '+' : ''}${result.realizedProfit.toFixed(2)} ${params.reason ? `(${params.reason})` : ''}`,
+  });
+
+  const overview = await getAccountOverview(ownerUserId, accountId);
+  terminalEvents.emit('trade:update', { userId: ownerUserId, accountId, overview });
+  return { deal: result.deal, realizedProfit: result.realizedProfit, newBalance: result.newBalance, overview };
+}
+
+export async function cancelTerminalOrder(params: {
+  userId: number;
+  orderId: number;
+  adminBypass?: boolean;
+}) {
+  const row = params.adminBypass
+    ? await queryOne<any>(
+        `UPDATE terminal_orders SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1 AND status = 'pending' RETURNING *`,
+        [params.orderId]
+      )
+    : await queryOne<any>(
+        `UPDATE terminal_orders SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1 AND user_id = $2 AND status = 'pending' RETURNING *`,
+        [params.orderId, params.userId]
+      );
+  if (!row) {
+    const err = new Error('Pending order not found or already closed') as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  const ownerUserId = Number(row.user_id);
+  const accountId = Number(row.account_id);
+  await appendJournalLog({
+    userId: ownerUserId,
+    accountId,
+    source: 'Orders',
+    message: `Cancelled pending order #${row.ticket_number} (${row.symbol})`,
+  });
+  const overview = await getAccountOverview(ownerUserId, accountId);
+  terminalEvents.emit('trade:update', { userId: ownerUserId, accountId, overview });
+  return { order: serializeOrder(row), overview };
+}
+
+const triggerLocks = new Set<string>();
+
+export async function processTickTriggers(symbol: string, quote: LiveQuote): Promise<void> {
+  if (triggerLocks.has(symbol)) return;
+  triggerLocks.add(symbol);
+  try {
+    const spec = derivFeed.getInstrument(symbol);
+    if (!spec) return;
+
+    // 1. Check Pending Orders on this symbol
+    const pendingRows = await query<any>(
+      `SELECT * FROM terminal_orders WHERE symbol = $1 AND status = 'pending' ORDER BY id ASC`,
+      [symbol]
+    );
+
+    for (const ord of pendingRows) {
+      const type = String(ord.type) as Mt5OrderType;
+      const triggerPrice = Number(ord.requested_price);
+      const limitPrice = ord.limit_price !== null && ord.limit_price !== undefined ? Number(ord.limit_price) : null;
+      const side: Mt5Side = ord.side === 'sell' ? 'sell' : 'buy';
+
+      if (type === 'buy_stop_limit' && !ord.stop_triggered_at) {
+        if (quote.ask >= triggerPrice) {
+          await execute(
+            `UPDATE terminal_orders SET type = 'buy_limit', requested_price = $1, stop_triggered_at = NOW(), updated_at = NOW()
+             WHERE id = $2 AND status = 'pending'`,
+            [limitPrice ?? triggerPrice, ord.id]
+          );
+          await appendJournalLog({
+            userId: Number(ord.user_id),
+            accountId: Number(ord.account_id),
+            source: 'Orders',
+            message: `Buy Stop Limit #${ord.ticket_number} activated -> Buy Limit @ ${(limitPrice ?? triggerPrice).toFixed(spec.digits)}`,
+          });
+        }
+        continue;
+      }
+
+      if (type === 'sell_stop_limit' && !ord.stop_triggered_at) {
+        if (quote.bid <= triggerPrice) {
+          await execute(
+            `UPDATE terminal_orders SET type = 'sell_limit', requested_price = $1, stop_triggered_at = NOW(), updated_at = NOW()
+             WHERE id = $2 AND status = 'pending'`,
+            [limitPrice ?? triggerPrice, ord.id]
+          );
+          await appendJournalLog({
+            userId: Number(ord.user_id),
+            accountId: Number(ord.account_id),
+            source: 'Orders',
+            message: `Sell Stop Limit #${ord.ticket_number} activated -> Sell Limit @ ${(limitPrice ?? triggerPrice).toFixed(spec.digits)}`,
+          });
+        }
+        continue;
+      }
+
+      let shouldFill = false;
+      let fillPrice = getFillPrice(side, quote);
+      if (type === 'buy_limit' && quote.ask <= triggerPrice) shouldFill = true;
+      if (type === 'sell_limit' && quote.bid >= triggerPrice) shouldFill = true;
+      if (type === 'buy_stop' && quote.ask >= triggerPrice) shouldFill = true;
+      if (type === 'sell_stop' && quote.bid <= triggerPrice) shouldFill = true;
+
+      if (shouldFill) {
+        await withTransaction(async (client) => {
+          const locked = await client.query(
+            `UPDATE terminal_orders SET status = 'filled', filled_price = $1, filled_at = NOW(), updated_at = NOW()
+             WHERE id = $2 AND status = 'pending' RETURNING *`,
+            [fillPrice, ord.id]
+          );
+          if (locked.rows.length === 0) return;
+          const posTicket = generateTicketNumber();
+          const dealTicket = generateTicketNumber() + 1;
+          await client.query(
+            `INSERT INTO terminal_positions (
+               ticket_number, account_id, user_id, order_id, symbol, side, volume,
+               open_price, current_price, stop_loss, take_profit, swap, commission, profit, comment
+             )
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,0,$12)`,
+            [
+              posTicket,
+              ord.account_id,
+              ord.user_id,
+              ord.id,
+              symbol,
+              side,
+              Number(ord.volume),
+              fillPrice,
+              getExitPrice(side, quote),
+              ord.stop_loss,
+              ord.take_profit,
+              String(ord.comment || ''),
+            ]
+          );
+          await client.query(
+            `INSERT INTO terminal_history_deals (
+               deal_ticket, order_ticket, position_ticket, account_id, user_id, symbol, side, entry_type,
+               volume, open_price, close_price, stop_loss, take_profit, swap, commission, profit, comment
+             )
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'in',$8,$9,$9,$10,$11,0,0,0,$12)`,
+            [
+              dealTicket,
+              ord.ticket_number,
+              posTicket,
+              ord.account_id,
+              ord.user_id,
+              symbol,
+              side,
+              Number(ord.volume),
+              fillPrice,
+              ord.stop_loss,
+              ord.take_profit,
+              `Triggered ${type}`,
+            ]
+          );
+        });
+        const overview = await getAccountOverview(Number(ord.user_id), Number(ord.account_id));
+        terminalEvents.emit('trade:update', {
+          userId: Number(ord.user_id),
+          accountId: Number(ord.account_id),
+          overview,
+        });
+      }
+    }
+
+    // 2. Check Open Positions for SL/TP triggers
+    const posRows = await query<any>(
+      `SELECT * FROM terminal_positions WHERE symbol = $1`,
+      [symbol]
+    );
+    const touchedAccounts = new Set<string>();
+    for (const pos of posRows) {
+      const side: Mt5Side = pos.side === 'sell' ? 'sell' : 'buy';
+      const exitPrice = getExitPrice(side, quote);
+      const sl = pos.stop_loss !== null && pos.stop_loss !== undefined ? Number(pos.stop_loss) : null;
+      const tp = pos.take_profit !== null && pos.take_profit !== undefined ? Number(pos.take_profit) : null;
+
+      let reason: string | null = null;
+      if (side === 'buy') {
+        if (sl !== null && exitPrice <= sl) reason = 'Stop Loss';
+        else if (tp !== null && exitPrice >= tp) reason = 'Take Profit';
+      } else {
+        if (sl !== null && exitPrice >= sl) reason = 'Stop Loss';
+        else if (tp !== null && exitPrice <= tp) reason = 'Take Profit';
+      }
+
+      if (reason) {
+        await closeTerminalPosition({
+          userId: Number(pos.user_id),
+          positionId: Number(pos.id),
+          reason,
+          overrideClosePrice: exitPrice,
+          adminBypass: true,
+        });
+      } else {
+        touchedAccounts.add(`${pos.user_id}:${pos.account_id}`);
+      }
+    }
+
+    // 3. Emit live equity snapshots & enforce Stop-Out (margin level <= 20%)
+    for (const pair of touchedAccounts) {
+      const [uidStr, aidStr] = pair.split(':');
+      const uid = Number(uidStr);
+      const aid = Number(aidStr);
+      const overview = await getAccountOverview(uid, aid);
+      if (overview.metrics.margin > 0 && overview.metrics.marginLevelPct <= 20 && overview.positions.length > 0) {
+        const worst = [...overview.positions].sort((a, b) => a.profit - b.profit)[0];
+        if (worst) {
+          await closeTerminalPosition({
+            userId: uid,
+            positionId: worst.id,
+            reason: 'Stop Out (20%)',
+            adminBypass: true,
+          });
+          continue;
+        }
+      }
+      terminalEvents.emit('account:equity', {
+        userId: uid,
+        accountId: aid,
+        metrics: overview.metrics,
+        positions: overview.positions,
+      });
+    }
+  } catch {
+    // keep feed loop resilient
+  } finally {
+    triggerLocks.delete(symbol);
+  }
+}
+
+let engineHookInstalled = false;
+export function initTerminalEngine(): void {
+  if (engineHookInstalled) return;
+  engineHookInstalled = true;
+  derivFeed.onTick((quote) => {
+    void processTickTriggers(quote.symbol, quote);
+  });
+}

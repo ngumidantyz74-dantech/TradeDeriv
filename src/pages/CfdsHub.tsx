@@ -189,31 +189,34 @@ export const CfdsHub: React.FC = () => {
           ? params.accountRef.trim().toUpperCase()
           : undefined;
       if (!resolvedConfig?.enabled) {
-        // Launch consolidated in-repo MT5 terminal via single-use SSO ticket
-        const ssoRes = await apiFetch<{
-          ok?: boolean;
-          launchUrl?: string;
-          pathLaunchUrl?: string;
-        }>('/api/mt5/auth/sso-launch', {
-          method: 'POST',
-          body: JSON.stringify({
-            accountRef: cleanRef,
-            accountMode,
-            isVirtual: accountMode === 'demo',
-          }),
-        }).catch(() => null);
-        if (ssoRes?.launchUrl || ssoRes?.pathLaunchUrl) {
-          const targetUrl = ssoRes.pathLaunchUrl || ssoRes.launchUrl!;
-          if (targetUrl.startsWith('/')) {
+        // Direct shared-session launch to embedded unified terminal (no cross-service SSO hop)
+        try {
+          const sessRes = await apiFetch<{
+            ok?: boolean;
+            authenticated?: boolean;
+            accounts?: Array<{ accountNumber: string; serverName: string; classification: string }>;
+            activeAccount?: { accountNumber: string; serverName: string; classification: string } | null;
+          }>('/api/terminal/auth/session').catch(() => null);
+          const wantedClass = accountMode === 'demo' ? 'demo' : 'real';
+          const matchedAcc =
+            sessRes?.accounts?.find((a) => a.classification === wantedClass) ||
+            sessRes?.activeAccount ||
+            null;
+          const qs = new URLSearchParams();
+          if (matchedAcc?.accountNumber) qs.set('account', matchedAcc.accountNumber);
+          if (matchedAcc?.serverName) qs.set('server', matchedAcc.serverName);
+          const isProdDqi =
+            typeof window !== 'undefined' &&
+            window.location.hostname.toLowerCase().endsWith('.dqianalyser.site');
+          const targetUrl = isProdDqi
+            ? `https://mt5.dqianalyser.site/${qs.toString() ? `?${qs.toString()}` : ''}`
+            : `/terminal${qs.toString() ? `?${qs.toString()}` : ''}`;
+          if (sessRes?.authenticated) {
             window.location.assign(targetUrl);
             return;
           }
-          const parsed = new URL(targetUrl);
-          const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-          if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
-            window.location.assign(parsed.toString());
-            return;
-          }
+        } catch {
+          // fall through to embedded panel fallback
         }
         if (resolvedConfig === null || resolvedConfig.status === 'error') {
           showToast('Unable to verify METAT5 terminal availability right now. Opening TradeDeriv terminal.', 'error');

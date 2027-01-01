@@ -55,6 +55,7 @@ import {
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 import { AdminQuantumTab } from '../components/AdminQuantumTab';
 import { AdminMt5Tab } from '../components/AdminMt5Tab';
+import { AdminTerminalTab } from '../components/AdminTerminalTab';
 import { BulkDeleteBar } from '../components/BulkDeleteBar';
 import { useApp } from '../context/AppContext';
 import { safeExternalHref } from '../lib/api';
@@ -5873,7 +5874,10 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
 
           {/* MT5 Terminal Full CRUD Console */}
           {activeTab === 'mt5' && (isSuperAdmin || hasPerm('clients.view') || hasPerm('markets.manage')) && (
-            <AdminMt5Tab adminFetch={adminFetch} flash={flash} />
+            <div className="space-y-8">
+              <AdminTerminalTab adminFetch={adminFetch} flash={flash} />
+              <AdminMt5Tab adminFetch={adminFetch} flash={flash} />
+            </div>
           )}
 
           {/* 11. Security & Diagnostics */}

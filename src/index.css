@@ -57,6 +57,25 @@
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
   }
+
+  .terminal-root {
+    --t-bg: #000000;
+    --t-bar: #0B0D12;
+    --t-card: #0D1017;
+    --t-border: #1A1F2B;
+    --t-buy: #2196F3;
+    --t-sell: #EF5350;
+    --t-bid: #26A69A;
+    --t-deriv: #FF444F;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background: #000000;
+    color: #F4F6FA;
+  }
+
+  .terminal-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 @layer utilities {
