@@ -141,6 +141,264 @@ export async function ensureDemoTerminalAccount(userId: number, holderName?: str
   return fallback ? serializeTerminalAccount(fallback) : null;
 }
 
+function deriveEightDigitAccountNumber(seed: string, fallbackOffset = 0): string {
+  const digitsOnly = String(seed || '').replace(/\D+/g, '');
+  if (digitsOnly.length >= 6 && digitsOnly.length <= 12) {
+    return digitsOnly.slice(-8);
+  }
+  const hash = crypto.createHash('sha256').update(String(seed || fallbackOffset)).digest();
+  const num = 20_000_000 + (hash.readUInt32BE(0) % 19_999_999);
+  return String(num);
+}
+
+/**
+ * Idempotently synchronizes all active authoritative `metat5_accounts` rows
+ * (both Real CFD and Demo) for a user into `terminal_accounts` via `linked_metat5_ref`.
+ * Never mixes accounts across users; strictly scoped to WHERE user_id = $1.
+ */
+export async function syncUserTerminalAccountsFromAuthoritative(
+  userId: number,
+  holderName?: string
+): Promise<any[]> {
+  let resolvedHolder = (holderName || '').trim().toUpperCase();
+  if (!resolvedHolder) {
+    const u = await queryOne<any>('SELECT full_name, email FROM users WHERE id = $1', [userId]);
+    resolvedHolder = String(u?.full_name || u?.email?.split('@')[0] || 'DERIV TRADER')
+      .trim()
+      .toUpperCase();
+  }
+
+  let m5Rows: any[] = [];
+  try {
+    m5Rows = await query<any>(
+      `SELECT id, metat5_account_ref, user_id, connected_account_id, external_login_id,
+              account_type, wallet_bucket, currency, is_virtual, leverage, status,
+              allocated_balance, reserved_margin
+       FROM metat5_accounts
+       WHERE user_id = $1 AND status = 'active'
+       ORDER BY is_virtual ASC, id ASC`,
+      [userId]
+    );
+  } catch {
+    // Graceful fallback if running on a minimal schema without metat5_accounts
+    m5Rows = [];
+  }
+
+  for (const m5 of m5Rows) {
+    const ref = String(m5.metat5_account_ref || '').trim();
+    if (!ref) continue;
+    const isDemo = Boolean(m5.is_virtual);
+    const serverName = isDemo ? 'Deriv-Demo' : 'Deriv-Server-02';
+    const classification = isDemo ? 'demo' : 'real';
+    const accNum = deriveEightDigitAccountNumber(m5.external_login_id || ref, Number(m5.id));
+    const authBal = Number(m5.allocated_balance ?? 0);
+    const leverage = Number(m5.leverage || 1000);
+    const currency = String(m5.currency || 'USD').toUpperCase();
+
+    const existing = await queryOne<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 AND linked_metat5_ref = $2 LIMIT 1`,
+      [userId, ref]
+    );
+
+    if (existing) {
+      // Keep terminal balance synchronized with authoritative metat5_accounts.allocated_balance
+      if (
+        Math.abs(Number(existing.balance) - authBal) > 0.005 ||
+        Number(existing.leverage) !== leverage ||
+        String(existing.classification) !== classification
+      ) {
+        await execute(
+          `UPDATE terminal_accounts
+           SET balance = $1, leverage = $2, classification = $3, server_name = $4,
+               currency = $5, holder_name = $6, updated_at = NOW()
+           WHERE id = $7 AND user_id = $8`,
+          [authBal, leverage, classification, serverName, currency, resolvedHolder, existing.id, userId]
+        );
+      }
+    } else {
+      if (isDemo && authBal <= 0) {
+        // Leave standalone Deriv-Demo virtual balance intact when authoritative demo row is unfunded
+        continue;
+      }
+      // If there's an unlinked demo terminal account on Deriv-Demo, link it cleanly
+      const unlinkedDemo = isDemo
+        ? await queryOne<any>(
+            `SELECT * FROM terminal_accounts
+             WHERE user_id = $1 AND classification = 'demo' AND server_name = 'Deriv-Demo'
+               AND (linked_metat5_ref IS NULL OR BTRIM(linked_metat5_ref) = '')
+             ORDER BY id ASC LIMIT 1`,
+            [userId]
+          )
+        : null;
+
+      if (unlinkedDemo) {
+        await execute(
+          `UPDATE terminal_accounts
+           SET linked_metat5_ref = $1, balance = $2, leverage = $3, currency = $4, updated_at = NOW()
+           WHERE id = $5 AND user_id = $6`,
+          [ref, authBal, leverage, currency, unlinkedDemo.id, userId]
+        );
+      } else {
+        await execute(
+          `INSERT INTO terminal_accounts (
+             user_id, account_number, server_name, broker_code, broker_name, holder_name,
+             classification, region, margin_mode, currency, leverage, balance, credit,
+             trading_enabled, status, linked_metat5_ref
+           )
+           VALUES ($1,$2,$3,'DerivSVG','Deriv (SVG) LLC',$4,$5,'SVG','Hedging',$6,$7,$8,0.00,TRUE,'active',$9)
+           ON CONFLICT (user_id, account_number, server_name) DO UPDATE
+             SET linked_metat5_ref = EXCLUDED.linked_metat5_ref,
+                 balance = EXCLUDED.balance,
+                 leverage = EXCLUDED.leverage,
+                 updated_at = NOW()`,
+          [userId, accNum, serverName, resolvedHolder, classification, currency, leverage, authBal, ref]
+        );
+      }
+    }
+  }
+
+  // Always guarantee every user has at least one Deriv-Demo account
+  const hasDemo = await queryOne<any>(
+    `SELECT id FROM terminal_accounts WHERE user_id = $1 AND classification = 'demo' LIMIT 1`,
+    [userId]
+  );
+  if (!hasDemo) {
+    await ensureDemoTerminalAccount(userId, resolvedHolder);
+  }
+
+  return query<any>(
+    `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+    [userId]
+  );
+}
+
+/**
+ * Mirrors an authoritative Wallet <-> CFD transfer immediately into `terminal_accounts`,
+ * appends a `balance` deal in `terminal_history_deals`, and broadcasts `trade:update` on `/ws/terminal`.
+ */
+export async function syncTerminalAccountBalanceAfterTransfer(params: {
+  userId: number;
+  accountRef: string;
+  delta: number;
+  mode: 'real' | 'demo';
+  referenceId: string;
+  comment?: string;
+}): Promise<void> {
+  if (!params.accountRef) return;
+  try {
+    await syncUserTerminalAccountsFromAuthoritative(params.userId);
+    const termAcc = await queryOne<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 AND linked_metat5_ref = $2 LIMIT 1`,
+      [params.userId, params.accountRef]
+    );
+    if (!termAcc) return;
+
+    if (Math.abs(params.delta) > 0.001) {
+      const ticket = generateTicketNumber();
+      await execute(
+        `INSERT INTO terminal_history_deals (
+           deal_ticket, account_id, user_id, symbol, side, entry_type, volume, open_price, close_price, profit, comment
+         )
+         VALUES ($1,$2,$3,'BALANCE',$4,'balance',0,0,0,$5,$6)`,
+        [
+          ticket,
+          termAcc.id,
+          params.userId,
+          params.delta >= 0 ? 'buy' : 'sell',
+          Number(params.delta.toFixed(2)),
+          String(params.comment || `Transfer ${params.referenceId}`).slice(0, 120),
+        ]
+      );
+    }
+
+    const overview = await getAccountOverview(params.userId, Number(termAcc.id));
+    terminalEvents.emit('trade:update', {
+      userId: params.userId,
+      accountId: Number(termAcc.id),
+      overview,
+    });
+  } catch {
+    // Non-fatal real-time broadcast sync
+  }
+}
+
+async function syncLinkedMetaT5StateInTx(
+  client: any,
+  terminalAccRow: any,
+  nextBalance: number | null,
+  currency: string,
+  leverage: number
+): Promise<void> {
+  const ref = String(terminalAccRow?.linked_metat5_ref || '').trim();
+  if (!ref) return;
+  const userId = Number(terminalAccRow.user_id);
+
+  const m5Res = await client.query(
+    `SELECT * FROM metat5_accounts WHERE metat5_account_ref = $1 AND user_id = $2 FOR UPDATE`,
+    [ref, userId]
+  );
+  if (m5Res.rows.length === 0) return;
+  const m5 = m5Res.rows[0];
+
+  const posRes = await client.query(
+    `SELECT * FROM terminal_positions WHERE account_id = $1 AND user_id = $2`,
+    [terminalAccRow.id, userId]
+  );
+  const enriched = posRes.rows.map((p: any) => enrichPosition(p, currency, leverage));
+  const usedMargin = Number(enriched.reduce((s: number, p: any) => s + Number(p.margin || 0), 0).toFixed(2));
+  const unrealizedPnl = Number(enriched.reduce((s: number, p: any) => s + Number(p.profit || 0), 0).toFixed(2));
+  const finalBalance = nextBalance !== null ? Number(nextBalance.toFixed(2)) : Number(m5.allocated_balance ?? 0);
+  const equity = Number((finalBalance + unrealizedPnl).toFixed(2));
+
+  await client.query(
+    `UPDATE metat5_accounts
+     SET allocated_balance = $1, reserved_margin = $2, unrealized_pnl = $3, equity = $4,
+         sync_sequence = sync_sequence + 1, last_synced_at = NOW(), updated_at = NOW()
+     WHERE id = $5 AND user_id = $6`,
+    [finalBalance, usedMargin, unrealizedPnl, equity, m5.id, userId]
+  );
+
+  // If balance changed (trade close/SL/TP/stop-out), mirror cleanly to connected_accounts + wallet bucket JSON
+  if (nextBalance !== null && m5.connected_account_id) {
+    await client.query(
+      `UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW()
+       WHERE id = $2 AND user_id = $3`,
+      [finalBalance, m5.connected_account_id, userId]
+    );
+    const bucket = String(m5.wallet_bucket || 'mt5_standard');
+    const isDemo = Boolean(m5.is_virtual);
+    const uRes = await client.query(
+      `SELECT real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE`,
+      [userId]
+    );
+    if (uRes.rows.length > 0 && (bucket === 'mt5_standard' || bucket === 'mt5_gold')) {
+      const col = isDemo ? 'demo_wallets_json' : 'real_wallets_json';
+      const rawObj = uRes.rows[0][col];
+      let wallets: Record<string, number> = { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+      if (rawObj && typeof rawObj === 'object') {
+        wallets = { ...wallets, ...rawObj };
+      } else if (typeof rawObj === 'string') {
+        try {
+          wallets = { ...wallets, ...JSON.parse(rawObj) };
+        } catch {
+          // keep defaults
+        }
+      }
+      const sumRes = await client.query(
+        `SELECT COALESCE(SUM(allocated_balance), 0)::numeric(18,2) AS total
+         FROM metat5_accounts
+         WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3 AND status = 'active'`,
+        [userId, isDemo, bucket]
+      );
+      wallets[bucket] = Number(sumRes.rows[0]?.total ?? finalBalance);
+      await client.query(
+        `UPDATE users SET ${col} = $1, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(wallets), userId]
+      );
+    }
+  }
+}
+
 export async function ensureUserPreferences(userId: number) {
   let row = await queryOne<any>(
     'SELECT * FROM terminal_user_preferences WHERE user_id = $1',
@@ -497,6 +755,8 @@ export async function placeTerminalOrder(input: PlaceOrderInput) {
         [dealTicket, orderTicket, posTicket, input.accountId, input.userId, spec.symbol, side, volume, fillPrice, stopLoss, takeProfit, comment]
       );
 
+      await syncLinkedMetaT5StateInTx(client, freshAcc.rows[0], null, currency, leverage);
+
       return { order: ordRes.rows[0], position: posRes.rows[0] };
     });
 
@@ -516,7 +776,25 @@ export async function placeTerminalOrder(input: PlaceOrderInput) {
     };
   }
 
-  // Pending Order
+  // Pending Order — validate available Free Margin before accepting
+  const pendingReqMargin = calculateRequiredMargin({
+    spec,
+    volume,
+    price: Number(requestedPrice),
+    leverage,
+    accountCurrency: currency,
+    getFxBid: (pair) => derivFeed.getFxBid(pair),
+  });
+  const preOverview = await getAccountOverview(input.userId, input.accountId);
+  if (preOverview.metrics.freeMargin + 0.001 < pendingReqMargin) {
+    const err = new Error(
+      `Not enough free margin for pending order. Required ${pendingReqMargin.toFixed(2)} ${currency}, available ${preOverview.metrics.freeMargin.toFixed(2)} ${currency}.`
+    ) as Error & { status?: number; code?: string };
+    err.status = 400;
+    err.code = 'INSUFFICIENT_MARGIN';
+    throw err;
+  }
+
   const orderTicket = generateTicketNumber();
   const inserted = await queryOne<any>(
     `INSERT INTO terminal_orders (
@@ -710,6 +988,14 @@ export async function closeTerminalPosition(params: {
         (params.reason || p.comment || '').slice(0, 120),
         p.opened_at,
       ]
+    );
+
+    await syncLinkedMetaT5StateInTx(
+      client,
+      accRes.rows[0],
+      newBalance,
+      currency,
+      Number(accRes.rows[0].leverage || 1000)
     );
 
     return { deal: dealRes.rows[0], realizedProfit, newBalance };

@@ -95,7 +95,9 @@ export const TerminalApp: React.FC = () => {
 
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const initialAccParam = urlParams.get('account') || '';
-  const initialSrvParam = urlParams.get('server') || 'Deriv-Demo';
+  const initialSrvParam = urlParams.get('server') || '';
+  const initialModeParam = urlParams.get('mode') || '';
+  const initialRefParam = urlParams.get('accountRef') || '';
 
   const loadOverview = useCallback(async (accountId: number) => {
     try {
@@ -128,12 +130,16 @@ export const TerminalApp: React.FC = () => {
     let active = true;
     (async () => {
       try {
+        const sessQs = new URLSearchParams();
+        if (initialAccParam) sessQs.set('account', initialAccParam);
+        if (initialSrvParam) sessQs.set('server', initialSrvParam);
+        if (initialModeParam) sessQs.set('mode', initialModeParam);
+        if (initialRefParam) sessQs.set('accountRef', initialRefParam);
+        const sessUrl = `/api/terminal/auth/session${sessQs.toString() ? `?${sessQs.toString()}` : ''}`;
         const [brokerRes, instRes, sessRes] = await Promise.all([
           terminalFetch('/api/terminal/brokers').catch(() => ({ brokers: [], servers: [] })),
           terminalFetch('/api/terminal/instruments').catch(() => ({ instruments: [] })),
-          terminalFetch(
-            `/api/terminal/auth/session${initialAccParam ? `?account=${encodeURIComponent(initialAccParam)}&server=${encodeURIComponent(initialSrvParam)}` : ''}`
-          ).catch(() => ({ authenticated: false })),
+          terminalFetch(sessUrl).catch(() => ({ authenticated: false })),
         ]);
         if (!active) return;
         setBrokers(brokerRes.brokers || []);
@@ -163,7 +169,7 @@ export const TerminalApp: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [initialAccParam, initialSrvParam, loadOverview]);
+  }, [initialAccParam, initialSrvParam, initialModeParam, initialRefParam, loadOverview]);
 
   // Initial quotes snapshot + candle fetch
   useEffect(() => {
@@ -424,7 +430,7 @@ export const TerminalApp: React.FC = () => {
           brokers={brokers}
           servers={servers}
           initialAccountNumber={initialAccParam}
-          initialServer={initialSrvParam}
+          initialServer={initialSrvParam || 'Deriv-Demo'}
           canGoBack={authenticated}
           onBack={() => setView('accounts')}
           onLogin={handleLogin}

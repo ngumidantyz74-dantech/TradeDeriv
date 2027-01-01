@@ -25,6 +25,7 @@ import {
   placeTerminalOrder,
   resolveActiveUserAccount,
   serializeTerminalAccount,
+  syncUserTerminalAccountsFromAuthoritative,
 } from '../terminal/engine.ts';
 
 const router = Router();
@@ -184,19 +185,17 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
     }
 
     const userId = Number(userRow.id);
+    const accounts = await syncUserTerminalAccountsFromAuthoritative(userId, String(userRow.full_name || ''));
     if (!targetAccount) {
-      await ensureDemoTerminalAccount(userId, String(userRow.full_name || ''));
-      targetAccount = await resolveActiveUserAccount(userId);
+      targetAccount = accounts[0] || (await resolveActiveUserAccount(userId));
+    } else {
+      targetAccount = accounts.find((a: any) => Number(a.id) === Number(targetAccount.id)) || targetAccount;
     }
 
     const token = signUserToken({ id: userId, email: userRow.email, role: userRow.role }, '7d');
     res.cookie(TERMINAL_SESSION_COOKIE, token, getTerminalCookieOptions(req));
     res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
 
-    const accounts = await query<any>(
-      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
-      [userId]
-    );
     const prefs = await ensureUserPreferences(userId);
 
     await appendJournalLog({
@@ -236,29 +235,34 @@ router.get('/terminal/auth/session', requireDb, async (req: AuthRequest, res) =>
       return;
     }
 
-    let accounts = await query<any>(
-      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
-      [user.id]
-    );
-    if (accounts.length === 0) {
-      await ensureDemoTerminalAccount(user.id, user.fullName);
-      accounts = await query<any>(
-        `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
-        [user.id]
-      );
-    }
+    const accounts = await syncUserTerminalAccountsFromAuthoritative(user.id, user.fullName);
 
-    // Optional preferred account query param (?account=<num>&server=<srv>) from CFDs launch
+    // Optional preferred account query params (?accountRef=<ref>&account=<num>&server=<srv>&mode=<real|demo>) from CFDs launch
+    const prefRef = String(req.query.accountRef || '').trim().toUpperCase();
     const prefNum = String(req.query.account || '').trim();
     const prefSrv = String(req.query.server || '').trim();
+    const prefMode = String(req.query.mode || '').trim().toLowerCase();
     let active = accounts[0] || null;
-    if (prefNum) {
-      const matched = accounts.find(
+    if (prefRef) {
+      const byRef = accounts.find((a: any) => String(a.linked_metat5_ref || '').toUpperCase() === prefRef);
+      if (byRef) active = byRef;
+    }
+    if (active === accounts[0] && prefNum) {
+      const byNum = accounts.find(
         (a: any) =>
           String(a.account_number).toLowerCase() === prefNum.toLowerCase() &&
           (!prefSrv || String(a.server_name).toLowerCase() === prefSrv.toLowerCase())
       );
-      if (matched) active = matched;
+      if (byNum) active = byNum;
+    }
+    if (
+      active &&
+      (prefMode === 'real' || prefMode === 'demo') &&
+      (!prefRef || String(active.linked_metat5_ref || '').toUpperCase() !== prefRef) &&
+      (!prefNum || String(active.account_number).toLowerCase() !== prefNum.toLowerCase())
+    ) {
+      const byMode = accounts.find((a: any) => String(a.classification) === prefMode);
+      if (byMode) active = byMode;
     }
 
     const prefs = await ensureUserPreferences(user.id);
@@ -300,10 +304,7 @@ router.post('/terminal/auth/consent', requireDb, requireTerminalUser, async (req
 router.get('/terminal/accounts', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
   try {
     const user = getReqUser(req);
-    const rows = await query<any>(
-      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
-      [user.id]
-    );
+    const rows = await syncUserTerminalAccountsFromAuthoritative(user.id, user.fullName);
     res.json({ ok: true, accounts: rows.map(serializeTerminalAccount) });
   } catch (err) {
     handleErr(res, err);
@@ -437,6 +438,7 @@ router.put('/terminal/preferences', requireDb, requireTerminalUser, async (req: 
 router.get('/terminal/overview', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
   try {
     const user = getReqUser(req);
+    await syncUserTerminalAccountsFromAuthoritative(user.id, user.fullName);
     const requestedId = req.query.accountId ? Number(req.query.accountId) : null;
     const acc = await resolveActiveUserAccount(user.id, requestedId);
     const overview = await getAccountOverview(user.id, Number(acc.id));

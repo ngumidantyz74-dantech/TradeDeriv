@@ -1155,7 +1155,7 @@ async function bootstrapServer() {
       }
       const isQ = Boolean(res.locals.isQuantumHost);
       const isMt5 = Boolean(res.locals.isMt5Host);
-      const isMt5Path = /^\/mt5(?:\/|$)/i.test(req.path);
+      const isMt5Path = /^\/(?:mt5|terminal)(?:\/|$)/i.test(req.path);
       const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
       const html = isQ ? cachedQuantumIndexHtml : isMt5 || isMt5Path ? cachedMt5IndexHtml : cachedDistIndexHtml;
       const etag = isQ ? quantumHtmlEtag : isMt5 || isMt5Path ? mt5HtmlEtag : mainHtmlEtag;
@@ -1186,7 +1186,7 @@ async function bootstrapServer() {
     app.use(async (req, res, next) => {
       res.vary('Host');
       const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
-      const isMt5Path = /^\/mt5(?:\/|$)/i.test(req.path);
+      const isMt5Path = /^\/(?:mt5|terminal)(?:\/|$)/i.test(req.path);
       if ((res.locals.isMt5Host || isMt5Path) && req.method === 'GET' && !req.path.startsWith('/api') && !/\.(?:js|mjs|ts|tsx|css|svg|png|jpg|jpeg|webp|woff2?|map|json)$/i.test(req.path)) {
         try {
           const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');

@@ -149,113 +149,57 @@ export const CfdsHub: React.FC = () => {
     if (launchingMetat5Ref.current) return;
     launchingMetat5Ref.current = true;
     try {
-      let resolvedConfig = metat5Config;
-      if (resolvedConfig === null && user?.id) {
-        const cfgRes = await apiFetch<{
-          ok?: boolean;
-          enabled?: boolean;
-          terminalUrl?: string;
-          broker?: {
-            brokerName?: string;
-            companyName?: string;
-            realServer?: string;
-            demoServer?: string;
-            realServerRegion?: string;
-            demoServerRegion?: string;
-          };
-        }>('/api/integrations/metat5/config', {
-          retryOnColdStart: true,
-          maxRetries: 3,
-          onWaking: () => setWakingBroker(true),
-        }).catch(() => null);
-        setWakingBroker(false);
-        if (cfgRes) {
-          const enabled = Boolean(cfgRes.enabled && cfgRes.terminalUrl);
-          resolvedConfig = {
-            enabled,
-            terminalUrl: String(cfgRes.terminalUrl || ''),
-            status: enabled ? 'available' : 'unavailable',
-            brokerName: cfgRes.broker?.brokerName || cfgRes.broker?.companyName,
-            realServer: cfgRes.broker?.realServer,
-            demoServer: cfgRes.broker?.demoServer,
-            realServerRegion: cfgRes.broker?.realServerRegion,
-            demoServerRegion: cfgRes.broker?.demoServerRegion,
-          };
-          setMetat5Config(resolvedConfig);
-        }
-      }
       const cleanRef =
         params.accountRef && /^MT5A_[A-F0-9]{12,32}$/i.test(params.accountRef.trim())
           ? params.accountRef.trim().toUpperCase()
           : undefined;
-      if (!resolvedConfig?.enabled) {
-        // Direct shared-session launch to embedded unified terminal (no cross-service SSO hop)
-        try {
-          const sessRes = await apiFetch<{
-            ok?: boolean;
-            authenticated?: boolean;
-            accounts?: Array<{ accountNumber: string; serverName: string; classification: string }>;
-            activeAccount?: { accountNumber: string; serverName: string; classification: string } | null;
-          }>('/api/terminal/auth/session').catch(() => null);
-          const wantedClass = accountMode === 'demo' ? 'demo' : 'real';
+      // Always launch embedded same-origin /terminal directly (zero external subdomain or S2S SSO hop)
+      try {
+        const wantedClass = accountMode === 'demo' ? 'demo' : 'real';
+        const sessionQs = new URLSearchParams({ mode: wantedClass });
+        if (cleanRef) sessionQs.set('accountRef', cleanRef);
+        const sessRes = await apiFetch<{
+          ok?: boolean;
+          authenticated?: boolean;
+          accounts?: Array<{
+            accountNumber: string;
+            serverName: string;
+            classification: string;
+            linkedMetaT5Ref?: string | null;
+          }>;
+          activeAccount?: {
+            accountNumber: string;
+            serverName: string;
+            classification: string;
+            linkedMetaT5Ref?: string | null;
+          } | null;
+        }>(`/api/terminal/auth/session?${sessionQs.toString()}`).catch(() => null);
+
+        if (sessRes?.authenticated) {
           const matchedAcc =
-            sessRes?.accounts?.find((a) => a.classification === wantedClass) ||
-            sessRes?.activeAccount ||
+            (cleanRef
+              ? sessRes.accounts?.find((a) => String(a.linkedMetaT5Ref || '').toUpperCase() === cleanRef)
+              : null) ||
+            sessRes.activeAccount ||
+            sessRes.accounts?.find((a) => a.classification === wantedClass) ||
             null;
           const qs = new URLSearchParams();
           if (matchedAcc?.accountNumber) qs.set('account', matchedAcc.accountNumber);
           if (matchedAcc?.serverName) qs.set('server', matchedAcc.serverName);
-          const isProdDqi =
-            typeof window !== 'undefined' &&
-            window.location.hostname.toLowerCase().endsWith('.dqianalyser.site');
-          const targetUrl = isProdDqi
-            ? `https://mt5.dqianalyser.site/${qs.toString() ? `?${qs.toString()}` : ''}`
-            : `/terminal${qs.toString() ? `?${qs.toString()}` : ''}`;
-          if (sessRes?.authenticated) {
-            window.location.assign(targetUrl);
-            return;
-          }
-        } catch {
-          // fall through to embedded panel fallback
+          qs.set('mode', wantedClass);
+          if (cleanRef) qs.set('accountRef', cleanRef);
+          window.location.assign(`/terminal?${qs.toString()}`);
+          return;
         }
-        if (resolvedConfig === null || resolvedConfig.status === 'error') {
-          showToast('Unable to verify METAT5 terminal availability right now. Opening TradeDeriv terminal.', 'error');
-        } else {
-          showToast('Opening TradeDeriv CFD terminal.', 'info');
-        }
-        openCfdTrade(params);
-        return;
+      } catch {
+        // fall through to embedded panel fallback
       }
-      const res = await apiFetch<{ ok?: boolean; launchUrl?: string }>('/api/integrations/metat5/sso/tickets', {
-        method: 'POST',
-        retryOnColdStart: true,
-        maxRetries: 3,
-        onWaking: () => {
-          setWakingBroker(true);
-          showToast('Waking broker service...', 'info');
-        },
-        body: JSON.stringify({
-          accountId: params.accountId && params.accountId > 0 ? params.accountId : undefined,
-          accountRef: cleanRef,
-          isVirtual: accountMode === 'demo',
-          environment: accountMode,
-          accountMode,
-          preferredBucket: params.bucket,
-        }),
-      });
-      setWakingBroker(false);
-      if (!res?.launchUrl) {
-        throw new Error('METAT5 launch ticket was not returned.');
-      }
-      const parsed = new URL(res.launchUrl);
-      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
-        throw new Error('Rejected insecure METAT5 launch URL.');
-      }
-      window.location.assign(parsed.toString());
+      showToast('Opening CFD trading terminal.', 'info');
+      openCfdTrade(params);
+      return;
     } catch (err) {
       setWakingBroker(false);
-      showToast(err instanceof Error ? err.message : 'Unable to launch METAT5 terminal', 'error');
+      showToast(err instanceof Error ? err.message : 'Unable to open trading terminal', 'error');
     } finally {
       launchingMetat5Ref.current = false;
     }

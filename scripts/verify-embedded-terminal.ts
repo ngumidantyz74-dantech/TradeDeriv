@@ -343,6 +343,170 @@ async function main() {
       assert.equal(fsRes.status, 200);
       assert.ok(fsRes.data.feedStatus.instrumentCount >= 40);
     });
+
+    await test('8. Real CFD metat5_accounts hydration + atomic close sync + transfer deal broadcast', async () => {
+      const { syncUserTerminalAccountsFromAuthoritative, syncTerminalAccountBalanceAfterTransfer, terminalEvents } =
+        await import('../server/terminal/engine.ts');
+
+      // Seed a dedicated Real CFD user with connected_accounts + metat5_accounts ($250.00)
+      const userC = await db.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, real_wallets_json)
+         VALUES ('charlie-real@example.com', $1, 'Charlie Real', 'user', 'active', TRUE, $2) RETURNING id`,
+        [hashA, JSON.stringify({ main_usd: 100, options: 0, mt5_standard: 250, mt5_gold: 0, exchange_usdt: 0 })]
+      );
+      const tokenC = signUserToken({ id: userC!.id, email: 'charlie-real@example.com', role: 'user' });
+      const ca = await db.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, is_virtual, currency, balance, last_known_balance)
+         VALUES ($1, 'CR99887766', 'CR99887766', 'CFDs | Standard', FALSE, 'USD', 250.00, 250.00) RETURNING id`,
+        [userC!.id]
+      );
+      const refC = 'MT5A_112233445566AABB';
+      await db.execute(
+        `INSERT INTO metat5_accounts (
+           metat5_account_ref, user_id, connected_account_id, external_login_id,
+           account_type, wallet_bucket, currency, is_virtual, leverage, status, allocated_balance, equity
+         )
+         VALUES ($1, $2, $3, '30445566', 'standard', 'mt5_standard', 'USD', FALSE, 1000, 'active', 250.00, 250.00)`,
+        [refC, userC!.id, ca!.id]
+      );
+      // Also seed an unfunded demo metat5_accounts row ($0) and confirm Deriv-Demo stays $10,000
+      await db.execute(
+        `INSERT INTO metat5_accounts (
+           metat5_account_ref, user_id, external_login_id, account_type, wallet_bucket, currency, is_virtual, leverage, status, allocated_balance, equity
+         )
+         VALUES ('MT5A_DDEEFF0011223344', $1, '40445577', 'standard', 'mt5_standard', 'USD', TRUE, 1000, 'active', 0.00, 0.00)`,
+        [userC!.id]
+      );
+
+      await syncUserTerminalAccountsFromAuthoritative(userC!.id, 'Charlie Real');
+
+      // Session lookup with ?mode=real&accountRef=... hydrates exact $250.00 Real account
+      const sessReal = await reqJson(
+        baseUrl,
+        'GET',
+        `/api/terminal/auth/session?mode=real&accountRef=${refC}`,
+        { token: tokenC }
+      );
+      assert.equal(sessReal.status, 200);
+      assert.equal(sessReal.data.activeAccount.classification, 'real');
+      assert.equal(sessReal.data.activeAccount.balance, 250);
+      assert.equal(sessReal.data.activeAccount.accountNumber, '30445566');
+      assert.equal(sessReal.data.activeAccount.serverName, 'Deriv-Server-02');
+
+      const demoC = sessReal.data.accounts.find((a: any) => a.classification === 'demo');
+      assert.ok(demoC);
+      assert.equal(demoC.balance, 10000, 'Unfunded demo metat5_accounts row must not clobber $10,000 Deriv-Demo');
+
+      // Simulate a Wallet -> CFD transfer of +$50.00 and verify balance deal + WS trade:update event
+      await db.execute(
+        `UPDATE metat5_accounts SET allocated_balance = 300.00, equity = 300.00 WHERE metat5_account_ref = $1 AND user_id = $2`,
+        [refC, userC!.id]
+      );
+      let wsEventSeen = false;
+      const listener = (ev: any) => {
+        if (ev.userId === userC!.id && ev.accountId === sessReal.data.activeAccount.id) {
+          wsEventSeen = true;
+        }
+      };
+      terminalEvents.on('trade:update', listener);
+      await syncTerminalAccountBalanceAfterTransfer({
+        userId: userC!.id,
+        accountRef: refC,
+        delta: 50.0,
+        mode: 'real',
+        referenceId: 'TX_TEST_50',
+        comment: 'Wallet to CFD transfer',
+      });
+      terminalEvents.off('trade:update', listener);
+      assert.equal(wsEventSeen, true, 'Transfer must emit trade:update on terminalEvents');
+
+      const balDeal = await db.queryOne<any>(
+        `SELECT entry_type, profit FROM terminal_history_deals WHERE account_id = $1 AND user_id = $2 AND entry_type = 'balance'`,
+        [sessReal.data.activeAccount.id, userC!.id]
+      );
+      assert.ok(balDeal);
+      assert.equal(Number(balDeal.profit), 50);
+
+      // Open and close a 0.001 lot Volatility 75 Index position on the Real CFD account
+      derivFeed.emitSyntheticTick('Volatility 75 Index', 500000.0, 500004.5);
+      const openReal = await reqJson(baseUrl, 'POST', '/api/terminal/orders', {
+        token: tokenC,
+        body: { accountId: sessReal.data.activeAccount.id, symbol: 'Volatility 75 Index', side: 'buy', type: 'market', volume: 0.001 },
+      });
+      assert.equal(openReal.status, 201);
+
+      // Price rises +2000.00 -> 0.001 * 2000 = +2.00 profit
+      derivFeed.emitSyntheticTick('Volatility 75 Index', 502004.5, 502009.0);
+      const closeReal = await reqJson(baseUrl, 'POST', `/api/terminal/positions/${openReal.data.position.id}/close`, {
+        token: tokenC,
+        body: {},
+      });
+      assert.equal(closeReal.status, 200);
+      assert.equal(closeReal.data.realizedProfit, 2);
+      assert.equal(closeReal.data.newBalance, 302);
+
+      // Verify metat5_accounts, connected_accounts, and users.real_wallets_json all reflect $302.00
+      const m5After = await db.queryOne<any>(
+        `SELECT allocated_balance, equity FROM metat5_accounts WHERE metat5_account_ref = $1`,
+        [refC]
+      );
+      const caAfter = await db.queryOne<any>(`SELECT balance FROM connected_accounts WHERE id = $1`, [ca!.id]);
+      const uAfter = await db.queryOne<any>(`SELECT real_wallets_json FROM users WHERE id = $1`, [userC!.id]);
+      const rwAfter = JSON.parse(String(uAfter.real_wallets_json));
+      assert.equal(Number(m5After.allocated_balance), 302);
+      assert.equal(Number(caAfter.balance), 302);
+      assert.equal(Number(rwAfter.mt5_standard), 302);
+
+      // User B cannot access User C's Real CFD account
+      const crossC = await reqJson(baseUrl, 'POST', `/api/terminal/accounts/${sessReal.data.activeAccount.id}/select`, {
+        token: tokenB,
+      });
+      assert.equal(crossC.status, 403);
+    });
+
+    await test('9. Pending order rejects with 400 INSUFFICIENT_MARGIN when Free Margin is too low', async () => {
+      // Request 100 lots EURUSD buy_limit ($10,900 margin at 1:1000 > $10,000 demo free margin)
+      const overMargin = await reqJson(baseUrl, 'POST', '/api/terminal/orders', {
+        token: tokenA,
+        body: { accountId: demoA.id, symbol: 'EURUSD', side: 'buy', type: 'buy_limit', volume: 100, price: 1.09 },
+      });
+      assert.equal(overMargin.status, 400);
+      assert.equal(overMargin.data.code, 'INSUFFICIENT_MARGIN');
+    });
+
+    await test('10. Deriv-Demo 0.001 R_75 round-trip parity across Balance, Equity, Free Margin, and History', async () => {
+      const ovBefore = await reqJson(baseUrl, 'GET', `/api/terminal/overview?accountId=${demoB.id}`, { token: tokenB });
+      assert.equal(ovBefore.status, 200);
+      const startBal = ovBefore.data.metrics.balance;
+
+      derivFeed.emitSyntheticTick('Volatility 75 Index', 500000.0, 500004.5);
+      const openDemo = await reqJson(baseUrl, 'POST', '/api/terminal/orders', {
+        token: tokenB,
+        body: { accountId: demoB.id, symbol: 'Volatility 75 Index', side: 'buy', type: 'market', volume: 0.001 },
+      });
+      assert.equal(openDemo.status, 201);
+
+      derivFeed.emitSyntheticTick('Volatility 75 Index', 501504.5, 501509.0);
+      const closeDemo = await reqJson(baseUrl, 'POST', `/api/terminal/positions/${openDemo.data.position.id}/close`, {
+        token: tokenB,
+        body: {},
+      });
+      assert.equal(closeDemo.status, 200);
+      assert.equal(closeDemo.data.realizedProfit, 1.5);
+
+      const ovAfter = await reqJson(baseUrl, 'GET', `/api/terminal/overview?accountId=${demoB.id}`, { token: tokenB });
+      const histAfter = await reqJson(baseUrl, 'GET', `/api/terminal/history?accountId=${demoB.id}&period=all`, {
+        token: tokenB,
+      });
+      assert.equal(ovAfter.data.metrics.balance, Number((startBal + 1.5).toFixed(2)));
+      assert.equal(ovAfter.data.metrics.equity, ovAfter.data.metrics.balance);
+      assert.equal(ovAfter.data.metrics.freeMargin, ovAfter.data.metrics.equity);
+      assert.equal(histAfter.data.summary.balance, ovAfter.data.metrics.balance);
+      assert.equal(histAfter.data.summary.profit, 1.5);
+      assert.ok(histAfter.data.positions.length >= 1);
+      assert.ok(histAfter.data.orders.length >= 1);
+      assert.ok(histAfter.data.deals.length >= 2);
+    });
   } finally {
     server.close();
     derivFeed.shutdown();
