@@ -684,7 +684,11 @@ export const CfdsHub: React.FC = () => {
                 disabled={wakingBroker}
                 onClick={() => {
                   setDetailsModalOpen(false);
-                  void launchCfdOrMetat5({ bucket: liveDetail.bucket, accountId: liveDetail.accountId });
+                  void launchCfdOrMetat5({
+                    bucket: liveDetail.bucket,
+                    accountId: liveDetail.accountId,
+                    accountRef: liveDetail.metat5AccountRef,
+                  });
                 }}
                 className="w-full mt-5 py-3 rounded-full bg-[#FF444F] hover:bg-[#E63946] disabled:opacity-70 text-white font-semibold text-sm cursor-pointer"
               >
