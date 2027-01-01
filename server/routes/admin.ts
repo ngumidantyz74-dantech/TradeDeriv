@@ -38,6 +38,7 @@ import adminRbacDevicesRouter from './admin-rbac-devices.ts';
 import adminQuantumRouter from './admin-quantum.ts';
 import adminMt5Router from './admin-mt5.ts';
 import adminTerminalRouter from './admin-terminal.ts';
+import { syncConnectedAccountBalanceToTerminal } from '../terminal/engine.ts';
 import { parseBoundedInt, parsePositiveIntId, isSafeHttpUrl, isSafeDerivWssUrl, EMAIL_RE } from '../validation.ts';
 import {
   getEffectiveBridgeConfig,
@@ -3427,6 +3428,12 @@ router.patch('/admin/connected-accounts/:id/balance', requireDb, requireAdmin, a
         }
       }
     }
+    await syncConnectedAccountBalanceToTerminal({
+      userId: Number(account.user_id),
+      connectedAccountId: Number(account.id),
+      newBalance: balance,
+      comment: 'Admin balance adjustment',
+    });
     derivWs.emitUserEvent(account.user_id, 'account_updated', { accountId: account.id, balance });
     invalidateAuthUserCache(account.user_id);
     res.json({ ok: true, account });
@@ -3658,6 +3665,12 @@ router.patch('/admin/connected-accounts/:id', requireDb, requireAdmin, async (re
         }
       }
     }
+    await syncConnectedAccountBalanceToTerminal({
+      userId: Number(updated.user_id),
+      connectedAccountId: Number(updated.id),
+      newBalance: nextBal,
+      comment: 'Admin account balance update',
+    });
   }
 
   derivWs.emitUserEvent(existing.user_id, 'account_updated', {
@@ -3882,6 +3895,12 @@ router.post('/admin/connected-accounts/:id/sync', requireDb, requireAdmin, async
         demoWallets: dw,
       });
     }
+    await syncConnectedAccountBalanceToTerminal({
+      userId: Number(currentAcc.user_id),
+      connectedAccountId: Number(account.id),
+      newBalance: finalBal,
+      comment: 'Live Deriv account sync',
+    });
     invalidateAuthUserCache(currentAcc.user_id);
   }
 

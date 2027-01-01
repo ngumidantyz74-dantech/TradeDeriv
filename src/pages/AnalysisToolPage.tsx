@@ -35,8 +35,10 @@ import {
 } from 'lucide-react';
 import {
   QUANTUM_THEMES,
+  getContrastTextColor,
   normalizeQuantumUiConfig,
   type QuantumUiConfig,
+  type QuantumThemePalette,
 } from '../lib/quantumTheme';
 import { useApp } from '../context/AppContext';
 import {
@@ -244,12 +246,37 @@ function generateRandomMovingTick(
   };
 }
 
-const RoboticEyeMark: React.FC<{ active?: boolean }> = ({ active = false }) => (
+const RoboticEyeMark: React.FC<{ active?: boolean; theme: QuantumThemePalette; accent: string }> = ({
+  active = false,
+  theme,
+  accent,
+}) => (
   <svg viewBox="0 0 40 40" className="w-8 h-8 shrink-0" fill="none" aria-hidden="true">
-    <rect x="3" y="6" width="34" height="28" rx="8" fill="#0F172A" stroke={active ? '#10B981' : '#334155'} strokeWidth="1.8" />
-    <path d="M9 12H13M27 12H31M9 28H13M27 28H31" stroke="#38BDF8" strokeWidth="1.6" strokeLinecap="round" />
-    <circle cx="20" cy="20" r="7.5" stroke={active ? '#10B981' : '#E11D48'} strokeWidth="2" strokeDasharray="4 3" />
-    <circle cx="20" cy="20" r="3.2" fill={active ? '#FACC15' : '#FF444F'} />
+    <rect
+      x="3"
+      y="6"
+      width="34"
+      height="28"
+      rx="8"
+      fill={theme.panelInsetBg}
+      stroke={active ? accent : theme.controlBorder}
+      strokeWidth="1.8"
+    />
+    <path
+      d="M9 12H13M27 12H31M9 28H13M27 28H31"
+      stroke={theme.secondaryAccent}
+      strokeWidth="1.6"
+      strokeLinecap="round"
+    />
+    <circle
+      cx="20"
+      cy="20"
+      r="7.5"
+      stroke={active ? accent : theme.dangerText}
+      strokeWidth="2"
+      strokeDasharray="4 3"
+    />
+    <circle cx="20" cy="20" r="3.2" fill={active ? theme.highlightColor : accent} />
   </svg>
 );
 
@@ -291,6 +318,48 @@ export const AnalysisToolPage: React.FC<{
 
   const uiConfig = useMemo(() => normalizeQuantumUiConfig(quantumUiConfig), [quantumUiConfig]);
   const uiTheme = QUANTUM_THEMES[uiConfig.theme];
+  const accentFg = useMemo(() => getContrastTextColor(uiConfig.accent), [uiConfig.accent]);
+  const themeStyleVars = useMemo(
+    () =>
+      ({
+        backgroundColor: uiTheme.pageBg,
+        color: uiTheme.textPrimary,
+        '--qt-page-bg': uiTheme.pageBg,
+        '--qt-header-bg': uiTheme.headerBg,
+        '--qt-header-border': uiTheme.headerBorder,
+        '--qt-surface-bg': uiTheme.surfaceBg,
+        '--qt-surface-border': uiTheme.surfaceBorder,
+        '--qt-sidebar-bg': uiTheme.sidebarBg,
+        '--qt-text': uiTheme.textPrimary,
+        '--qt-text-muted': uiTheme.textMuted,
+        '--qt-scanner-bg': uiTheme.scannerBg,
+        '--qt-scanner-border': uiTheme.scannerBorder,
+        '--qt-inset-bg': uiTheme.panelInsetBg,
+        '--qt-inset-border': uiTheme.panelInsetBorder,
+        '--qt-control-bg': uiTheme.controlBg,
+        '--qt-control-border': uiTheme.controlBorder,
+        '--qt-control-hover': uiTheme.controlHoverBg,
+        '--qt-muted-bg': uiTheme.mutedBg,
+        '--qt-muted-border': uiTheme.mutedBorder,
+        '--qt-divider': uiTheme.dividerColor,
+        '--qt-accent': uiConfig.accent,
+        '--qt-accent-fg': accentFg,
+        '--qt-secondary': uiTheme.secondaryAccent,
+        '--qt-highlight': uiTheme.highlightColor,
+        '--qt-danger-bg': uiTheme.dangerBg,
+        '--qt-danger-border': uiTheme.dangerBorder,
+        '--qt-danger-text': uiTheme.dangerText,
+        '--qt-success-bg': uiTheme.successBg,
+        '--qt-success-text': uiTheme.successText,
+        '--qt-info-bg': uiTheme.infoBg,
+        '--qt-info-text': uiTheme.infoText,
+        '--qt-chart-bg': uiTheme.chartBg,
+        '--qt-chart-border': uiTheme.chartBorder,
+        '--qt-overlay': uiTheme.overlayBg,
+        '--qt-shadow': uiTheme.shadowCss,
+      }) as React.CSSProperties,
+    [uiTheme, uiConfig.accent, accentFg]
+  );
   const isRightSidebar = uiConfig.alignment === 'right';
   const isTopNav = uiConfig.alignment === 'top-nav';
   const isCenteredLayout = uiConfig.alignment === 'center';
@@ -515,21 +584,21 @@ export const AnalysisToolPage: React.FC<{
       width: el.clientWidth,
       height: el.clientHeight || 230,
       layout: {
-        background: { type: ColorType.Solid, color: '#0F172A' },
-        textColor: '#94A3B8',
+        background: { type: ColorType.Solid, color: uiTheme.chartBg },
+        textColor: uiTheme.chartText,
         fontFamily: "'IBM Plex Sans', sans-serif",
       },
       grid: {
-        vertLines: { color: '#1E293B' },
-        horzLines: { color: '#1E293B' },
+        vertLines: { color: uiTheme.chartGrid },
+        horzLines: { color: uiTheme.chartGrid },
       },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: {
-        borderColor: '#334155',
+        borderColor: uiTheme.chartBorder,
         scaleMargins: { top: 0.12, bottom: 0.1 },
       },
       timeScale: {
-        borderColor: '#334155',
+        borderColor: uiTheme.chartBorder,
         timeVisible: true,
         secondsVisible: true,
         rightOffset: 3,
@@ -537,10 +606,10 @@ export const AnalysisToolPage: React.FC<{
     });
 
     const series = chart.addSeries(CandlestickSeries, {
-      upColor: '#10B981',
+      upColor: uiConfig.accent,
       downColor: '#EF4444',
       borderVisible: false,
-      wickUpColor: '#10B981',
+      wickUpColor: uiConfig.accent,
       wickDownColor: '#EF4444',
       priceFormat: {
         type: 'price',
@@ -568,7 +637,7 @@ export const AnalysisToolPage: React.FC<{
       chartRef.current = null;
       candleSeriesRef.current = null;
     };
-  }, [navTab, decimals]);
+  }, [navTab, decimals, uiTheme.chartBg, uiTheme.chartText, uiTheme.chartGrid, uiTheme.chartBorder, uiConfig.accent]);
 
   useEffect(() => {
     const s = candleSeriesRef.current;
@@ -1409,7 +1478,7 @@ export const AnalysisToolPage: React.FC<{
       data-quantum-density={uiConfig.density}
       data-quantum-panel-order={uiConfig.panelOrder}
       className="min-h-screen flex flex-col overflow-x-hidden transition-colors"
-      style={{ backgroundColor: uiTheme.pageBg, color: uiTheme.textPrimary }}
+      style={themeStyleVars}
     >
       {/* TOP BAR — Independent Standalone DQI Analyser Header */}
       <header
@@ -1417,7 +1486,7 @@ export const AnalysisToolPage: React.FC<{
         style={{ backgroundColor: uiTheme.headerBg, borderColor: uiTheme.headerBorder }}
       >
         <div className="flex items-center gap-3 min-w-0">
-          <RoboticEyeMark active={isScanning} />
+          <RoboticEyeMark active={isScanning} theme={uiTheme} accent={uiConfig.accent} />
           <div className="min-w-0">
             <h1
               className="font-display text-base sm:text-lg font-extrabold tracking-tight leading-none truncate"
@@ -1434,17 +1503,25 @@ export const AnalysisToolPage: React.FC<{
 
         {/* Right Controls — Zero main-site balances or Demo/Real links */}
         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 relative">
-          <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0F172A] border border-[#1E293B] text-xs text-white">
+          <div
+            className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs"
+            style={{
+              backgroundColor: uiTheme.panelInsetBg,
+              borderColor: uiTheme.panelInsetBorder,
+              color: uiTheme.textPrimary,
+            }}
+          >
             <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                isScanning
-                  ? 'bg-[#10B981] shadow-[0_0_10px_#10B981] animate-ping'
-                  : wsConnected
-                    ? 'bg-[#10B981] shadow-[0_0_8px_#10B981]'
-                    : 'bg-[#38BDF8]'
-              }`}
+              className={`w-2 h-2 rounded-full shrink-0 ${isScanning ? 'animate-ping' : ''}`}
+              style={{
+                backgroundColor: isScanning || wsConnected ? uiConfig.accent : uiTheme.secondaryAccent,
+                boxShadow: `0 0 8px ${isScanning || wsConnected ? uiConfig.accent : uiTheme.secondaryAccent}`,
+              }}
             />
-            <span className="font-mono-num font-bold tracking-wider text-[11px] text-[#38BDF8]">
+            <span
+              className="font-mono-num font-bold tracking-wider text-[11px]"
+              style={{ color: uiTheme.secondaryAccent }}
+            >
               {isScanning ? `SCAN ${scanClockText}` : '30S ENGINE'}
             </span>
           </div>
@@ -1453,28 +1530,52 @@ export const AnalysisToolPage: React.FC<{
             type="button"
             onClick={() => setProfileMenuOpen((v) => !v)}
             aria-label="Operator controls"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-[#0F172A] transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer"
+            style={{
+              backgroundColor: uiTheme.controlBg,
+              borderColor: uiTheme.controlBorder,
+              color: uiTheme.textPrimary,
+            }}
           >
-            <span className="w-6 h-6 rounded-full bg-[#0F172A] text-white flex items-center justify-center">
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center"
+              style={{ backgroundColor: uiConfig.accent, color: accentFg }}
+            >
               <User className="w-3.5 h-3.5" />
             </span>
-            <ChevronDown className="w-3.5 h-3.5 text-[#64748B] hidden sm:block" />
+            <ChevronDown className="w-3.5 h-3.5 hidden sm:block" style={{ color: uiTheme.textMuted }} />
           </button>
 
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Toggle navigation menu"
-            className="lg:hidden p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] cursor-pointer"
+            className="lg:hidden p-2 rounded-lg border cursor-pointer"
+            style={{
+              backgroundColor: uiTheme.controlBg,
+              borderColor: uiTheme.controlBorder,
+              color: uiTheme.textPrimary,
+            }}
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
 
           {profileMenuOpen && (
-            <div className="absolute right-0 top-12 w-56 rounded-xl bg-white border border-[#E2E8F0] shadow-xl p-3 space-y-2 z-50">
-              <div className="px-2 py-1.5 border-b border-[#F1F5F9]">
-                <p className="text-xs font-bold text-[#0F172A] truncate">{user?.full_name || 'Operator'}</p>
-                <p className="text-[11px] text-[#64748B] truncate">{user?.email}</p>
+            <div
+              className="absolute right-0 top-12 w-56 rounded-xl border p-3 space-y-2 z-50"
+              style={{
+                backgroundColor: uiTheme.surfaceBg,
+                borderColor: uiTheme.surfaceBorder,
+                boxShadow: uiTheme.shadowCss,
+              }}
+            >
+              <div className="px-2 py-1.5 border-b" style={{ borderColor: uiTheme.dividerColor }}>
+                <p className="text-xs font-bold truncate" style={{ color: uiTheme.textPrimary }}>
+                  {user?.full_name || 'Operator'}
+                </p>
+                <p className="text-[11px] truncate" style={{ color: uiTheme.textMuted }}>
+                  {user?.email}
+                </p>
               </div>
               <button
                 type="button"
@@ -1482,7 +1583,12 @@ export const AnalysisToolPage: React.FC<{
                   setProfileMenuOpen(false);
                   void handleLogout();
                 }}
-                className="w-full px-3 py-2 rounded-lg bg-[#FFF1F2] hover:bg-[#FFE4E6] text-xs font-semibold text-[#E11D48] text-left cursor-pointer"
+                className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-left cursor-pointer border"
+                style={{
+                  backgroundColor: uiTheme.dangerBg,
+                  borderColor: uiTheme.dangerBorder,
+                  color: uiTheme.dangerText,
+                }}
               >
                 Log out
               </button>
@@ -1492,7 +1598,14 @@ export const AnalysisToolPage: React.FC<{
       </header>
 
       {liveQuantumBilling && (liveQuantumBilling.scanningFrozen || liveQuantumBilling.suspended) && (
-        <div className="mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
+          style={{
+            backgroundColor: uiTheme.dangerBg,
+            borderColor: uiTheme.dangerBorder,
+            color: uiTheme.dangerText,
+          }}
+        >
           <div>
             <strong>
               {liveQuantumBilling.suspended
@@ -1512,25 +1625,48 @@ export const AnalysisToolPage: React.FC<{
 
       {/* MOBILE DRAWER MENU */}
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 bg-slate-950/50" onClick={() => setMobileMenuOpen(false)}>
+        <div
+          className="lg:hidden fixed inset-0 z-50"
+          style={{ backgroundColor: uiTheme.overlayBg }}
+          onClick={() => setMobileMenuOpen(false)}
+        >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="ml-auto w-72 h-full bg-white border-l border-[#E2E8F0] p-5 flex flex-col justify-between"
+            className="ml-auto w-72 h-full border-l p-5 flex flex-col justify-between"
+            style={{
+              backgroundColor: uiTheme.sidebarBg,
+              borderColor: uiTheme.headerBorder,
+              color: uiTheme.textPrimary,
+            }}
           >
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <RoboticEyeMark active={isScanning} />
-                  <span className="font-display font-bold text-sm text-[#0F172A]">DQI Analyser</span>
+                  <RoboticEyeMark active={isScanning} theme={uiTheme} accent={uiConfig.accent} />
+                  <span className="font-display font-bold text-sm" style={{ color: uiTheme.textPrimary }}>
+                    DQI Analyser
+                  </span>
                 </div>
-                <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1 text-[#64748B]">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-1"
+                  style={{ color: uiTheme.textMuted }}
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#0F172A] text-white border border-[#1E293B]">
+              <div
+                className="p-3 rounded-xl border"
+                style={{
+                  backgroundColor: uiTheme.panelInsetBg,
+                  borderColor: uiTheme.panelInsetBorder,
+                  color: uiTheme.textPrimary,
+                }}
+              >
                 <p className="text-xs font-bold truncate">{user?.full_name || 'Operator'}</p>
-                <p className="text-[11px] font-mono-num text-[#38BDF8] mt-1">
+                <p className="text-[11px] font-mono-num mt-1" style={{ color: uiTheme.secondaryAccent }}>
                   {activeInst?.display_name || selectedSymbol} · {contractCaps.meta.title}
                 </p>
               </div>
@@ -1547,13 +1683,21 @@ export const AnalysisToolPage: React.FC<{
                         setNavTab(it.id);
                         setMobileMenuOpen(false);
                       }}
-                      className={`w-full px-3 py-2.5 rounded-lg flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer ${
+                      className="w-full px-3 py-2.5 rounded-lg flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer border"
+                      style={
                         active
-                          ? 'bg-[#FFF1F2] text-[#E11D48] border border-[#FECDD3]'
-                          : 'text-[#334155] hover:bg-[#F8FAFC]'
-                      }`}
+                          ? {
+                              backgroundColor: `${uiConfig.accent}1A`,
+                              color: uiConfig.accent,
+                              borderColor: `${uiConfig.accent}55`,
+                            }
+                          : {
+                              color: uiTheme.textMuted,
+                              borderColor: 'transparent',
+                            }
+                      }
                     >
-                      <Icon className={`w-4 h-4 ${active ? 'text-[#E11D48]' : 'text-[#64748B]'}`} />
+                      <Icon className="w-4 h-4" style={{ color: active ? uiConfig.accent : uiTheme.textMuted }} />
                       <span>{it.label}</span>
                     </button>
                   );
@@ -1564,7 +1708,12 @@ export const AnalysisToolPage: React.FC<{
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="w-full py-2.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] text-xs font-bold cursor-pointer"
+              className="w-full py-2.5 rounded-lg text-xs font-bold cursor-pointer border"
+              style={{
+                backgroundColor: uiTheme.dangerBg,
+                borderColor: uiTheme.dangerBorder,
+                color: uiTheme.dangerText,
+              }}
             >
               Log out
             </button>
@@ -1607,7 +1756,7 @@ export const AnalysisToolPage: React.FC<{
               onClick={() => setAutoScanEnabled((v) => !v)}
               aria-label="Toggle auto scan cycle"
               className="w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer"
-              style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : '#334155' }}
+              style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : uiTheme.toggleOffBg }}
             >
               <span
                 className={`block w-4 h-4 rounded-full bg-white transition-transform shadow ${
@@ -1653,9 +1802,19 @@ export const AnalysisToolPage: React.FC<{
             </nav>
 
             {/* Compact Robotic Telemetry Module */}
-            <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-3.5 space-y-2.5 text-white">
+            <div
+              className="rounded-xl border p-3.5 space-y-2.5"
+              style={{
+                backgroundColor: uiTheme.panelInsetBg,
+                borderColor: uiTheme.panelInsetBorder,
+                color: uiTheme.textPrimary,
+              }}
+            >
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                <span
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: uiTheme.textMuted }}
+                >
                   Auto Cycle
                 </span>
                 <button
@@ -1663,7 +1822,7 @@ export const AnalysisToolPage: React.FC<{
                   onClick={() => setAutoScanEnabled((v) => !v)}
                   aria-label="Toggle auto scan cycle"
                   className="w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer"
-                  style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : '#334155' }}
+                  style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : uiTheme.toggleOffBg }}
                 >
                   <span
                     className={`block w-4 h-4 rounded-full bg-white transition-transform shadow ${
@@ -1673,12 +1832,12 @@ export const AnalysisToolPage: React.FC<{
                 </button>
               </div>
               <div className="flex items-center justify-between text-[11px] font-mono-num">
-                <span className="text-[#94A3B8]">Sweep</span>
+                <span style={{ color: uiTheme.textMuted }}>Sweep</span>
                 <span className="font-bold" style={{ color: uiConfig.accent }}>30s Scan</span>
               </div>
               <div className="flex items-center justify-between text-[11px] font-mono-num">
-                <span className="text-[#94A3B8]">Sample</span>
-                <span className="text-[#38BDF8] font-bold">
+                <span style={{ color: uiTheme.textMuted }}>Sample</span>
+                <span className="font-bold" style={{ color: uiTheme.secondaryAccent }}>
                   {isScanning ? simSampleCount : liveAnalytics.sampleSize} ticks
                 </span>
               </div>
@@ -1696,8 +1855,13 @@ export const AnalysisToolPage: React.FC<{
             <div className={`flex flex-col ${uiConfig.density === 'compact' ? 'gap-2.5' : uiConfig.density === 'spacious' ? 'gap-6' : 'gap-4'} min-w-0`}>
               {/* MACHINE SCANNER & SIGNAL CORE */}
               <section
-                className={`${scannerOrderClass} rounded-2xl text-white border shadow-[0_14px_38px_rgba(15,23,42,0.24)] overflow-hidden relative`}
-                style={{ backgroundColor: uiTheme.scannerBg, borderColor: uiTheme.scannerBorder }}
+                className={`${scannerOrderClass} rounded-2xl border overflow-hidden relative transition-colors`}
+                style={{
+                  backgroundColor: uiTheme.scannerBg,
+                  borderColor: uiTheme.scannerBorder,
+                  color: uiTheme.textPrimary,
+                  boxShadow: uiTheme.shadowCss,
+                }}
               >
                 {/* Top Glowing Telemetry Beam */}
                 <div className="h-1 relative overflow-hidden" style={{ backgroundImage: uiTheme.beamGradient }}>
@@ -1711,28 +1875,47 @@ export const AnalysisToolPage: React.FC<{
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
-                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                            isScanning
-                              ? 'bg-[#10B981] shadow-[0_0_12px_#10B981] animate-ping'
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${isScanning ? 'animate-ping' : ''}`}
+                          style={{
+                            backgroundColor: isScanning
+                              ? uiConfig.accent
                               : isPredValid
-                                ? 'bg-[#FACC15] shadow-[0_0_10px_#FACC15]'
-                                : 'bg-[#38BDF8] shadow-[0_0_10px_#38BDF8]'
-                          }`}
+                                ? uiTheme.highlightColor
+                                : uiTheme.secondaryAccent,
+                            boxShadow: `0 0 10px ${
+                              isScanning
+                                ? uiConfig.accent
+                                : isPredValid
+                                  ? uiTheme.highlightColor
+                                  : uiTheme.secondaryAccent
+                            }`,
+                          }}
                         />
-                        <h2 className="font-display text-sm sm:text-base font-extrabold uppercase tracking-wider text-white truncate">
+                        <h2
+                          className="font-display text-sm sm:text-base font-extrabold uppercase tracking-wider truncate"
+                          style={{ color: uiTheme.textPrimary }}
+                        >
                           DQI Optical Market Scanner
                         </h2>
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className="font-mono-num text-xs font-bold text-[#38BDF8]">
+                        <span
+                          className="font-mono-num text-xs font-bold"
+                          style={{ color: uiTheme.secondaryAccent }}
+                        >
                           {isScanning ? `SCANNING ${scanClockText}` : '30S CYCLE'}
                         </span>
                         <button
                           type="button"
                           disabled={isScanning}
                           onClick={handleRandomMarketScan}
-                          className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-[#334155] text-xs font-bold text-[#38BDF8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                          className="px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
+                          style={{
+                            backgroundColor: uiTheme.controlBg,
+                            borderColor: uiTheme.controlBorder,
+                            color: uiTheme.secondaryAccent,
+                          }}
                         >
                           <Shuffle className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
                           <span>Random</span>
@@ -1743,8 +1926,17 @@ export const AnalysisToolPage: React.FC<{
                     {/* Control Deck: Market | Grouped Deriv Contract Box | Stake | Contract-Specific Element */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                       {/* Market Instrument */}
-                      <div className="sm:col-span-4 rounded-xl bg-[#111827] border border-[#1E293B] focus-within:border-[#38BDF8] p-2.5">
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">
+                      <div
+                        className="sm:col-span-4 rounded-xl border p-2.5"
+                        style={{
+                          backgroundColor: uiTheme.panelInsetBg,
+                          borderColor: uiTheme.panelInsetBorder,
+                        }}
+                      >
+                        <label
+                          className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                          style={{ color: uiTheme.textMuted }}
+                        >
                           Market {contractCaps.meta.syntheticOnly ? '· Derived' : ''}
                         </label>
                         <div className="flex items-center gap-2">
@@ -1753,10 +1945,15 @@ export const AnalysisToolPage: React.FC<{
                             value={selectedSymbol}
                             onChange={(e) => setSelectedSymbol(e.target.value)}
                             aria-label="Market instrument"
-                            className="flex-1 min-w-0 bg-transparent text-xs font-bold text-white outline-none cursor-pointer"
+                            className="flex-1 min-w-0 bg-transparent text-xs font-bold outline-none cursor-pointer"
+                            style={{ color: uiTheme.textPrimary }}
                           >
                             {compatibleInstruments.map((inst) => (
-                              <option key={inst.symbol} value={inst.symbol} className="bg-[#0F172A] text-white">
+                              <option
+                                key={inst.symbol}
+                                value={inst.symbol}
+                                style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}
+                              >
                                 {inst.display_name}
                               </option>
                             ))}
@@ -1765,8 +1962,17 @@ export const AnalysisToolPage: React.FC<{
                       </div>
 
                       {/* Exact Deriv Contract Selection Box (Stacked Select) */}
-                      <div className="sm:col-span-4 rounded-xl bg-[#111827] border border-[#1E293B] focus-within:border-[#10B981] p-2.5">
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">
+                      <div
+                        className="sm:col-span-4 rounded-xl border p-2.5"
+                        style={{
+                          backgroundColor: uiTheme.panelInsetBg,
+                          borderColor: uiTheme.panelInsetBorder,
+                        }}
+                      >
+                        <label
+                          className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                          style={{ color: uiTheme.textMuted }}
+                        >
                           Contract Type · {contractCaps.meta.category}
                         </label>
                         <div className="flex items-center gap-2">
@@ -1779,12 +1985,21 @@ export const AnalysisToolPage: React.FC<{
                             value={selectedExactContract}
                             onChange={(e) => handleContractSelectChange(e.target.value as ExactContractType)}
                             aria-label="Contract type selection"
-                            className="flex-1 min-w-0 bg-transparent text-xs font-bold text-[#10B981] outline-none cursor-pointer"
+                            className="flex-1 min-w-0 bg-transparent text-xs font-bold outline-none cursor-pointer"
+                            style={{ color: uiConfig.accent }}
                           >
                             {CONTRACT_GROUPS.map((grp) => (
-                              <optgroup key={grp.category} label={grp.category} className="bg-[#0F172A] text-[#94A3B8]">
+                              <optgroup
+                                key={grp.category}
+                                label={grp.category}
+                                style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textMuted }}
+                              >
                                 {grp.items.map((c) => (
-                                  <option key={c.id} value={c.id} className="bg-[#0F172A] text-white">
+                                  <option
+                                    key={c.id}
+                                    value={c.id}
+                                    style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}
+                                  >
                                     {c.title}
                                   </option>
                                 ))}
@@ -1795,12 +2010,21 @@ export const AnalysisToolPage: React.FC<{
                       </div>
 
                       {/* Stake */}
-                      <div className="sm:col-span-2 rounded-xl bg-[#111827] border border-[#1E293B] p-2.5">
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">
+                      <div
+                        className="sm:col-span-2 rounded-xl border p-2.5"
+                        style={{
+                          backgroundColor: uiTheme.panelInsetBg,
+                          borderColor: uiTheme.panelInsetBorder,
+                        }}
+                      >
+                        <label
+                          className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                          style={{ color: uiTheme.textMuted }}
+                        >
                           Stake ($)
                         </label>
                         <div className="flex items-center">
-                          <span className="text-xs font-mono-num text-[#64748B] mr-1">$</span>
+                          <span className="text-xs font-mono-num mr-1" style={{ color: uiTheme.textMuted }}>$</span>
                           <input
                             type="number"
                             min="0.5"
@@ -1808,15 +2032,25 @@ export const AnalysisToolPage: React.FC<{
                             value={quantumStake}
                             onChange={(e) => setQuantumStake(e.target.value)}
                             aria-label="Stake USD"
-                            className="w-full bg-transparent text-xs sm:text-sm font-mono-num font-bold text-white outline-none"
+                            className="w-full bg-transparent text-xs sm:text-sm font-mono-num font-bold outline-none"
+                            style={{ color: uiTheme.textPrimary }}
                           />
                         </div>
                       </div>
 
                       {/* Contract-Specific Parameter Control */}
                       {contractCaps.isAccumulator ? (
-                        <div className="sm:col-span-2 rounded-xl bg-[#111827] border border-[#1E293B] p-2.5">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#38BDF8] mb-1">
+                        <div
+                          className="sm:col-span-2 rounded-xl border p-2.5"
+                          style={{
+                            backgroundColor: uiTheme.panelInsetBg,
+                            borderColor: uiTheme.panelInsetBorder,
+                          }}
+                        >
+                          <span
+                            className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                            style={{ color: uiTheme.secondaryAccent }}
+                          >
                             Growth Rate
                           </span>
                           <div className="grid grid-cols-5 gap-1">
@@ -1827,11 +2061,12 @@ export const AnalysisToolPage: React.FC<{
                                   key={rate}
                                   type="button"
                                   onClick={() => setAccuGrowthRate(rate)}
-                                  className={`py-1 rounded font-mono-num text-[10px] font-bold cursor-pointer transition-colors ${
+                                  className="py-1 rounded font-mono-num text-[10px] font-bold cursor-pointer transition-colors"
+                                  style={
                                     active
-                                      ? 'bg-[#38BDF8] text-[#0F172A]'
-                                      : 'bg-[#1E293B] text-[#94A3B8] hover:text-white'
-                                  }`}
+                                      ? { backgroundColor: uiConfig.accent, color: accentFg }
+                                      : { backgroundColor: uiTheme.controlBg, color: uiTheme.textMuted }
+                                  }
                                 >
                                   {rate}%
                                 </button>
@@ -1840,35 +2075,74 @@ export const AnalysisToolPage: React.FC<{
                           </div>
                         </div>
                       ) : contractCaps.isMultiplier ? (
-                        <div className="sm:col-span-2 rounded-xl bg-[#111827] border border-[#1E293B] p-2.5">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#FACC15] mb-1">
+                        <div
+                          className="sm:col-span-2 rounded-xl border p-2.5"
+                          style={{
+                            backgroundColor: uiTheme.panelInsetBg,
+                            borderColor: uiTheme.panelInsetBorder,
+                          }}
+                        >
+                          <span
+                            className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                            style={{ color: uiTheme.highlightColor }}
+                          >
                             Multiplier
                           </span>
                           <select
                             value={multiplierValue}
                             onChange={(e) => setMultiplierValue(Number(e.target.value))}
                             aria-label="Multiplier factor"
-                            className="w-full bg-[#1E293B] rounded px-2 py-1 font-mono-num text-xs font-bold text-[#FACC15] outline-none cursor-pointer"
+                            className="w-full rounded px-2 py-1 font-mono-num text-xs font-bold outline-none cursor-pointer"
+                            style={{ backgroundColor: uiTheme.controlBg, color: uiTheme.highlightColor }}
                           >
                             {MULTIPLIER_OPTIONS.map((m) => (
-                              <option key={m} value={m} className="bg-[#0F172A] text-white">
+                              <option
+                                key={m}
+                                value={m}
+                                style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}
+                              >
                                 x{m}
                               </option>
                             ))}
                           </select>
                         </div>
                       ) : contractCaps.isFixedTicks ? (
-                        <div className="sm:col-span-2 rounded-xl bg-[#111827] border border-[#1E293B] p-2.5 flex flex-col justify-between">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                        <div
+                          className="sm:col-span-2 rounded-xl border p-2.5 flex flex-col justify-between"
+                          style={{
+                            backgroundColor: uiTheme.panelInsetBg,
+                            borderColor: uiTheme.panelInsetBorder,
+                          }}
+                        >
+                          <span
+                            className="block text-[10px] font-bold uppercase tracking-wider"
+                            style={{ color: uiTheme.textMuted }}
+                          >
                             Ticks Lock
                           </span>
-                          <div className="mt-1 py-1 px-2 rounded bg-[#1E293B] border border-[#38BDF8]/40 text-center font-mono-num text-[11px] font-bold text-[#38BDF8]">
+                          <div
+                            className="mt-1 py-1 px-2 rounded border text-center font-mono-num text-[11px] font-bold"
+                            style={{
+                              backgroundColor: uiTheme.controlBg,
+                              borderColor: `${uiTheme.secondaryAccent}66`,
+                              color: uiTheme.secondaryAccent,
+                            }}
+                          >
                             5 TICKS FIXED
                           </div>
                         </div>
                       ) : (
-                        <div className="sm:col-span-2 rounded-xl bg-[#111827] border border-[#1E293B] p-2.5">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">
+                        <div
+                          className="sm:col-span-2 rounded-xl border p-2.5"
+                          style={{
+                            backgroundColor: uiTheme.panelInsetBg,
+                            borderColor: uiTheme.panelInsetBorder,
+                          }}
+                        >
+                          <span
+                            className="block text-[10px] font-bold uppercase tracking-wider mb-1"
+                            style={{ color: uiTheme.textMuted }}
+                          >
                             Ticks {contractCaps.isRunTicks ? '(2–5)' : ''}
                           </span>
                           <div
@@ -1883,11 +2157,12 @@ export const AnalysisToolPage: React.FC<{
                                   key={t}
                                   type="button"
                                   onClick={() => setScanDuration(t)}
-                                  className={`py-1 rounded font-mono-num text-[11px] font-bold cursor-pointer transition-colors ${
+                                  className="py-1 rounded font-mono-num text-[11px] font-bold cursor-pointer transition-colors"
+                                  style={
                                     active
-                                      ? 'bg-[#10B981] text-[#0F172A]'
-                                      : 'bg-[#1E293B] text-[#94A3B8] hover:text-white'
-                                  }`}
+                                      ? { backgroundColor: uiConfig.accent, color: accentFg }
+                                      : { backgroundColor: uiTheme.controlBg, color: uiTheme.textMuted }
+                                  }
                                 >
                                   {t}
                                 </button>
@@ -1899,23 +2174,31 @@ export const AnalysisToolPage: React.FC<{
                     </div>
 
                     {/* ROBOTIC OPTICAL SCANNER + CONTRACT-ADAPTIVE SIGNAL DISPLAY */}
-                    <div className="relative rounded-2xl bg-[#111827] border border-[#1E293B] p-4 sm:p-5 overflow-hidden">
+                    <div
+                      className="relative rounded-2xl border p-4 sm:p-5 overflow-hidden"
+                      style={{
+                        backgroundColor: uiTheme.panelInsetBg,
+                        borderColor: uiTheme.panelInsetBorder,
+                      }}
+                    >
                       {/* Ambient machine glow */}
                       <div
-                        className={`pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-48 rounded-full blur-3xl transition-opacity duration-500 ${
-                          isScanning
-                            ? 'bg-[#10B981]/25 opacity-100'
+                        className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-48 rounded-full blur-3xl transition-opacity duration-500"
+                        style={{
+                          backgroundColor: isScanning
+                            ? uiConfig.accent
                             : isPredValid
-                              ? 'bg-[#FACC15]/15 opacity-100'
-                              : 'bg-[#38BDF8]/12 opacity-75'
-                        }`}
+                              ? uiTheme.highlightColor
+                              : uiTheme.secondaryAccent,
+                          opacity: uiTheme.isDark ? (isScanning ? 0.22 : 0.12) : isScanning ? 0.14 : 0.08,
+                        }}
                       />
 
                       {/* Corner machine reticles */}
-                      <span className="pointer-events-none absolute top-2.5 left-2.5 w-3 h-3 border-t-2 border-l-2 border-[#38BDF8]/50" />
-                      <span className="pointer-events-none absolute top-2.5 right-2.5 w-3 h-3 border-t-2 border-r-2 border-[#38BDF8]/50" />
-                      <span className="pointer-events-none absolute bottom-2.5 left-2.5 w-3 h-3 border-b-2 border-l-2 border-[#38BDF8]/50" />
-                      <span className="pointer-events-none absolute bottom-2.5 right-2.5 w-3 h-3 border-b-2 border-r-2 border-[#38BDF8]/50" />
+                      <span className="pointer-events-none absolute top-2.5 left-2.5 w-3 h-3 border-t-2 border-l-2" style={{ borderColor: `${uiTheme.secondaryAccent}80` }} />
+                      <span className="pointer-events-none absolute top-2.5 right-2.5 w-3 h-3 border-t-2 border-r-2" style={{ borderColor: `${uiTheme.secondaryAccent}80` }} />
+                      <span className="pointer-events-none absolute bottom-2.5 left-2.5 w-3 h-3 border-b-2 border-l-2" style={{ borderColor: `${uiTheme.secondaryAccent}80` }} />
+                      <span className="pointer-events-none absolute bottom-2.5 right-2.5 w-3 h-3 border-b-2 border-r-2" style={{ borderColor: `${uiTheme.secondaryAccent}80` }} />
 
                       <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
                         {/* LEFT: ROBOTIC RADAR CORE & 30s COUNTDOWN / LOCK CHAMBER */}
@@ -1934,12 +2217,17 @@ export const AnalysisToolPage: React.FC<{
                                 cx="80"
                                 cy="80"
                                 r="74"
-                                stroke={isScanning ? '#10B981' : '#38BDF8'}
-                                strokeOpacity="0.4"
+                                stroke={isScanning ? uiConfig.accent : uiTheme.secondaryAccent}
+                                strokeOpacity="0.45"
                                 strokeWidth="1.5"
                                 strokeDasharray="6 6"
                               />
-                              <path d="M80 2V12M80 148V158M2 80H12M148 80H158" stroke="#38BDF8" strokeWidth="2" strokeLinecap="round" />
+                              <path
+                                d="M80 2V12M80 148V158M2 80H12M148 80H158"
+                                stroke={uiTheme.secondaryAccent}
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                              />
                             </svg>
 
                             {/* Counter-rotating segmented arc ring */}
@@ -1953,8 +2241,8 @@ export const AnalysisToolPage: React.FC<{
                                 cx="80"
                                 cy="80"
                                 r="56"
-                                stroke="#E11D48"
-                                strokeOpacity={isScanning ? '0.65' : '0.28'}
+                                stroke={uiTheme.dangerText}
+                                strokeOpacity={isScanning ? '0.6' : '0.28'}
                                 strokeWidth="1.6"
                                 strokeDasharray="18 14"
                               />
@@ -1962,12 +2250,12 @@ export const AnalysisToolPage: React.FC<{
 
                             {/* Active 30s SVG Sweep Progress Ring */}
                             <svg viewBox="0 0 160 160" className="absolute inset-0 w-full h-full -rotate-90" fill="none" aria-hidden="true">
-                              <circle cx="80" cy="80" r={arcRadius} stroke="#1E293B" strokeWidth="5" />
+                              <circle cx="80" cy="80" r={arcRadius} stroke={uiTheme.ringTrack} strokeWidth="5" />
                               <circle
                                 cx="80"
                                 cy="80"
                                 r={arcRadius}
-                                stroke={isScanning ? '#10B981' : isPredValid ? '#FACC15' : '#38BDF8'}
+                                stroke={isScanning ? uiConfig.accent : isPredValid ? uiTheme.highlightColor : uiTheme.secondaryAccent}
                                 strokeWidth="5"
                                 strokeLinecap="round"
                                 strokeDasharray={arcCircumference}
@@ -1975,9 +2263,9 @@ export const AnalysisToolPage: React.FC<{
                                 className="transition-[stroke-dashoffset] duration-200"
                                 style={{
                                   filter: isScanning
-                                    ? 'drop-shadow(0 0 8px rgba(16,185,129,0.7))'
+                                    ? `drop-shadow(0 0 8px ${uiConfig.accent}99)`
                                     : isPredValid
-                                      ? 'drop-shadow(0 0 8px rgba(250,204,21,0.65))'
+                                      ? `drop-shadow(0 0 8px ${uiTheme.highlightColor}88)`
                                       : 'none',
                                 }}
                               />
@@ -1985,14 +2273,30 @@ export const AnalysisToolPage: React.FC<{
 
                             {/* Center Robotic Chamber */}
                             {isScanning ? (
-                              <div className="relative z-10 w-24 h-24 rounded-2xl bg-[#0F172A] border border-[#10B981]/60 shadow-[0_0_28px_rgba(16,185,129,0.3)] flex flex-col items-center justify-center px-1 text-center">
-                                <span className="font-mono-num text-[9px] font-bold uppercase tracking-widest text-[#10B981]">
+                              <div
+                                className="relative z-10 w-24 h-24 rounded-2xl border flex flex-col items-center justify-center px-1 text-center"
+                                style={{
+                                  backgroundColor: uiTheme.surfaceBg,
+                                  borderColor: uiConfig.accent,
+                                  boxShadow: `0 0 24px ${uiConfig.accent}44`,
+                                }}
+                              >
+                                <span
+                                  className="font-mono-num text-[9px] font-bold uppercase tracking-widest"
+                                  style={{ color: uiConfig.accent }}
+                                >
                                   {centerCoreContent.sub}
                                 </span>
-                                <span className={`font-mono-num font-black text-[#FACC15] leading-none my-1 ${centerCoreContent.sizeCls}`}>
+                                <span
+                                  className={`font-mono-num font-black leading-none my-1 ${centerCoreContent.sizeCls}`}
+                                  style={{ color: uiTheme.highlightColor }}
+                                >
                                   {centerCoreContent.main}
                                 </span>
-                                <span className="font-mono-num text-[10px] font-bold text-[#38BDF8]">
+                                <span
+                                  className="font-mono-num text-[10px] font-bold"
+                                  style={{ color: uiTheme.secondaryAccent }}
+                                >
                                   {scanClockText}
                                 </span>
                               </div>
@@ -2001,15 +2305,33 @@ export const AnalysisToolPage: React.FC<{
                                 type="button"
                                 onClick={() => setPredictedPopupOpen(true)}
                                 title="Expand signal"
-                                className="relative z-10 w-24 h-24 rounded-2xl border-2 border-[#FACC15] bg-[#0F172A] shadow-[0_0_32px_rgba(250,204,21,0.28)] flex flex-col items-center justify-center px-1 text-center hover:scale-[1.03] transition-transform cursor-pointer"
+                                className="relative z-10 w-24 h-24 rounded-2xl border-2 flex flex-col items-center justify-center px-1 text-center hover:scale-[1.03] transition-transform cursor-pointer"
+                                style={{
+                                  backgroundColor: uiTheme.surfaceBg,
+                                  borderColor: uiTheme.highlightColor,
+                                  boxShadow: `0 0 26px ${uiTheme.highlightColor}38`,
+                                }}
                               >
-                                <span className={`font-mono-num font-black text-[#FACC15] leading-tight ${centerCoreContent.sizeCls}`}>
+                                <span
+                                  className={`font-mono-num font-black leading-tight ${centerCoreContent.sizeCls}`}
+                                  style={{ color: uiTheme.highlightColor }}
+                                >
                                   {centerCoreContent.main}
                                 </span>
-                                <span className="font-mono-num text-[9px] font-bold text-[#38BDF8] mt-0.5">
+                                <span
+                                  className="font-mono-num text-[9px] font-bold mt-0.5"
+                                  style={{ color: uiTheme.secondaryAccent }}
+                                >
                                   {centerCoreContent.sub}
                                 </span>
-                                <span className="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-[#10B981] text-white flex items-center justify-center shadow-[0_0_12px_rgba(16,185,129,0.8)]">
+                                <span
+                                  className="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full flex items-center justify-center"
+                                  style={{
+                                    backgroundColor: uiConfig.accent,
+                                    color: accentFg,
+                                    boxShadow: `0 0 12px ${uiConfig.accent}99`,
+                                  }}
+                                >
                                   <Check className="w-3.5 h-3.5 stroke-[3]" />
                                 </span>
                               </button>
@@ -2020,21 +2342,30 @@ export const AnalysisToolPage: React.FC<{
                         {/* RIGHT: CONTRACT-SPECIFIC SIGNAL READOUT */}
                         <div className="lg:col-span-8 space-y-3.5 min-w-0">
                           {/* Signal Header & Metrics */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#1E293B]">
+                          <div
+                            className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b"
+                            style={{ borderColor: uiTheme.dividerColor }}
+                          >
                             <div className="flex items-center gap-2 min-w-0">
                               <BotContractTypeIcon
                                 contractType={isScanning ? selectedExactContract : effectiveContractId}
                                 barrier={predictedDigitDisplay}
                                 className="w-5 h-5 shrink-0"
                               />
-                              <span className="font-display text-lg font-extrabold tracking-wide text-[#10B981] truncate">
+                              <span
+                                className="font-display text-lg font-extrabold tracking-wide truncate"
+                                style={{ color: uiConfig.accent }}
+                              >
                                 {isScanning ? `SCANNING ${contractCaps.meta.shortLabel}` : displayedContract}
                               </span>
                             </div>
 
                             <div className="flex items-center gap-3 font-mono-num text-xs shrink-0">
-                              <span className="text-white font-bold">{displayedPct}%</span>
-                              <span className={isPredValid ? 'text-[#10B981] font-bold' : 'text-[#94A3B8]'}>
+                              <span className="font-bold" style={{ color: uiTheme.textPrimary }}>{displayedPct}%</span>
+                              <span
+                                className={isPredValid ? 'font-bold' : ''}
+                                style={{ color: isPredValid ? uiConfig.accent : uiTheme.textMuted }}
+                              >
                                 {isScanning ? scanClockText : isPredValid ? countdownText : 'Idle'}
                               </span>
                             </div>
@@ -2042,9 +2373,9 @@ export const AnalysisToolPage: React.FC<{
 
                           {/* Live Moving Spot Strip */}
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
-                            <span className="text-[#94A3B8]">
+                            <span style={{ color: uiTheme.textMuted }}>
                               Spot:{' '}
-                              <strong className="text-white">
+                              <strong style={{ color: uiTheme.textPrimary }}>
                                 {isScanning && simMarketSpot !== null
                                   ? simMarketSpot.toFixed(decimals)
                                   : liveAnalytics.hasData
@@ -2054,28 +2385,28 @@ export const AnalysisToolPage: React.FC<{
                             </span>
                             {(activeCaps.isDigitBarrier || activeCaps.isDigitParity) ? (
                               <>
-                                <span className="text-[#94A3B8]">
+                                <span style={{ color: uiTheme.textMuted }}>
                                   Tick Digit:{' '}
-                                  <strong className="text-[#E11D48]">
+                                  <strong style={{ color: uiTheme.dangerText }}>
                                     {isScanning ? simScanningDigit : liveAnalytics.lastDigit}
                                   </strong>
                                 </span>
-                                <span className="text-[#94A3B8]">
+                                <span style={{ color: uiTheme.textMuted }}>
                                   E/O:{' '}
-                                  <strong className="text-[#38BDF8]">
+                                  <strong style={{ color: uiTheme.secondaryAccent }}>
                                     {liveEvenPct.toFixed(0)}/{liveOddPct.toFixed(0)}%
                                   </strong>
                                 </span>
                               </>
                             ) : (
                               <>
-                                <span className="text-[#94A3B8]">
+                                <span style={{ color: uiTheme.textMuted }}>
                                   Trend:{' '}
-                                  <strong className="text-[#10B981]">{trendValue}</strong>
+                                  <strong style={{ color: uiConfig.accent }}>{trendValue}</strong>
                                 </span>
-                                <span className="text-[#94A3B8]">
+                                <span style={{ color: uiTheme.textMuted }}>
                                   Volatility:{' '}
-                                  <strong className="text-[#38BDF8]">{volatilityValue}</strong>
+                                  <strong style={{ color: uiTheme.secondaryAccent }}>{volatilityValue}</strong>
                                 </span>
                               </>
                             )}
@@ -2092,12 +2423,12 @@ export const AnalysisToolPage: React.FC<{
                                   const isHottest = row.pct === maxDigitPct && maxDigitPct > minDigitPct;
                                   const isColdest = row.pct === minDigitPct && maxDigitPct > minDigitPct;
                                   const ringColor = isTarget
-                                    ? '#FACC15'
+                                    ? uiTheme.highlightColor
                                     : isScanHit || isHottest
-                                      ? '#10B981'
+                                      ? uiConfig.accent
                                       : isColdest
                                         ? '#EF4444'
-                                        : '#64748B';
+                                        : uiTheme.textMuted;
                                   const fillPct = Math.min(100, Math.max(8, row.pct * 5));
                                   const radius = 21;
                                   const circ = 2 * Math.PI * radius;
@@ -2106,14 +2437,17 @@ export const AnalysisToolPage: React.FC<{
                                     <div key={row.digit} className="flex flex-col items-center">
                                       <div
                                         className={`relative w-12 h-12 flex items-center justify-center rounded-full transition-transform duration-150 ${
-                                          isScanHit
-                                            ? 'scale-110 bg-[#10B981]/15'
-                                            : isTarget
-                                              ? 'scale-105 bg-[#FACC15]/10'
-                                              : isLiveLast
-                                                ? 'bg-[#EF4444]/10'
-                                                : 'bg-[#0B1120]'
+                                          isScanHit ? 'scale-110' : isTarget ? 'scale-105' : ''
                                         }`}
+                                        style={{
+                                          backgroundColor: isScanHit
+                                            ? `${uiConfig.accent}22`
+                                            : isTarget
+                                              ? `${uiTheme.highlightColor}1E`
+                                              : isLiveLast
+                                                ? uiTheme.dangerBg
+                                                : uiTheme.surfaceBg,
+                                        }}
                                       >
                                         <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 50 50" aria-hidden="true">
                                           <circle
@@ -2121,7 +2455,7 @@ export const AnalysisToolPage: React.FC<{
                                             cy="25"
                                             r={radius}
                                             fill="none"
-                                            stroke="#1E293B"
+                                            stroke={uiTheme.ringTrack}
                                             strokeWidth="3.5"
                                           />
                                           <circle
@@ -2139,19 +2473,23 @@ export const AnalysisToolPage: React.FC<{
                                         </svg>
                                         <div className="relative z-10 text-center leading-none">
                                           <span
-                                            className={`block font-mono-num text-sm font-extrabold ${
-                                              isTarget
-                                                ? 'text-[#FACC15]'
+                                            className="block font-mono-num text-sm font-extrabold"
+                                            style={{
+                                              color: isTarget
+                                                ? uiTheme.highlightColor
                                                 : isScanHit || isHottest
-                                                  ? 'text-[#10B981]'
+                                                  ? uiConfig.accent
                                                   : isColdest
-                                                    ? 'text-[#F87171]'
-                                                    : 'text-white'
-                                            }`}
+                                                    ? uiTheme.dangerText
+                                                    : uiTheme.textPrimary,
+                                            }}
                                           >
                                             {row.digit}
                                           </span>
-                                          <span className="block font-mono-num text-[9px] font-semibold text-[#94A3B8] mt-0.5">
+                                          <span
+                                            className="block font-mono-num text-[9px] font-semibold mt-0.5"
+                                            style={{ color: uiTheme.textMuted }}
+                                          >
                                             {row.pct.toFixed(1)}%
                                           </span>
                                         </div>
@@ -2177,11 +2515,21 @@ export const AnalysisToolPage: React.FC<{
                                     return (
                                       <div
                                         key={`sim-${idx}`}
-                                        className={`py-1 rounded border text-center font-mono-num text-xs font-extrabold ${
+                                        className="py-1 rounded border text-center font-mono-num text-xs font-extrabold"
+                                        style={
                                           isLead
-                                            ? 'bg-[#10B981]/20 border-[#10B981] text-[#10B981] shadow-[0_0_10px_rgba(16,185,129,0.4)]'
-                                            : 'bg-[#0F172A] border-[#1E293B] text-[#CBD5E1]'
-                                        }`}
+                                            ? {
+                                                backgroundColor: `${uiConfig.accent}24`,
+                                                borderColor: uiConfig.accent,
+                                                color: uiConfig.accent,
+                                                boxShadow: `0 0 10px ${uiConfig.accent}55`,
+                                              }
+                                            : {
+                                                backgroundColor: uiTheme.surfaceBg,
+                                                borderColor: uiTheme.surfaceBorder,
+                                                color: uiTheme.textPrimary,
+                                              }
+                                        }
                                       >
                                         {digitVal}
                                       </div>
@@ -2191,7 +2539,11 @@ export const AnalysisToolPage: React.FC<{
                               ) : ticksLoading && liveAnalytics.recentSequence.length === 0 ? (
                                 <div className="grid grid-cols-10 gap-1">
                                   {Array.from({ length: 10 }).map((_, idx) => (
-                                    <div key={idx} className="h-7 rounded bg-[#1E293B] animate-pulse" />
+                                    <div
+                                      key={idx}
+                                      className="h-7 rounded animate-pulse"
+                                      style={{ backgroundColor: uiTheme.controlBg }}
+                                    />
                                   ))}
                                 </div>
                               ) : (
@@ -2202,13 +2554,26 @@ export const AnalysisToolPage: React.FC<{
                                       return (
                                         <div
                                           key={`${item.seqIndex}-${item.digit}`}
-                                          className={`py-1 rounded border text-center font-mono-num text-xs font-extrabold ${
+                                          className="py-1 rounded border text-center font-mono-num text-xs font-extrabold"
+                                          style={
                                             item.isLatest
-                                              ? 'bg-[#10B981]/20 border-[#10B981] text-[#10B981] shadow-[0_0_10px_rgba(16,185,129,0.3)]'
+                                              ? {
+                                                  backgroundColor: `${uiConfig.accent}24`,
+                                                  borderColor: uiConfig.accent,
+                                                  color: uiConfig.accent,
+                                                }
                                               : isDiscovered
-                                                ? 'bg-[#FACC15]/10 border-[#FACC15]/50 text-[#FACC15]'
-                                                : 'bg-[#0F172A] border-[#1E293B] text-[#94A3B8]'
-                                          }`}
+                                                ? {
+                                                    backgroundColor: `${uiTheme.highlightColor}1E`,
+                                                    borderColor: `${uiTheme.highlightColor}88`,
+                                                    color: uiTheme.highlightColor,
+                                                  }
+                                                : {
+                                                    backgroundColor: uiTheme.surfaceBg,
+                                                    borderColor: uiTheme.surfaceBorder,
+                                                    color: uiTheme.textMuted,
+                                                  }
+                                          }
                                         >
                                           {item.digit}
                                         </div>
@@ -2223,18 +2588,34 @@ export const AnalysisToolPage: React.FC<{
                           {/* CONTRACT-SPECIFIC MODULE 2: EVEN / ODD PARITY METER & PARITY SEQUENCE */}
                           {activeCaps.isDigitParity && (
                             <div className="space-y-2.5">
-                              <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-3 space-y-2">
+                              <div
+                                className="rounded-xl border p-3 space-y-2"
+                                style={{
+                                  backgroundColor: uiTheme.surfaceBg,
+                                  borderColor: uiTheme.surfaceBorder,
+                                }}
+                              >
                                 <div className="flex items-center justify-between text-xs font-mono-num">
-                                  <span className="font-bold text-[#10B981]">EVEN {liveEvenPct.toFixed(1)}%</span>
-                                  <span className="font-bold text-[#E11D48]">ODD {liveOddPct.toFixed(1)}%</span>
+                                  <span className="font-bold" style={{ color: uiConfig.accent }}>
+                                    EVEN {liveEvenPct.toFixed(1)}%
+                                  </span>
+                                  <span className="font-bold" style={{ color: uiTheme.dangerText }}>
+                                    ODD {liveOddPct.toFixed(1)}%
+                                  </span>
                                 </div>
-                                <div className="h-2.5 rounded-full bg-[#1E293B] overflow-hidden flex">
+                                <div
+                                  className="h-2.5 rounded-full overflow-hidden flex"
+                                  style={{ backgroundColor: uiTheme.ringTrack }}
+                                >
                                   <div
-                                    className="bg-[#10B981] transition-all duration-200"
-                                    style={{ width: `${Math.min(100, Math.max(0, liveEvenPct))}%` }}
+                                    className="transition-all duration-200"
+                                    style={{
+                                      width: `${Math.min(100, Math.max(0, liveEvenPct))}%`,
+                                      backgroundColor: uiConfig.accent,
+                                    }}
                                   />
                                   <div
-                                    className="bg-[#E11D48] transition-all duration-200"
+                                    className="bg-[#EF4444] transition-all duration-200"
                                     style={{ width: `${Math.min(100, Math.max(0, liveOddPct))}%` }}
                                   />
                                 </div>
@@ -2249,13 +2630,26 @@ export const AnalysisToolPage: React.FC<{
                                   return (
                                     <div
                                       key={entry.key}
-                                      className={`py-1.5 rounded border text-center font-mono-num text-xs font-extrabold ${
+                                      className="py-1.5 rounded border text-center font-mono-num text-xs font-extrabold"
+                                      style={
                                         entry.isLatest
-                                          ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
+                                          ? {
+                                              borderColor: uiTheme.highlightColor,
+                                              backgroundColor: `${uiTheme.highlightColor}20`,
+                                              color: uiTheme.highlightColor,
+                                            }
                                           : isEven
-                                            ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
-                                            : 'border-[#E11D48]/40 bg-[#E11D48]/10 text-[#E11D48]'
-                                      }`}
+                                            ? {
+                                                borderColor: `${uiConfig.accent}66`,
+                                                backgroundColor: `${uiConfig.accent}1A`,
+                                                color: uiConfig.accent,
+                                              }
+                                            : {
+                                                borderColor: uiTheme.dangerBorder,
+                                                backgroundColor: uiTheme.dangerBg,
+                                                color: uiTheme.dangerText,
+                                              }
+                                      }
                                     >
                                       {isEven ? 'E' : 'O'}
                                     </div>
@@ -2269,23 +2663,40 @@ export const AnalysisToolPage: React.FC<{
                           {!activeCaps.isDigitBarrier && !activeCaps.isDigitParity && (
                             <div className="space-y-2.5">
                               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-2.5">
-                                  <span className="block text-[10px] uppercase tracking-wider text-[#94A3B8]">Momentum</span>
-                                  <strong className="font-mono-num text-xs text-white mt-0.5 block">{momentumValue}</strong>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: uiTheme.surfaceBg, borderColor: uiTheme.surfaceBorder }}
+                                >
+                                  <span className="block text-[10px] uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
+                                    Momentum
+                                  </span>
+                                  <strong className="font-mono-num text-xs mt-0.5 block" style={{ color: uiTheme.textPrimary }}>
+                                    {momentumValue}
+                                  </strong>
                                 </div>
-                                <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-2.5">
-                                  <span className="block text-[10px] uppercase tracking-wider text-[#94A3B8]">Pattern</span>
-                                  <strong className="font-mono-num text-xs text-[#38BDF8] mt-0.5 block">{patternValue}</strong>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: uiTheme.surfaceBg, borderColor: uiTheme.surfaceBorder }}
+                                >
+                                  <span className="block text-[10px] uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
+                                    Pattern
+                                  </span>
+                                  <strong className="font-mono-num text-xs mt-0.5 block" style={{ color: uiTheme.secondaryAccent }}>
+                                    {patternValue}
+                                  </strong>
                                 </div>
-                                <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-2.5">
-                                  <span className="block text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: uiTheme.surfaceBg, borderColor: uiTheme.surfaceBorder }}
+                                >
+                                  <span className="block text-[10px] uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
                                     {activeCaps.isAccumulator
                                       ? 'Growth Target'
                                       : activeCaps.isMultiplier
                                         ? 'Leverage'
                                         : 'Tick Window'}
                                   </span>
-                                  <strong className="font-mono-num text-xs text-[#FACC15] mt-0.5 block">
+                                  <strong className="font-mono-num text-xs mt-0.5 block" style={{ color: uiTheme.highlightColor }}>
                                     {activeCaps.isAccumulator
                                       ? `+${accuGrowthRate}% / tick`
                                       : activeCaps.isMultiplier
@@ -2295,30 +2706,44 @@ export const AnalysisToolPage: React.FC<{
                                           : `${scanDuration} Ticks`}
                                   </strong>
                                 </div>
-                                <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-2.5">
-                                  <span className="block text-[10px] uppercase tracking-wider text-[#94A3B8]">Impulse Bias</span>
-                                  <strong className="font-mono-num text-xs text-[#10B981] mt-0.5 block">
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: uiTheme.surfaceBg, borderColor: uiTheme.surfaceBorder }}
+                                >
+                                  <span className="block text-[10px] uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
+                                    Impulse Bias
+                                  </span>
+                                  <strong className="font-mono-num text-xs mt-0.5 block" style={{ color: uiConfig.accent }}>
                                     {liveRisePct.toFixed(0)}/{liveFallPct.toFixed(0)}%
                                   </strong>
                                 </div>
                               </div>
 
-                              <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-2.5 space-y-1.5">
+                              <div
+                                className="rounded-xl border p-2.5 space-y-1.5"
+                                style={{ backgroundColor: uiTheme.surfaceBg, borderColor: uiTheme.surfaceBorder }}
+                              >
                                 <div className="flex items-center justify-between text-[11px] font-mono-num">
-                                  <span className="text-[#10B981] inline-flex items-center gap-1 font-bold">
+                                  <span className="inline-flex items-center gap-1 font-bold" style={{ color: uiConfig.accent }}>
                                     <TrendingUp className="w-3.5 h-3.5" /> UP {liveRisePct.toFixed(1)}%
                                   </span>
-                                  <span className="text-[#E11D48] inline-flex items-center gap-1 font-bold">
+                                  <span className="inline-flex items-center gap-1 font-bold" style={{ color: uiTheme.dangerText }}>
                                     DOWN {liveFallPct.toFixed(1)}% <TrendingDown className="w-3.5 h-3.5" />
                                   </span>
                                 </div>
-                                <div className="h-2 rounded-full bg-[#1E293B] overflow-hidden flex">
+                                <div
+                                  className="h-2 rounded-full overflow-hidden flex"
+                                  style={{ backgroundColor: uiTheme.ringTrack }}
+                                >
                                   <div
-                                    className="bg-[#10B981] transition-all duration-200"
-                                    style={{ width: `${Math.min(100, Math.max(0, liveRisePct))}%` }}
+                                    className="transition-all duration-200"
+                                    style={{
+                                      width: `${Math.min(100, Math.max(0, liveRisePct))}%`,
+                                      backgroundColor: uiConfig.accent,
+                                    }}
                                   />
                                   <div
-                                    className="bg-[#E11D48] transition-all duration-200"
+                                    className="bg-[#EF4444] transition-all duration-200"
                                     style={{ width: `${Math.min(100, Math.max(0, liveFallPct))}%` }}
                                   />
                                 </div>
@@ -2331,13 +2756,26 @@ export const AnalysisToolPage: React.FC<{
                                 ).map((entry) => (
                                   <div
                                     key={entry.key}
-                                    className={`py-1 rounded border text-center font-mono-num text-xs font-extrabold ${
+                                    className="py-1 rounded border text-center font-mono-num text-xs font-extrabold"
+                                    style={
                                       entry.isLatest
-                                        ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
+                                        ? {
+                                            borderColor: uiTheme.highlightColor,
+                                            backgroundColor: `${uiTheme.highlightColor}20`,
+                                            color: uiTheme.highlightColor,
+                                          }
                                         : entry.dir === 'up'
-                                          ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
-                                          : 'border-[#E11D48]/40 bg-[#E11D48]/10 text-[#E11D48]'
-                                    }`}
+                                          ? {
+                                              borderColor: `${uiConfig.accent}66`,
+                                              backgroundColor: `${uiConfig.accent}1A`,
+                                              color: uiConfig.accent,
+                                            }
+                                          : {
+                                              borderColor: uiTheme.dangerBorder,
+                                              backgroundColor: uiTheme.dangerBg,
+                                              color: uiTheme.dangerText,
+                                            }
+                                    }
                                   >
                                     {entry.dir === 'up' ? '▲' : '▼'}
                                   </div>
@@ -2355,7 +2793,12 @@ export const AnalysisToolPage: React.FC<{
                         type="button"
                         disabled={isScanning}
                         onClick={() => executeQuantumScan(false)}
-                        className="flex-1 min-w-[200px] h-11 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-2 shadow-[0_0_22px_rgba(16,185,129,0.3)] cursor-pointer disabled:opacity-75"
+                        className="flex-1 min-w-[200px] h-11 rounded-xl font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-75 transition-opacity hover:opacity-95"
+                        style={{
+                          backgroundColor: uiConfig.accent,
+                          color: accentFg,
+                          boxShadow: `0 6px 20px ${uiConfig.accent}44`,
+                        }}
                       >
                         {isScanning ? (
                           <>
@@ -2364,7 +2807,7 @@ export const AnalysisToolPage: React.FC<{
                           </>
                         ) : (
                           <>
-                            <Play className="w-4 h-4 fill-white" />
+                            <Play className="w-4 h-4" style={{ fill: accentFg }} />
                             <span>Start 30s Scan ({contractCaps.meta.title})</span>
                           </>
                         )}
@@ -2374,9 +2817,14 @@ export const AnalysisToolPage: React.FC<{
                         <button
                           type="button"
                           onClick={handleStopAnalysis}
-                          className="h-11 px-4 rounded-xl bg-[#1E293B] hover:bg-[#334155] border border-[#E11D48] text-white text-xs font-extrabold uppercase inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          className="h-11 px-4 rounded-xl border text-xs font-extrabold uppercase inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          style={{
+                            backgroundColor: uiTheme.dangerBg,
+                            borderColor: uiTheme.dangerBorder,
+                            color: uiTheme.dangerText,
+                          }}
                         >
-                          <Square className="w-3.5 h-3.5 fill-[#E11D48] text-[#E11D48]" />
+                          <Square className="w-3.5 h-3.5 fill-current" />
                           <span>Stop</span>
                         </button>
                       )}
@@ -2384,7 +2832,12 @@ export const AnalysisToolPage: React.FC<{
                       <button
                         type="button"
                         onClick={() => setDetailsOpen(true)}
-                        className="h-11 px-4 rounded-xl bg-[#111827] hover:bg-[#1E293B] border border-[#334155] text-[#38BDF8] text-xs font-bold cursor-pointer shrink-0"
+                        className="h-11 px-4 rounded-xl border text-xs font-bold cursor-pointer shrink-0 transition-colors"
+                        style={{
+                          backgroundColor: uiTheme.controlBg,
+                          borderColor: uiTheme.controlBorder,
+                          color: uiTheme.secondaryAccent,
+                        }}
                       >
                         Details
                       </button>
@@ -2394,7 +2847,12 @@ export const AnalysisToolPage: React.FC<{
                           type="button"
                           onClick={() => handleDownloadXml(displayedPred)}
                           aria-label="Download XML"
-                          className="h-11 px-3.5 rounded-xl bg-[#111827] hover:bg-[#1E293B] border border-[#334155] text-[#CBD5E1] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          className="h-11 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                          style={{
+                            backgroundColor: uiTheme.controlBg,
+                            borderColor: uiTheme.controlBorder,
+                            color: uiTheme.textPrimary,
+                          }}
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>XML</span>
@@ -2406,63 +2864,103 @@ export const AnalysisToolPage: React.FC<{
 
                 {/* VOLATILITY & LIVE SPOT TELEMETRY + CANDLESTICK CHART */}
                 <div className={`${chartOrderClass} grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch`}>
-                  <section className="lg:col-span-4 rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 sm:p-5 flex flex-col justify-between gap-4">
+                  <section
+                    className="lg:col-span-4 rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors"
+                    style={{
+                      backgroundColor: uiTheme.surfaceBg,
+                      borderColor: uiTheme.surfaceBorder,
+                      boxShadow: uiTheme.shadowCss,
+                    }}
+                  >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-9 h-9 rounded-xl bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center shrink-0">
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: `${uiConfig.accent}1A`, color: uiConfig.accent }}
+                      >
                         <Gauge className="w-4 h-4" />
                       </span>
                       <div className="min-w-0">
-                        <p className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] truncate">
+                        <p className="font-display text-sm sm:text-base font-extrabold truncate" style={{ color: uiTheme.textPrimary }}>
                           {activeInst?.display_name || selectedSymbol}
                         </p>
-                        <p className="text-[11px] text-[#64748B] truncate">
+                        <p className="text-[11px] truncate" style={{ color: uiTheme.textMuted }}>
                           {trendValue} · {momentumValue} · {volatilityValue}
                         </p>
                       </div>
                     </div>
 
-                    <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 flex items-baseline justify-between gap-2">
+                    <div
+                      className="rounded-xl border p-3.5 flex items-baseline justify-between gap-2"
+                      style={{ backgroundColor: uiTheme.mutedBg, borderColor: uiTheme.mutedBorder }}
+                    >
                       <div>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Live Spot</p>
-                        <p className="font-mono-num text-2xl font-extrabold text-[#0F172A] leading-tight mt-0.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
+                          Live Spot
+                        </p>
+                        <p className="font-mono-num text-2xl font-extrabold leading-tight mt-0.5" style={{ color: uiTheme.textPrimary }}>
                           {liveAnalytics.hasData ? liveAnalytics.latestPrice.toFixed(decimals) : '—'}
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Last Digit</p>
-                        <p className="font-mono-num text-2xl font-extrabold text-[#E11D48] leading-tight mt-0.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: uiTheme.textMuted }}>
+                          Last Digit
+                        </p>
+                        <p className="font-mono-num text-2xl font-extrabold leading-tight mt-0.5" style={{ color: uiConfig.accent }}>
                           {liveAnalytics.lastDigit}
                         </p>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-2.5">
-                        <span className="block text-[10px] text-[#64748B]">Sample</span>
-                        <strong className="font-mono-num text-[#0F172A]">{liveAnalytics.sampleSize} ticks</strong>
+                      <div
+                        className="rounded-xl border p-2.5"
+                        style={{ backgroundColor: uiTheme.mutedBg, borderColor: uiTheme.mutedBorder }}
+                      >
+                        <span className="block text-[10px]" style={{ color: uiTheme.textMuted }}>Sample</span>
+                        <strong className="font-mono-num" style={{ color: uiTheme.textPrimary }}>
+                          {liveAnalytics.sampleSize} ticks
+                        </strong>
                       </div>
-                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-2.5">
-                        <span className="block text-[10px] text-[#64748B]">Pattern</span>
-                        <strong className="font-mono-num text-[#0F172A]">{patternValue}</strong>
+                      <div
+                        className="rounded-xl border p-2.5"
+                        style={{ backgroundColor: uiTheme.mutedBg, borderColor: uiTheme.mutedBorder }}
+                      >
+                        <span className="block text-[10px]" style={{ color: uiTheme.textMuted }}>Pattern</span>
+                        <strong className="font-mono-num" style={{ color: uiTheme.textPrimary }}>{patternValue}</strong>
                       </div>
                     </div>
                   </section>
 
-                  <section className="lg:col-span-8 rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 space-y-3">
+                  <section
+                    className="lg:col-span-8 rounded-2xl border p-4 space-y-3 transition-colors"
+                    style={{
+                      backgroundColor: uiTheme.surfaceBg,
+                      borderColor: uiTheme.surfaceBorder,
+                      boxShadow: uiTheme.shadowCss,
+                    }}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2">
                         <BotInstrumentIcon symbol={selectedSymbol} size="sm" />
-                        <span className="font-bold text-[#0F172A]">{activeInst?.display_name || selectedSymbol}</span>
-                        <span className="text-[#CBD5E1]">·</span>
-                        <span className="text-[#64748B]">1m</span>
+                        <span className="font-bold" style={{ color: uiTheme.textPrimary }}>
+                          {activeInst?.display_name || selectedSymbol}
+                        </span>
+                        <span style={{ color: uiTheme.dividerColor }}>·</span>
+                        <span style={{ color: uiTheme.textMuted }}>1m</span>
                       </div>
-                      <span className="text-[#64748B] font-mono-num">{patternValue}</span>
+                      <span className="font-mono-num" style={{ color: uiTheme.textMuted }}>{patternValue}</span>
                     </div>
 
-                    <div className="relative h-[220px] w-full rounded-xl overflow-hidden border border-[#E2E8F0] bg-[#0F172A]">
+                    <div
+                      className="relative h-[220px] w-full rounded-xl overflow-hidden border"
+                      style={{ borderColor: uiTheme.chartBorder, backgroundColor: uiTheme.chartBg }}
+                    >
                       <div ref={chartContainerRef} className="w-full h-full" />
                       {candlesLoading && candles.length === 0 && (
-                        <div className="absolute inset-0 flex items-center justify-center text-xs text-[#94A3B8] bg-[#0F172A]/80">
+                        <div
+                          className="absolute inset-0 flex items-center justify-center text-xs"
+                          style={{ color: uiTheme.textMuted, backgroundColor: uiTheme.chartBg }}
+                        >
                           Loading market feed...
                         </div>
                       )}
@@ -2471,56 +2969,88 @@ export const AnalysisToolPage: React.FC<{
                 </div>
 
               {/* BOTTOM 4-COLUMN SCANNER ENGINE STRIP (No Execution / No Main-Site Account State) */}
-              <section className={`${telemetryOrderClass} rounded-2xl bg-white border border-[#E2E8F0] shadow-sm px-4 sm:px-6 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-4 items-center`}>
-                <div className="flex items-center gap-3 lg:border-r lg:border-[#E2E8F0] lg:pr-4">
-                  <div className="w-10 h-10 rounded-xl bg-[#ECFDF5] flex items-center justify-center text-[#059669] shrink-0">
+              <section
+                className={`${telemetryOrderClass} rounded-2xl border px-4 sm:px-6 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-4 items-center transition-colors`}
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.shadowCss,
+                }}
+              >
+                <div
+                  className="flex items-center gap-3 lg:border-r lg:pr-4"
+                  style={{ borderColor: uiTheme.dividerColor }}
+                >
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: uiTheme.successBg, color: uiTheme.successText }}
+                  >
                     <ShieldCheck className="w-5 h-5" />
                   </div>
                   <div>
-                    <p className="text-xs text-[#64748B]">Avg Confidence</p>
-                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-[#0F172A] leading-tight">
+                    <p className="text-xs" style={{ color: uiTheme.textMuted }}>Avg Confidence</p>
+                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold leading-tight" style={{ color: uiTheme.textPrimary }}>
                       {avgSignalConfidence > 0 ? `${avgSignalConfidence.toFixed(1)}%` : `${displayedPct}%`}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 lg:border-r lg:border-[#E2E8F0] lg:pr-4">
-                  <div className="w-10 h-10 rounded-xl bg-[#F1F5F9] flex items-center justify-center text-[#0F172A] shrink-0">
+                <div
+                  className="flex items-center gap-3 lg:border-r lg:pr-4"
+                  style={{ borderColor: uiTheme.dividerColor }}
+                >
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: uiTheme.controlBg, color: uiTheme.textPrimary }}
+                  >
                     <BarChart2 className="w-5 h-5" />
                   </div>
                   <div>
-                    <p className="text-xs text-[#64748B]">Signals Locked</p>
-                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-[#0F172A] leading-tight">
+                    <p className="text-xs" style={{ color: uiTheme.textMuted }}>Signals Locked</p>
+                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold leading-tight" style={{ color: uiTheme.textPrimary }}>
                       {predictions.length}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 lg:border-r lg:border-[#E2E8F0] lg:pr-4">
-                  <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] text-[#0284C7] flex items-center justify-center shrink-0">
+                <div
+                  className="flex items-center gap-3 lg:border-r lg:pr-4"
+                  style={{ borderColor: uiTheme.dividerColor }}
+                >
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: uiTheme.infoBg, color: uiTheme.infoText }}
+                  >
                     <Activity className="w-5 h-5" />
                   </div>
                   <div>
-                    <p className="text-xs text-[#64748B]">Signal Window</p>
-                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-[#0F172A] leading-tight">
+                    <p className="text-xs" style={{ color: uiTheme.textMuted }}>Signal Window</p>
+                    <p className="font-mono-num text-xl sm:text-2xl font-extrabold leading-tight" style={{ color: uiTheme.textPrimary }}>
                       {isScanning ? scanClockText : isPredValid ? countdownText : 'Ready'}
                     </p>
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div
+                  className="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  style={{ backgroundColor: uiTheme.mutedBg, borderColor: uiTheme.mutedBorder }}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                        isScanning ? 'bg-[#10B981] animate-ping' : isPredValid ? 'bg-[#FACC15]' : 'bg-[#94A3B8]'
-                      }`}
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${isScanning ? 'animate-ping' : ''}`}
+                      style={{
+                        backgroundColor: isScanning
+                          ? uiConfig.accent
+                          : isPredValid
+                            ? uiTheme.highlightColor
+                            : uiTheme.textMuted,
+                      }}
                     />
                     <div className="min-w-0">
-                      <p className="text-[11px] text-[#64748B] leading-none">Scanner</p>
+                      <p className="text-[11px] leading-none" style={{ color: uiTheme.textMuted }}>Scanner</p>
                       <p
-                        className={`text-sm font-bold mt-1 leading-none truncate ${
-                          isScanning ? 'text-[#059669]' : 'text-[#0F172A]'
-                        }`}
+                        className="text-sm font-bold mt-1 leading-none truncate"
+                        style={{ color: isScanning ? uiConfig.accent : uiTheme.textPrimary }}
                       >
                         {isScanning ? 'Scanning' : isPredValid ? 'Locked' : 'Standby'}
                       </p>
@@ -2531,7 +3061,8 @@ export const AnalysisToolPage: React.FC<{
                     type="button"
                     onClick={() => (isScanning ? handleStopAnalysis() : executeQuantumScan(false))}
                     aria-label={isScanning ? 'Stop scan' : 'Start 30s scan'}
-                    className="w-8 h-8 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white flex items-center justify-center cursor-pointer shrink-0"
+                    className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+                    style={{ backgroundColor: uiConfig.accent, color: accentFg }}
                   >
                     {isScanning ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   </button>
@@ -2545,11 +3076,18 @@ export const AnalysisToolPage: React.FC<{
             <div className="space-y-4">
               <form
                 onSubmit={handleAddJournalEntry}
-                className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-5 space-y-3"
+                className="rounded-2xl border p-5 space-y-3"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.shadowCss,
+                }}
               >
                 <div className="flex items-center justify-between">
-                  <h2 className="font-display text-base font-extrabold text-[#0F172A]">Signal Journal</h2>
-                  <span className="text-xs text-[#64748B] inline-flex items-center gap-1.5">
+                  <h2 className="font-display text-base font-extrabold" style={{ color: uiTheme.textPrimary }}>
+                    Signal Journal
+                  </h2>
+                  <span className="text-xs inline-flex items-center gap-1.5" style={{ color: uiTheme.textMuted }}>
                     <BotInstrumentIcon symbol={selectedSymbol} size="sm" />
                     <BotContractTypeIcon
                       contractType={activePrediction?.contract_type || selectedExactContract}
@@ -2564,7 +3102,12 @@ export const AnalysisToolPage: React.FC<{
                   value={newJournalText}
                   onChange={(e) => setNewJournalText(e.target.value)}
                   placeholder="Entry note..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#0F172A] outline-none focus:border-[#E11D48]"
+                  className="w-full px-3.5 py-2.5 rounded-xl border text-xs outline-none"
+                  style={{
+                    backgroundColor: uiTheme.panelInsetBg,
+                    borderColor: uiTheme.panelInsetBorder,
+                    color: uiTheme.textPrimary,
+                  }}
                 />
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
@@ -2572,28 +3115,45 @@ export const AnalysisToolPage: React.FC<{
                     value={newJournalLessons}
                     onChange={(e) => setNewJournalLessons(e.target.value)}
                     placeholder="Observation tag (optional)"
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#0F172A] outline-none focus:border-[#E11D48]"
+                    className="flex-1 px-3.5 py-2 rounded-xl border text-xs outline-none"
+                    style={{
+                      backgroundColor: uiTheme.panelInsetBg,
+                      borderColor: uiTheme.panelInsetBorder,
+                      color: uiTheme.textPrimary,
+                    }}
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
+                    style={{ backgroundColor: uiConfig.accent, color: accentFg }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Add
                   </button>
                 </div>
               </form>
 
-              <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-5 space-y-3">
+              <section
+                className="rounded-2xl border p-5 space-y-3"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.shadowCss,
+                }}
+              >
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold text-[#0F172A]">Entries</h3>
-                  {journalLoading && <span className="text-xs text-[#64748B]">Loading...</span>}
+                  <h3 className="text-sm font-extrabold" style={{ color: uiTheme.textPrimary }}>Entries</h3>
+                  {journalLoading && <span className="text-xs" style={{ color: uiTheme.textMuted }}>Loading...</span>}
                 </div>
                 {journalEntries.length === 0 ? (
-                  <p className="text-xs text-[#64748B] py-8 text-center">No entries saved.</p>
+                  <p className="text-xs py-8 text-center" style={{ color: uiTheme.textMuted }}>No entries saved.</p>
                 ) : (
-                  <div className="divide-y divide-[#F1F5F9]">
-                    {journalEntries.map((entry) => (
-                      <div key={entry.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                  <div>
+                    {journalEntries.map((entry, idx) => (
+                      <div
+                        key={entry.id}
+                        className={`py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3 ${idx > 0 ? 'border-t' : ''}`}
+                        style={{ borderColor: uiTheme.dividerColor }}
+                      >
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <BotInstrumentIcon symbol={entry.symbol} size="sm" />
@@ -2602,22 +3162,31 @@ export const AnalysisToolPage: React.FC<{
                               side={entry.side}
                               className="w-4 h-4 shrink-0"
                             />
-                            <span className="font-bold text-[#0F172A]">{entry.symbol}</span>
-                            <span className="text-[#E11D48] font-bold">{entry.side}</span>
-                            <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                            <span className="text-[#64748B] font-mono-num">
+                            <span className="font-bold" style={{ color: uiTheme.textPrimary }}>{entry.symbol}</span>
+                            <span className="font-bold" style={{ color: uiConfig.accent }}>{entry.side}</span>
+                            <span aria-hidden="true" style={{ color: uiTheme.dividerColor }}>·</span>
+                            <span className="font-mono-num" style={{ color: uiTheme.textMuted }}>
                               {new Date(entry.created_at).toLocaleString()}
                             </span>
                           </div>
-                          {entry.rationale && <p className="text-xs text-[#334155]">{entry.rationale}</p>}
+                          {entry.rationale && (
+                            <p className="text-xs" style={{ color: uiTheme.textPrimary }}>{entry.rationale}</p>
+                          )}
                           {entry.lessons && (
-                            <p className="text-[11px] text-[#059669] font-medium">{entry.lessons}</p>
+                            <p className="text-[11px] font-medium" style={{ color: uiTheme.successText }}>
+                              {entry.lessons}
+                            </p>
                           )}
                         </div>
                         <button
                           type="button"
                           onClick={() => handleDeleteJournalEntry(entry.id)}
-                          className="p-1.5 rounded-lg text-[#64748B] hover:text-[#E11D48] hover:bg-[#FFF1F2] cursor-pointer shrink-0"
+                          className="p-1.5 rounded-lg cursor-pointer shrink-0 border"
+                          style={{
+                            color: uiTheme.dangerText,
+                            backgroundColor: uiTheme.dangerBg,
+                            borderColor: uiTheme.dangerBorder,
+                          }}
                           aria-label="Delete journal entry"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2634,62 +3203,111 @@ export const AnalysisToolPage: React.FC<{
           {navTab === 'summary' && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
-                  <p className="text-xs text-[#64748B]">Signals Scanned</p>
-                  <p className="font-mono-num text-2xl font-extrabold text-[#0F172A] mt-1">
+                <div
+                  className="rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <p className="text-xs" style={{ color: uiTheme.textMuted }}>Signals Scanned</p>
+                  <p className="font-mono-num text-2xl font-extrabold mt-1" style={{ color: uiTheme.textPrimary }}>
                     {predictions.length}
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
-                  <p className="text-xs text-[#64748B]">Avg Confidence</p>
-                  <p className="font-mono-num text-2xl font-extrabold text-[#059669] mt-1">
+                <div
+                  className="rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <p className="text-xs" style={{ color: uiTheme.textMuted }}>Avg Confidence</p>
+                  <p className="font-mono-num text-2xl font-extrabold mt-1" style={{ color: uiConfig.accent }}>
                     {avgSignalConfidence.toFixed(1)}%
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
-                  <p className="text-xs text-[#64748B]">Active Locks</p>
-                  <p className="font-mono-num text-2xl font-extrabold text-[#0284C7] mt-1">
+                <div
+                  className="rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <p className="text-xs" style={{ color: uiTheme.textMuted }}>Active Locks</p>
+                  <p className="font-mono-num text-2xl font-extrabold mt-1" style={{ color: uiTheme.secondaryAccent }}>
                     {activeSignalsCount}
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
-                  <p className="text-xs text-[#64748B]">Scan Cycle</p>
-                  <p className="font-mono-num text-2xl font-extrabold text-[#0F172A] mt-1">
+                <div
+                  className="rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <p className="text-xs" style={{ color: uiTheme.textMuted }}>Scan Cycle</p>
+                  <p className="font-mono-num text-2xl font-extrabold mt-1" style={{ color: uiTheme.textPrimary }}>
                     30s
                   </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-5 space-y-3">
-                  <h3 className="text-sm font-extrabold text-[#0F172A]">Contract Breakdown</h3>
+                <div
+                  className="rounded-2xl border p-5 space-y-3"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <h3 className="text-sm font-extrabold" style={{ color: uiTheme.textPrimary }}>Contract Breakdown</h3>
                   {contractDistribution.length === 0 ? (
-                    <p className="text-xs text-[#64748B] py-4">Run a scan to inspect contract analytics.</p>
+                    <p className="text-xs py-4" style={{ color: uiTheme.textMuted }}>
+                      Run a scan to inspect contract analytics.
+                    </p>
                   ) : (
                     <div className="space-y-2">
                       {contractDistribution.slice(0, 6).map((item) => (
                         <div
                           key={item.contractType}
-                          className="flex items-center justify-between rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2.5 text-xs"
+                          className="flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs"
+                          style={{ backgroundColor: uiTheme.mutedBg, borderColor: uiTheme.mutedBorder }}
                         >
                           <div className="flex items-center gap-2">
                             <BotContractTypeIcon contractType={item.contractType} className="w-4 h-4 shrink-0" />
-                            <span className="font-bold text-[#0F172A]">{item.title}</span>
+                            <span className="font-bold" style={{ color: uiTheme.textPrimary }}>{item.title}</span>
                           </div>
-                          <span className="font-mono-num font-extrabold text-[#059669]">{item.count} scans</span>
+                          <span className="font-mono-num font-extrabold" style={{ color: uiConfig.accent }}>
+                            {item.count} scans
+                          </span>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
 
-                <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-5 space-y-3">
-                  <h3 className="text-sm font-extrabold text-[#0F172A]">Recent Signals ({predictions.length})</h3>
+                <div
+                  className="rounded-2xl border p-5 space-y-3"
+                  style={{
+                    backgroundColor: uiTheme.surfaceBg,
+                    borderColor: uiTheme.surfaceBorder,
+                    boxShadow: uiTheme.shadowCss,
+                  }}
+                >
+                  <h3 className="text-sm font-extrabold" style={{ color: uiTheme.textPrimary }}>
+                    Recent Signals ({predictions.length})
+                  </h3>
                   {predictions.length === 0 ? (
-                    <p className="text-xs text-[#64748B] py-4">No signals scanned yet.</p>
+                    <p className="text-xs py-4" style={{ color: uiTheme.textMuted }}>No signals scanned yet.</p>
                   ) : (
-                    <div className="divide-y divide-[#F1F5F9] max-h-60 overflow-y-auto pr-1">
-                      {predictions.slice(0, 10).map((p) => {
+                    <div className="max-h-60 overflow-y-auto pr-1">
+                      {predictions.slice(0, 10).map((p, idx) => {
                         const rem = Math.max(
                           0,
                           Math.floor((new Date(p.expires_at).getTime() - nowMs) / 1000)
@@ -2697,7 +3315,8 @@ export const AnalysisToolPage: React.FC<{
                         return (
                           <div
                             key={p.prediction_id}
-                            className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                            className={`py-2.5 flex items-center justify-between gap-2 text-xs ${idx > 0 ? 'border-t' : ''}`}
+                            style={{ borderColor: uiTheme.dividerColor }}
                           >
                             <div className="min-w-0 flex items-center gap-2">
                               <BotInstrumentIcon symbol={p.instrument} size="sm" />
@@ -2706,16 +3325,16 @@ export const AnalysisToolPage: React.FC<{
                                 barrier={p.barrier}
                                 className="w-4 h-4 shrink-0"
                               />
-                              <span className="font-bold text-[#0F172A]">{p.instrument}</span>
-                              <span className="text-[#059669] font-bold">
+                              <span className="font-bold" style={{ color: uiTheme.textPrimary }}>{p.instrument}</span>
+                              <span className="font-bold" style={{ color: uiConfig.accent }}>
                                 {formatContractHeading(p.contract_type, p.barrier)}
                               </span>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
-                              <span className="font-mono-num font-extrabold text-[#0F172A]">
+                              <span className="font-mono-num font-extrabold" style={{ color: uiTheme.textPrimary }}>
                                 {Number(p.probability).toFixed(1)}%
                               </span>
-                              <span className="text-[11px] font-mono-num text-[#64748B]">
+                              <span className="text-[11px] font-mono-num" style={{ color: uiTheme.textMuted }}>
                                 {rem > 0 && p.validity_status === 'VALID' ? `${rem}s` : 'Expired'}
                               </span>
                             </div>
@@ -2731,19 +3350,37 @@ export const AnalysisToolPage: React.FC<{
 
           {/* SETTINGS VIEW */}
           {navTab === 'settings' && (
-            <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-5 sm:p-6 space-y-5 max-w-3xl">
-              <h2 className="font-display text-base font-extrabold text-[#0F172A]">Scanner Settings</h2>
+            <section
+              className="rounded-2xl border p-5 sm:p-6 space-y-5 max-w-3xl"
+              style={{
+                backgroundColor: uiTheme.surfaceBg,
+                borderColor: uiTheme.surfaceBorder,
+                boxShadow: uiTheme.shadowCss,
+              }}
+            >
+              <h2 className="font-display text-base font-extrabold" style={{ color: uiTheme.textPrimary }}>
+                Scanner Settings
+              </h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label className="block text-[#334155] font-bold mb-1.5">Instrument</label>
+                  <label className="block font-bold mb-1.5" style={{ color: uiTheme.textPrimary }}>Instrument</label>
                   <select
                     value={selectedSymbol}
                     onChange={(e) => setSelectedSymbol(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] font-semibold outline-none focus:border-[#E11D48]"
+                    className="w-full px-3 py-2.5 rounded-xl border font-semibold outline-none"
+                    style={{
+                      backgroundColor: uiTheme.panelInsetBg,
+                      borderColor: uiTheme.panelInsetBorder,
+                      color: uiTheme.textPrimary,
+                    }}
                   >
                     {compatibleInstruments.map((inst) => (
-                      <option key={inst.symbol} value={inst.symbol}>
+                      <option
+                        key={inst.symbol}
+                        value={inst.symbol}
+                        style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}
+                      >
                         {inst.display_name}
                       </option>
                     ))}
@@ -2751,42 +3388,69 @@ export const AnalysisToolPage: React.FC<{
                 </div>
 
                 <div>
-                  <label className="block text-[#334155] font-bold mb-1.5">Reference Stake (USD)</label>
+                  <label className="block font-bold mb-1.5" style={{ color: uiTheme.textPrimary }}>
+                    Reference Stake (USD)
+                  </label>
                   <input
                     type="number"
                     min="0.5"
                     step="0.5"
                     value={quantumStake}
                     onChange={(e) => setQuantumStake(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] font-mono-num font-bold outline-none focus:border-[#E11D48]"
+                    className="w-full px-3 py-2.5 rounded-xl border font-mono-num font-bold outline-none"
+                    style={{
+                      backgroundColor: uiTheme.panelInsetBg,
+                      borderColor: uiTheme.panelInsetBorder,
+                      color: uiTheme.textPrimary,
+                    }}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[#334155] font-bold mb-1.5">Tick History Sample</label>
+                  <label className="block font-bold mb-1.5" style={{ color: uiTheme.textPrimary }}>
+                    Tick History Sample
+                  </label>
                   <select
                     value={tickCount}
                     onChange={(e) => setTickCount(Number(e.target.value))}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] font-semibold outline-none focus:border-[#E11D48]"
+                    className="w-full px-3 py-2.5 rounded-xl border font-semibold outline-none"
+                    style={{
+                      backgroundColor: uiTheme.panelInsetBg,
+                      borderColor: uiTheme.panelInsetBorder,
+                      color: uiTheme.textPrimary,
+                    }}
                   >
-                    <option value={50}>50 Ticks</option>
-                    <option value={100}>100 Ticks</option>
-                    <option value={200}>200 Ticks</option>
-                    <option value={500}>500 Ticks</option>
+                    <option value={50} style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}>50 Ticks</option>
+                    <option value={100} style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}>100 Ticks</option>
+                    <option value={200} style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}>200 Ticks</option>
+                    <option value={500} style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}>500 Ticks</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-[#334155] font-bold mb-1.5">Contract Type</label>
+                  <label className="block font-bold mb-1.5" style={{ color: uiTheme.textPrimary }}>Contract Type</label>
                   <select
                     value={selectedExactContract}
                     onChange={(e) => handleContractSelectChange(e.target.value as ExactContractType)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] font-semibold outline-none focus:border-[#E11D48]"
+                    className="w-full px-3 py-2.5 rounded-xl border font-semibold outline-none"
+                    style={{
+                      backgroundColor: uiTheme.panelInsetBg,
+                      borderColor: uiTheme.panelInsetBorder,
+                      color: uiTheme.textPrimary,
+                    }}
                   >
                     {CONTRACT_GROUPS.map((grp) => (
-                      <optgroup key={grp.category} label={grp.category}>
+                      <optgroup
+                        key={grp.category}
+                        label={grp.category}
+                        style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textMuted }}
+                      >
                         {grp.items.map((c) => (
-                          <option key={c.id} value={c.id}>
+                          <option
+                            key={c.id}
+                            value={c.id}
+                            style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.textPrimary }}
+                          >
                             {c.title}
                           </option>
                         ))}
@@ -2801,7 +3465,10 @@ export const AnalysisToolPage: React.FC<{
       </div>
 
       {/* MOBILE BOTTOM NAV (4 standalone tabs) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] grid grid-cols-4 h-14 px-1">
+      <nav
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md border-t grid grid-cols-4 h-14 px-1"
+        style={{ backgroundColor: uiTheme.headerBg, borderColor: uiTheme.headerBorder }}
+      >
         {navItems.map((it) => {
           const Icon = it.icon;
           const active = navTab === it.id;
@@ -2810,9 +3477,8 @@ export const AnalysisToolPage: React.FC<{
               key={it.id}
               type="button"
               onClick={() => setNavTab(it.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-                active ? 'text-[#E11D48]' : 'text-[#64748B]'
-              }`}
+              className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer"
+              style={{ color: active ? uiConfig.accent : uiTheme.textMuted }}
             >
               <Icon className="w-[18px] h-[18px]" />
               <span className="truncate max-w-full px-1">{it.shortLabel}</span>
@@ -2824,26 +3490,41 @@ export const AnalysisToolPage: React.FC<{
       {/* TELEMETRY DETAILS MODAL */}
       {detailsOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
+          style={{ backgroundColor: uiTheme.overlayBg }}
           onClick={() => setDetailsOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-[#0F172A] text-white border border-[#1E293B] p-5 sm:p-6 space-y-5 shadow-2xl"
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border p-5 sm:p-6 space-y-5"
+            style={{
+              backgroundColor: uiTheme.surfaceBg,
+              borderColor: uiTheme.surfaceBorder,
+              color: uiTheme.textPrimary,
+              boxShadow: uiTheme.shadowCss,
+            }}
           >
-            <div className="flex items-center justify-between gap-3 border-b border-[#1E293B] pb-3.5">
+            <div
+              className="flex items-center justify-between gap-3 border-b pb-3.5"
+              style={{ borderColor: uiTheme.dividerColor }}
+            >
               <div>
-                <h3 className="font-display text-lg font-extrabold text-white">
+                <h3 className="font-display text-lg font-extrabold" style={{ color: uiTheme.textPrimary }}>
                   {activeInst?.display_name || selectedSymbol} · {displayedContract}
                 </h3>
-                <p className="text-xs font-mono-num text-[#94A3B8]">
+                <p className="text-xs font-mono-num" style={{ color: uiTheme.textMuted }}>
                   {liveAnalytics.sampleSize} ticks · 30s Sweep
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailsOpen(false)}
-                className="p-2 rounded-lg bg-[#1E293B] text-[#94A3B8] hover:text-white cursor-pointer"
+                className="p-2 rounded-lg border cursor-pointer"
+                style={{
+                  backgroundColor: uiTheme.controlBg,
+                  borderColor: uiTheme.controlBorder,
+                  color: uiTheme.textMuted,
+                }}
                 aria-label="Close details"
               >
                 <X className="w-4 h-4" />
@@ -2858,21 +3539,24 @@ export const AnalysisToolPage: React.FC<{
                   const isHottest = row.pct === maxDigitPct && maxDigitPct > minDigitPct;
                   const isColdest = row.pct === minDigitPct && maxDigitPct > minDigitPct;
                   const ringColor = isTarget
-                    ? '#FACC15'
+                    ? uiTheme.highlightColor
                     : isHottest
-                      ? '#10B981'
+                      ? uiConfig.accent
                       : isColdest
                         ? '#EF4444'
-                        : '#64748B';
+                        : uiTheme.textMuted;
                   const fillPct = Math.min(100, Math.max(8, row.pct * 5));
                   const radius = 21;
                   const circ = 2 * Math.PI * radius;
                   const dashOffset = circ * (1 - fillPct / 100);
                   return (
                     <div key={row.digit} className="flex flex-col items-center">
-                      <div className="relative w-12 h-12 flex items-center justify-center rounded-full bg-[#111827]">
+                      <div
+                        className="relative w-12 h-12 flex items-center justify-center rounded-full"
+                        style={{ backgroundColor: uiTheme.panelInsetBg }}
+                      >
                         <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 50 50" aria-hidden="true">
-                          <circle cx="25" cy="25" r={radius} fill="none" stroke="#1E293B" strokeWidth="3.5" />
+                          <circle cx="25" cy="25" r={radius} fill="none" stroke={uiTheme.ringTrack} strokeWidth="3.5" />
                           <circle
                             cx="25"
                             cy="25"
@@ -2887,13 +3571,22 @@ export const AnalysisToolPage: React.FC<{
                         </svg>
                         <div className="relative z-10 text-center leading-none">
                           <span
-                            className={`block font-mono-num text-sm font-extrabold ${
-                              isTarget ? 'text-[#FACC15]' : isHottest ? 'text-[#10B981]' : isColdest ? 'text-[#F87171]' : 'text-white'
-                            }`}
+                            className="block font-mono-num text-sm font-extrabold"
+                            style={{
+                              color: isTarget
+                                ? uiTheme.highlightColor
+                                : isHottest
+                                  ? uiConfig.accent
+                                  : isColdest
+                                    ? uiTheme.dangerText
+                                    : uiTheme.textPrimary,
+                            }}
                           >
                             {row.digit}
                           </span>
-                          <span className="block font-mono-num text-[9px] text-[#94A3B8] mt-0.5">{row.pct.toFixed(1)}%</span>
+                          <span className="block font-mono-num text-[9px] mt-0.5" style={{ color: uiTheme.textMuted }}>
+                            {row.pct.toFixed(1)}%
+                          </span>
                         </div>
                       </div>
                       <div className="h-2.5 flex items-center justify-center mt-0.5">
@@ -2910,39 +3603,54 @@ export const AnalysisToolPage: React.FC<{
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               {activeCaps.isDigitBarrier && (
                 <>
-                  <div className="rounded-xl bg-[#111827] border border-[#1E293B] p-3">
-                    <p className="text-[#94A3B8]">Matches / Differs</p>
-                    <p className="font-mono-num font-extrabold text-[#10B981] text-sm mt-1">
+                  <div
+                    className="rounded-xl border p-3"
+                    style={{ backgroundColor: uiTheme.panelInsetBg, borderColor: uiTheme.panelInsetBorder }}
+                  >
+                    <p style={{ color: uiTheme.textMuted }}>Matches / Differs</p>
+                    <p className="font-mono-num font-extrabold text-sm mt-1" style={{ color: uiConfig.accent }}>
                       {liveAnalytics.matchesPct.toFixed(1)}% / {liveAnalytics.differsPct.toFixed(1)}%
                     </p>
                   </div>
-                  <div className="rounded-xl bg-[#111827] border border-[#1E293B] p-3">
-                    <p className="text-[#94A3B8]">Over / Under ({predictedDigitDisplay})</p>
-                    <p className="font-mono-num font-extrabold text-white text-sm mt-1">
+                  <div
+                    className="rounded-xl border p-3"
+                    style={{ backgroundColor: uiTheme.panelInsetBg, borderColor: uiTheme.panelInsetBorder }}
+                  >
+                    <p style={{ color: uiTheme.textMuted }}>Over / Under ({predictedDigitDisplay})</p>
+                    <p className="font-mono-num font-extrabold text-sm mt-1" style={{ color: uiTheme.textPrimary }}>
                       {liveAnalytics.overPct.toFixed(0)}% / {liveAnalytics.underPct.toFixed(0)}%
                     </p>
                   </div>
                 </>
               )}
               {(activeCaps.isDigitBarrier || activeCaps.isDigitParity) && (
-                <div className="rounded-xl bg-[#111827] border border-[#1E293B] p-3">
-                  <p className="text-[#94A3B8]">Even / Odd</p>
-                  <p className="font-mono-num font-extrabold text-[#38BDF8] text-sm mt-1">
+                <div
+                  className="rounded-xl border p-3"
+                  style={{ backgroundColor: uiTheme.panelInsetBg, borderColor: uiTheme.panelInsetBorder }}
+                >
+                  <p style={{ color: uiTheme.textMuted }}>Even / Odd</p>
+                  <p className="font-mono-num font-extrabold text-sm mt-1" style={{ color: uiTheme.secondaryAccent }}>
                     {liveAnalytics.evenPct.toFixed(0)}% / {liveAnalytics.oddPct.toFixed(0)}%
                   </p>
                 </div>
               )}
               {!activeCaps.isDigitBarrier && !activeCaps.isDigitParity && (
-                <div className="rounded-xl bg-[#111827] border border-[#1E293B] p-3">
-                  <p className="text-[#94A3B8]">Impulse Bias</p>
-                  <p className="font-mono-num font-extrabold text-[#10B981] text-sm mt-1">
+                <div
+                  className="rounded-xl border p-3"
+                  style={{ backgroundColor: uiTheme.panelInsetBg, borderColor: uiTheme.panelInsetBorder }}
+                >
+                  <p style={{ color: uiTheme.textMuted }}>Impulse Bias</p>
+                  <p className="font-mono-num font-extrabold text-sm mt-1" style={{ color: uiConfig.accent }}>
                     {liveAnalytics.risePct.toFixed(1)}% / {liveAnalytics.fallPct.toFixed(1)}%
                   </p>
                 </div>
               )}
-              <div className="rounded-xl bg-[#111827] border border-[#1E293B] p-3">
-                <p className="text-[#94A3B8]">RSI / Regime</p>
-                <p className="font-mono-num font-extrabold text-white text-sm mt-1">
+              <div
+                className="rounded-xl border p-3"
+                style={{ backgroundColor: uiTheme.panelInsetBg, borderColor: uiTheme.panelInsetBorder }}
+              >
+                <p style={{ color: uiTheme.textMuted }}>RSI / Regime</p>
+                <p className="font-mono-num font-extrabold text-sm mt-1" style={{ color: uiTheme.textPrimary }}>
                   {analyzeSnapshot?.indicators?.rsi14 ? Number(analyzeSnapshot.indicators.rsi14).toFixed(1) : '—'} ·{' '}
                   {analyzeSnapshot?.smc?.bias || trendValue}
                 </p>
@@ -2950,18 +3658,27 @@ export const AnalysisToolPage: React.FC<{
             </div>
 
             {displayedPred && (
-              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#1E293B]">
+              <div
+                className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t"
+                style={{ borderColor: uiTheme.dividerColor }}
+              >
                 <button
                   type="button"
                   onClick={() => handleDownloadXml(displayedPred)}
-                  className="px-4 py-2 rounded-xl bg-[#1E293B] hover:bg-[#334155] border border-[#334155] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: uiTheme.controlBg,
+                    borderColor: uiTheme.controlBorder,
+                    color: uiTheme.textPrimary,
+                  }}
                 >
                   <Download className="w-3.5 h-3.5" /> XML
                 </button>
                 <button
                   type="button"
                   onClick={() => setDetailsOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer hover:opacity-95"
+                  style={{ backgroundColor: uiConfig.accent, color: accentFg }}
                 >
                   Done
                 </button>
@@ -2974,52 +3691,88 @@ export const AnalysisToolPage: React.FC<{
       {/* PREDICTED SIGNAL LOCK POPUP */}
       {predictedPopupOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 backdrop-blur-xs flex items-center justify-center p-4"
+          style={{ backgroundColor: uiTheme.overlayBg }}
           onClick={() => setPredictedPopupOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-md rounded-3xl bg-[#111827] text-white border-2 border-[#FACC15]/85 p-6 sm:p-8 shadow-[0_0_50px_rgba(250,204,21,0.22)] space-y-5 text-center"
+            className="relative w-full max-w-md rounded-3xl border-2 p-6 sm:p-8 space-y-5 text-center"
+            style={{
+              backgroundColor: uiTheme.surfaceBg,
+              borderColor: uiTheme.highlightColor,
+              color: uiTheme.textPrimary,
+              boxShadow: `0 0 44px ${uiTheme.highlightColor}33`,
+            }}
           >
             <button
               type="button"
               onClick={() => setPredictedPopupOpen(false)}
               aria-label="Close predicted signal popup"
-              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              className="absolute top-4 right-4 w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer"
+              style={{
+                backgroundColor: uiTheme.controlBg,
+                borderColor: uiTheme.controlBorder,
+                color: uiTheme.textPrimary,
+              }}
             >
               <X className="w-4 h-4" />
             </button>
 
             <div className="flex flex-col items-center space-y-3">
               <span
-                className={`px-3 py-1 rounded-full text-[11px] font-mono-num font-bold uppercase tracking-wider inline-flex items-center gap-1.5 ${
+                className="px-3 py-1 rounded-full text-[11px] font-mono-num font-bold uppercase tracking-wider inline-flex items-center gap-1.5 border"
+                style={
                   isPredValid
-                    ? 'bg-[#10B981]/15 border border-[#10B981]/40 text-[#10B981]'
-                    : 'bg-amber-500/15 border border-amber-400/40 text-amber-300'
-                }`}
+                    ? {
+                        backgroundColor: `${uiConfig.accent}1A`,
+                        borderColor: `${uiConfig.accent}55`,
+                        color: uiConfig.accent,
+                      }
+                    : {
+                        backgroundColor: `${uiTheme.highlightColor}1A`,
+                        borderColor: `${uiTheme.highlightColor}55`,
+                        color: uiTheme.highlightColor,
+                      }
+                }
               >
                 <Clock className="w-3.5 h-3.5" />
                 {isPredValid ? `${countdownText}` : 'EXPIRED'}
               </span>
 
-              <div className="relative w-40 h-40 sm:w-48 sm:h-48 rounded-3xl border-[3px] border-[#FACC15] bg-[#0F172A] flex flex-col items-center justify-center p-3 shadow-[0_0_42px_rgba(250,204,21,0.34)]">
+              <div
+                className="relative w-40 h-40 sm:w-48 sm:h-48 rounded-3xl border-[3px] flex flex-col items-center justify-center p-3"
+                style={{
+                  backgroundColor: uiTheme.panelInsetBg,
+                  borderColor: uiTheme.highlightColor,
+                  boxShadow: `0 0 36px ${uiTheme.highlightColor}33`,
+                }}
+              >
                 <span
-                  className={`font-mono-num font-black text-[#FACC15] leading-none select-none ${
+                  className={`font-mono-num font-black leading-none select-none ${
                     activeCaps.isDigitBarrier
                       ? 'text-8xl sm:text-9xl'
                       : activeCaps.isDigitParity || activeCaps.isAccumulator || activeCaps.isMultiplier
                         ? 'text-4xl sm:text-5xl'
                         : 'text-2xl sm:text-3xl'
                   }`}
+                  style={{ color: uiTheme.highlightColor }}
                 >
                   {centerCoreContent.main}
                 </span>
                 {!activeCaps.isDigitBarrier && (
-                  <span className="font-mono-num text-xs font-bold text-[#38BDF8] mt-2">
+                  <span className="font-mono-num text-xs font-bold mt-2" style={{ color: uiTheme.secondaryAccent }}>
                     {centerCoreContent.sub}
                   </span>
                 )}
-                <span className="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-[#10B981] text-white flex items-center justify-center shadow-[0_0_16px_rgba(16,185,129,0.75)]">
+                <span
+                  className="absolute -top-3 -right-3 w-9 h-9 rounded-full flex items-center justify-center"
+                  style={{
+                    backgroundColor: uiConfig.accent,
+                    color: accentFg,
+                    boxShadow: `0 0 16px ${uiConfig.accent}99`,
+                  }}
+                >
                   <Check className="w-5 h-5 stroke-[3]" />
                 </span>
               </div>
@@ -3031,11 +3784,11 @@ export const AnalysisToolPage: React.FC<{
                     barrier={predictedDigitDisplay}
                     className="w-6 h-6"
                   />
-                  <h4 className="font-display text-2xl font-extrabold tracking-wide text-[#10B981]">
+                  <h4 className="font-display text-2xl font-extrabold tracking-wide" style={{ color: uiConfig.accent }}>
                     {displayedContract}
                   </h4>
                 </div>
-                <p className="text-xs text-[#CBD5E1] font-mono-num">
+                <p className="text-xs font-mono-num" style={{ color: uiTheme.textMuted }}>
                   {activeInst?.display_name || selectedSymbol} ·{' '}
                   {activeCaps.isAccumulator
                     ? `Growth ${accuGrowthRate}%`
@@ -3054,7 +3807,8 @@ export const AnalysisToolPage: React.FC<{
                 <button
                   type="button"
                   onClick={() => handleDownloadXml(displayedPred)}
-                  className="flex-1 py-3 px-4 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold uppercase tracking-wide inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="flex-1 py-3 px-4 rounded-xl text-xs font-extrabold uppercase tracking-wide inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
+                  style={{ backgroundColor: uiConfig.accent, color: accentFg }}
                 >
                   <Download className="w-3.5 h-3.5" /> Export XML
                 </button>
@@ -3062,7 +3816,12 @@ export const AnalysisToolPage: React.FC<{
               <button
                 type="button"
                 onClick={() => setPredictedPopupOpen(false)}
-                className="flex-1 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                className="flex-1 py-3 px-4 rounded-xl border text-xs font-bold cursor-pointer"
+                style={{
+                  backgroundColor: uiTheme.controlBg,
+                  borderColor: uiTheme.controlBorder,
+                  color: uiTheme.textPrimary,
+                }}
               >
                 Close
               </button>

@@ -110,10 +110,7 @@ export function getEffectiveCfdBalance(
     acc.allocated_balance !== null && acc.allocated_balance !== undefined && Number.isFinite(Number(acc.allocated_balance))
       ? Number(acc.allocated_balance)
       : null;
-  if (hasBinding && allocated !== null && allocated > 0 && raw === 0 && !acc.balance_locked_by_admin) {
-    return allocated;
-  }
-  if (hasBinding && allocated !== null && allocated > 0) {
+  if (hasBinding && allocated !== null) {
     return allocated;
   }
   return raw;
@@ -193,15 +190,25 @@ export function getCanonicalBalances(
         ? walletOpts
         : optSum;
 
+  const hasAuthoritativeBinding = (a: ConnectedAccount) =>
+    Boolean(
+      a.metat5_account_ref &&
+        /^MT5A_[A-F0-9]{12,32}$/i.test(String(a.metat5_account_ref).trim()) &&
+        a.allocated_balance !== null &&
+        a.allocated_balance !== undefined &&
+        Number.isFinite(Number(a.allocated_balance))
+    );
+
   const walletStd =
     accountMode === 'real'
       ? Number(user?.real_wallets?.mt5_standard ?? 0)
       : Number(user?.demo_wallets?.mt5_standard ?? 0);
   const stdSum = Number(stdAccs.reduce((sum, a) => sum + getEffectiveCfdBalance(a), 0).toFixed(2));
   const stdLocked = stdAccs.some((a) => a.balance_locked_by_admin);
+  const stdHasAuth = stdAccs.some(hasAuthoritativeBinding);
   const mt5StdBal =
     stdAccs.length > 0
-      ? stdSum === 0 && !stdLocked && walletStd > 0
+      ? stdSum === 0 && !stdLocked && !stdHasAuth && walletStd > 0
         ? walletStd
         : stdSum
       : walletStd;
@@ -212,9 +219,10 @@ export function getCanonicalBalances(
       : Number(user?.demo_wallets?.mt5_gold ?? 0);
   const goldSum = Number(goldAccs.reduce((sum, a) => sum + getEffectiveCfdBalance(a), 0).toFixed(2));
   const goldLocked = goldAccs.some((a) => a.balance_locked_by_admin);
+  const goldHasAuth = goldAccs.some(hasAuthoritativeBinding);
   const mt5GoldBal =
     goldAccs.length > 0
-      ? goldSum === 0 && !goldLocked && walletGold > 0
+      ? goldSum === 0 && !goldLocked && !goldHasAuth && walletGold > 0
         ? walletGold
         : goldSum
       : walletGold;
@@ -280,7 +288,10 @@ export function getCanonicalBalances(
       const bucketAccSum = bucket === 'mt5_gold' ? goldSum : stdSum;
       const accBal = getEffectiveCfdBalance(activeConnectedAccount);
       activeTradingBalance =
-        bucketAccSum === 0 && !activeConnectedAccount.balance_locked_by_admin && bucketWallet > 0
+        bucketAccSum === 0 &&
+        !activeConnectedAccount.balance_locked_by_admin &&
+        !hasAuthoritativeBinding(activeConnectedAccount) &&
+        bucketWallet > 0
           ? bucketWallet
           : accBal;
     } else {

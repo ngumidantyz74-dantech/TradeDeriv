@@ -244,16 +244,29 @@ export const TerminalApp: React.FC = () => {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
           if (Array.isArray(msg.data.pendingOrders)) setPendingOrders(msg.data.pendingOrders);
-          if (msg.data.account) setActiveAccount(msg.data.account);
+          if (msg.data.account) {
+            const updatedAcc = msg.data.account;
+            setActiveAccount(updatedAcc);
+            setAccounts((prev) => prev.map((a) => (a.id === updatedAcc.id ? updatedAcc : a)));
+          }
         } else if (msg.type === 'account:equity' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
         } else if (msg.type === 'balance:update' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (msg.data.account) {
-            setActiveAccount(msg.data.account);
+            const updatedAcc = msg.data.account;
+            setActiveAccount(updatedAcc);
+            setAccounts((prev) => prev.map((a) => (a.id === updatedAcc.id ? updatedAcc : a)));
           } else if (typeof msg.data.balance === 'number') {
-            setActiveAccount((prev) => (prev ? { ...prev, balance: msg.data.balance } : prev));
+            const nextBal = msg.data.balance;
+            const targetId = Number(msg.accountId || 0);
+            setActiveAccount((prev) =>
+              prev && (!targetId || prev.id === targetId) ? { ...prev, balance: nextBal } : prev
+            );
+            setAccounts((prev) =>
+              prev.map((a) => (targetId && a.id === targetId ? { ...a, balance: nextBal } : a))
+            );
           }
         }
       };
@@ -276,6 +289,22 @@ export const TerminalApp: React.FC = () => {
       }
     };
   }, [authenticated, activeAccount?.id]);
+
+  // Re-sync balance immediately when returning to the terminal tab/window
+  useEffect(() => {
+    if (!authenticated || !activeAccount?.id) return;
+    const handleSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview(activeAccount.id);
+      }
+    };
+    window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleSync);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleSync);
+    };
+  }, [authenticated, activeAccount?.id, loadOverview]);
 
   // Update subscribed symbols when watchlist changes
   useEffect(() => {

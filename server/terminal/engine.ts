@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { query, queryOne, execute, withTransaction } from '../db.ts';
+import { derivWs } from '../deriv-client.ts';
+import { invalidateAuthUserCache } from '../middleware/auth.ts';
 import { derivFeed, type LiveQuote, type TerminalInstrumentRecord } from './deriv-feed.ts';
 import {
   calculateAccountMetrics,
@@ -76,6 +78,48 @@ export async function allocateUniqueNumericAccountNumber(
   return String(crypto.randomInt(50_000_000, 89_999_999));
 }
 
+function parseWalletJsonSafe(raw: unknown): Record<string, any> {
+  const base = { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
+  if (raw && typeof raw === 'object') return { ...base, ...(raw as Record<string, any>) };
+  if (typeof raw === 'string') {
+    try {
+      return { ...base, ...(JSON.parse(raw) || {}) };
+    } catch {
+      return base;
+    }
+  }
+  return base;
+}
+
+export async function emitMainSiteBalanceSync(userId: number, extraAccountId?: number): Promise<void> {
+  try {
+    invalidateAuthUserCache(userId);
+    const uRow = await queryOne<{
+      virtual_workspace_balance: number;
+      real_wallets_json: string | null;
+      demo_wallets_json: string | null;
+    }>(
+      `SELECT virtual_workspace_balance, real_wallets_json, demo_wallets_json FROM users WHERE id = $1`,
+      [userId]
+    );
+    if (!uRow) return;
+    const realWallets = parseWalletJsonSafe(uRow.real_wallets_json);
+    const demoWallets = parseWalletJsonSafe(uRow.demo_wallets_json);
+    derivWs.emitUserEvent(userId, 'balance_updated', {
+      virtual_workspace_balance: Number(uRow.virtual_workspace_balance ?? 0),
+      real_wallets: realWallets,
+      realWallets,
+      demo_wallets: demoWallets,
+      demoWallets,
+    });
+    if (extraAccountId) {
+      derivWs.emitUserEvent(userId, 'account_updated', { userId, accountId: extraAccountId });
+    }
+  } catch {
+    // non-fatal main-site WS emit
+  }
+}
+
 export function emitTerminalAccountSync(userId: number, accountId: number, overview: any): void {
   terminalEvents.emit('trade:update', { userId, accountId, overview });
   if (overview?.metrics) {
@@ -98,6 +142,7 @@ export function emitTerminalAccountSync(userId: number, accountId: number, overv
       timestamp: Date.now(),
     });
   }
+  void emitMainSiteBalanceSync(userId);
 }
 
 export function serializeTerminalAccount(row: any) {
@@ -437,6 +482,64 @@ export async function broadcastTerminalAccountBalanceSync(userId: number, accoun
 }
 
 /**
+ * Propagates an authoritative connected_accounts balance update (e.g. from Admin adjustment
+ * or live Deriv sync) into matching metat5_accounts and terminal_accounts rows and pushes
+ * immediate updates to `/ws/terminal` and the main TradeDeriv UI.
+ */
+export async function syncConnectedAccountBalanceToTerminal(params: {
+  userId: number;
+  connectedAccountId: number;
+  newBalance: number;
+  comment?: string;
+}): Promise<number[]> {
+  const cleanBal = Number(Number(params.newBalance).toFixed(2));
+  if (!Number.isFinite(cleanBal)) return [];
+
+  const updatedTermIds: number[] = [];
+  try {
+    const m5Rows = await query<any>(
+      `SELECT id, metat5_account_ref, unrealized_pnl
+       FROM metat5_accounts
+       WHERE user_id = $1 AND connected_account_id = $2`,
+      [params.userId, params.connectedAccountId]
+    );
+
+    for (const m5 of m5Rows) {
+      const ref = String(m5.metat5_account_ref || '').trim();
+      const unrealized = Number(m5.unrealized_pnl ?? 0);
+      const nextEquity = Number((cleanBal + unrealized).toFixed(2));
+      await execute(
+        `UPDATE metat5_accounts
+         SET allocated_balance = $1, equity = $2, sync_sequence = sync_sequence + 1,
+             last_synced_at = NOW(), updated_at = NOW()
+         WHERE id = $3 AND user_id = $4`,
+        [cleanBal, nextEquity, m5.id, params.userId]
+      );
+
+      if (ref) {
+        const termRows = await query<{ id: number }>(
+          `UPDATE terminal_accounts
+           SET balance = $1, updated_at = NOW()
+           WHERE user_id = $2 AND linked_metat5_ref = $3
+           RETURNING id`,
+          [cleanBal, params.userId, ref]
+        );
+        for (const tr of termRows) {
+          updatedTermIds.push(Number(tr.id));
+        }
+      }
+    }
+
+    for (const termAccId of updatedTermIds) {
+      await broadcastTerminalAccountBalanceSync(params.userId, termAccId);
+    }
+  } catch {
+    // Non-fatal if terminal/metat5 schema is not present for this account
+  }
+  return updatedTermIds;
+}
+
+/**
  * Mirrors an authoritative Wallet <-> CFD transfer immediately into `terminal_accounts`,
  * appends a `balance` deal in `terminal_history_deals`, and broadcasts `trade:update` + `balance:update` on `/ws/terminal`.
  */
@@ -519,12 +622,14 @@ async function syncLinkedMetaT5StateInTx(
   );
 
   // If balance changed (trade close/SL/TP/stop-out), mirror cleanly to connected_accounts + wallet bucket JSON
-  if (nextBalance !== null && m5.connected_account_id) {
-    await client.query(
-      `UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW()
-       WHERE id = $2 AND user_id = $3`,
-      [finalBalance, m5.connected_account_id, userId]
-    );
+  if (nextBalance !== null) {
+    if (m5.connected_account_id) {
+      await client.query(
+        `UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW()
+         WHERE id = $2 AND user_id = $3`,
+        [finalBalance, m5.connected_account_id, userId]
+      );
+    }
     const bucket = String(m5.wallet_bucket || 'mt5_standard');
     const isDemo = Boolean(m5.is_virtual);
     const uRes = await client.query(
@@ -533,17 +638,7 @@ async function syncLinkedMetaT5StateInTx(
     );
     if (uRes.rows.length > 0 && (bucket === 'mt5_standard' || bucket === 'mt5_gold')) {
       const col = isDemo ? 'demo_wallets_json' : 'real_wallets_json';
-      const rawObj = uRes.rows[0][col];
-      let wallets: Record<string, number> = { main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 };
-      if (rawObj && typeof rawObj === 'object') {
-        wallets = { ...wallets, ...rawObj };
-      } else if (typeof rawObj === 'string') {
-        try {
-          wallets = { ...wallets, ...JSON.parse(rawObj) };
-        } catch {
-          // keep defaults
-        }
-      }
+      const wallets = parseWalletJsonSafe(uRes.rows[0][col]);
       const sumRes = await client.query(
         `SELECT COALESCE(SUM(allocated_balance), 0)::numeric(18,2) AS total
          FROM metat5_accounts

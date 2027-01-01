@@ -32,6 +32,7 @@ import { generateUniqueUserClientIds, generateUniqueAccountId, isValidPrefixedId
 import { computeWeakEtag, setPublicCacheHeaders, checkNotModified } from '../bandwidth-monitor.ts';
 import { isSafeHttpUrl, isSafeDerivWssUrl } from '../validation.ts';
 import { listConnectedAccountsWithMetaT5 } from '../metat5/service.ts';
+import { syncConnectedAccountBalanceToTerminal, emitMainSiteBalanceSync } from '../terminal/engine.ts';
 
 const router = Router();
 const usedStateJtis = new Map<string, number>();
@@ -1348,7 +1349,7 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
 
   if (sync) {
     const { realDbLocked, demoDbLocked } = await getUserModeDbLocks(req.user!.id);
-    let anyUpdated = false;
+    const updatedAccounts: Array<{ id: number; balance: number }> = [];
     for (const acc of rows) {
       const modeLocked = acc.is_virtual ? demoDbLocked : realDbLocked;
       // Never overwrite admin-locked balances during user-triggered ?sync=1
@@ -1370,7 +1371,7 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
             const liveBal = Number(found.balance);
             acc.balance = liveBal;
             acc.last_known_balance = liveBal;
-            anyUpdated = true;
+            updatedAccounts.push({ id: Number(acc.id), balance: liveBal });
             await execute(
               'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2 AND COALESCE(balance_locked_by_admin, FALSE) = FALSE',
               [liveBal, acc.id]
@@ -1382,7 +1383,7 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
             const liveBal = Number(balResp.balance.balance);
             acc.balance = liveBal;
             acc.last_known_balance = liveBal;
-            anyUpdated = true;
+            updatedAccounts.push({ id: Number(acc.id), balance: liveBal });
             await execute(
               'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2 AND COALESCE(balance_locked_by_admin, FALSE) = FALSE',
               [liveBal, acc.id]
@@ -1393,10 +1394,18 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
         // keep cached balance
       }
     }
-    if (anyUpdated) {
+    if (updatedAccounts.length > 0) {
+      for (const ua of updatedAccounts) {
+        await syncConnectedAccountBalanceToTerminal({
+          userId: req.user!.id,
+          connectedAccountId: ua.id,
+          newBalance: ua.balance,
+          comment: 'Live Deriv balance sync',
+        });
+      }
       await syncRealDerivWalletForUser(req.user!.id);
       await syncDemoDerivWalletForUser(req.user!.id);
-      invalidateAuthUserCache(req.user!.id);
+      await emitMainSiteBalanceSync(req.user!.id);
     }
   }
 
@@ -1437,9 +1446,15 @@ router.post('/deriv/accounts/:id/sync', requireDb, requireAuth, async (req: Auth
             'UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW() WHERE id = $2 AND COALESCE(balance_locked_by_admin, FALSE) = FALSE',
             [b, acc.id]
           );
+          await syncConnectedAccountBalanceToTerminal({
+            userId: req.user!.id,
+            connectedAccountId: Number(acc.id),
+            newBalance: b,
+            comment: 'Live Deriv balance sync',
+          });
           await syncRealDerivWalletForUser(req.user!.id);
           await syncDemoDerivWalletForUser(req.user!.id);
-          invalidateAuthUserCache(req.user!.id);
+          await emitMainSiteBalanceSync(req.user!.id, Number(acc.id));
         }
       } catch {
         // keep existing

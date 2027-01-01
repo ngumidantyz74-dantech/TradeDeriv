@@ -305,7 +305,14 @@ export const CfdsHub: React.FC = () => {
     balance_locked_by_admin?: boolean;
   }) => {
     const effective = getEffectiveCfdBalance(acc);
-    if (effective > 0 || acc.balance_locked_by_admin) return effective;
+    const hasBinding = Boolean(
+      acc.metat5_account_ref &&
+        /^MT5A_[A-F0-9]{12,32}$/i.test(String(acc.metat5_account_ref).trim()) &&
+        acc.allocated_balance !== null &&
+        acc.allocated_balance !== undefined &&
+        Number.isFinite(Number(acc.allocated_balance))
+    );
+    if (effective > 0 || acc.balance_locked_by_admin || hasBinding) return effective;
     const bucket = getCfdAccountBucket(acc);
     const bucketAccs = cfdAccounts.filter((a) => getCfdAccountBucket(a) === bucket);
     const bucketSum = bucketAccs.reduce((s, a) => s + getEffectiveCfdBalance(a), 0);
