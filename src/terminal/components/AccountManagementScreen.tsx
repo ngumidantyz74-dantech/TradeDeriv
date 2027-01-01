@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
-import { Menu, Plus, QrCode, Bell, X, LogOut, Check, Shield } from 'lucide-react';
+import { Menu, Plus, QrCode, Bell, X, LogOut, MoreVertical, Info, BadgeCheck } from 'lucide-react';
 import type { TerminalAccount } from '../types';
+
+function formatSpaceAmount(val: number): string {
+  const fixed = Number(val || 0).toFixed(2);
+  const [intPart, fracPart] = fixed.split('.');
+  const spaced = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return `${spaced}.${fracPart}`;
+}
 
 interface Props {
   accounts: TerminalAccount[];
@@ -60,6 +67,7 @@ export const AccountManagementScreen: React.FC<Props> = ({
   const [notifPromptOpen, setNotifPromptOpen] = useState(false);
   const [actionAccount, setActionAccount] = useState<TerminalAccount | null>(null);
   const [propertiesAccount, setPropertiesAccount] = useState<TerminalAccount | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const otherAccounts = accounts.filter((a) => a.id !== activeAccount?.id);
   const qrPayload = activeAccount
@@ -69,188 +77,198 @@ export const AccountManagementScreen: React.FC<Props> = ({
 
   return (
     <div className="h-full bg-[#000000] text-white flex flex-col">
-      <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0 relative">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenMenu}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             aria-label="Open menu"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <h1 className="text-base font-semibold tracking-tight">Accounts</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight text-white">Accounts</h1>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (activeAccount) setPropertiesAccount(activeAccount);
+            }}
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
+            title="Account certificates"
+          >
+            <BadgeCheck className="w-5 h-5" strokeWidth={1.8} />
+          </button>
           <button
             type="button"
             onClick={onOpenLogin}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             title="Login to another account"
           >
-            <Plus className="w-5 h-5" />
+            <Plus className="w-6 h-6" strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
+            title="More options"
+            aria-label="More account options"
+          >
+            <MoreVertical className="w-5 h-5" />
           </button>
         </div>
-      </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
-        {activeAccount && (
-          <div className="rounded-xl bg-[#0B0D12] border border-[#1A1F2B] p-5 space-y-4">
-            <div className="flex flex-col items-center text-center gap-2">
-              <div className="w-14 h-14 rounded-full bg-[#FF444F] flex items-center justify-center shadow-lg shadow-[#FF444F]/20">
-                <span className="text-3xl font-black italic text-white leading-none -mt-1">d</span>
-              </div>
-              <div className="text-base font-bold tracking-wide text-white uppercase">
-                {activeAccount.holderName}
-              </div>
-              <div className="text-xs font-medium text-[#2196F3]">Deriv (SVG) LLC</div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm terminal-mono text-slate-200">
-                  {activeAccount.accountNumber} — {activeAccount.serverName}
-                </span>
-                {activeAccount.classification === 'demo' && (
-                  <span className="px-2 py-0.5 rounded bg-[#26A69A]/20 text-[#26A69A] text-[10px] font-bold uppercase tracking-wider">
-                    Demo
-                  </span>
-                )}
-              </div>
-              <div className="text-xs text-slate-400">
-                Access Server - {activeAccount.region}, {activeAccount.marginMode}
-              </div>
-              <div className="text-2xl font-bold terminal-mono text-white pt-1">
-                {activeAccount.balance.toLocaleString(undefined, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}{' '}
-                <span className="text-sm font-medium text-slate-400">{activeAccount.currency}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#1A1F2B]">
-              <button
-                type="button"
-                onClick={() => setQrOpen(true)}
-                className="flex flex-col items-center gap-1.5 py-2.5 rounded-lg hover:bg-[#141925] transition-colors cursor-pointer"
-              >
-                <QrCode className="w-5 h-5 text-[#2196F3]" />
-                <span className="text-[11px] text-slate-300">QR Code</span>
-              </button>
+        {menuOpen && (
+          <div className="absolute right-2 top-12 z-40 w-48 rounded-xl bg-[#1C1C1E] border border-[#2C2C30] shadow-2xl overflow-hidden py-1">
+            {activeAccount && (
               <button
                 type="button"
                 onClick={() => {
-                  if (!activeAccount.notificationsEnabled) {
-                    setNotifPromptOpen(true);
-                  } else {
-                    onToggleNotifications(activeAccount.id, false);
-                  }
+                  setMenuOpen(false);
+                  setQrOpen(true);
                 }}
-                className="flex flex-col items-center gap-1.5 py-2.5 rounded-lg hover:bg-[#141925] transition-colors cursor-pointer"
+                className="w-full px-4 py-2.5 text-left text-[13px] text-white hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
               >
-                <Bell
-                  className={`w-5 h-5 ${
-                    activeAccount.notificationsEnabled ? 'text-[#26A69A]' : 'text-slate-500'
-                  }`}
-                />
-                <span className="text-[11px] text-slate-300">
-                  {activeAccount.notificationsEnabled ? 'Alerts On' : 'Alerts Off'}
+                <QrCode className="w-4 h-4 text-[#2997FF]" /> QR Code
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onEnsureDemo();
+              }}
+              className="w-full px-4 py-2.5 text-left text-[13px] text-white hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-[#29C27B]" /> Ensure Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onLogout();
+              }}
+              className="w-full px-4 py-2.5 text-left text-[13px] text-[#F24957] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" /> Sign Out
+            </button>
+          </div>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5">
+        {activeAccount && (
+          <div className="relative rounded-2xl bg-[#1C1C1E] px-5 pt-5 pb-4">
+            <div className="flex flex-col items-center text-center gap-1.5">
+              <div className="w-[52px] h-[52px] rounded-full bg-[#FF444F] flex items-center justify-center mb-1">
+                <span className="text-[30px] font-black italic text-white leading-none -mt-1">d</span>
+              </div>
+              <div className="text-[15px] font-bold tracking-wide text-white uppercase">
+                {activeAccount.holderName}
+              </div>
+              <div className="text-[12px] font-medium text-[#2997FF]">Deriv (SVG) LLC</div>
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="text-[12.5px] terminal-mono text-[#9BA3B0]">
+                  {activeAccount.accountNumber} — {activeAccount.serverName}
                 </span>
-              </button>
-              <button
-                type="button"
-                onClick={onLogout}
-                className="flex flex-col items-center gap-1.5 py-2.5 rounded-lg hover:bg-[#141925] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-5 h-5 text-[#EF5350]" />
-                <span className="text-[11px] text-slate-300">Sign Out</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setPropertiesAccount(activeAccount)}
+                  className="text-[#9BA3B0] hover:text-white cursor-pointer"
+                  aria-label="Account properties"
+                >
+                  <Info className="w-4 h-4" strokeWidth={1.6} />
+                </button>
+              </div>
+              <div className="text-[12.5px] text-[#9BA3B0]">
+                Access Server - {activeAccount.region || 'Singapore'}, {activeAccount.marginMode === 'Hedging' ? 'Hedge' : activeAccount.marginMode}
+              </div>
+              <div className="text-[22px] font-semibold terminal-mono text-white pt-1.5">
+                {formatSpaceAmount(activeAccount.balance)}{' '}
+                <span className="text-[13px] font-normal text-[#9BA3B0]">{activeAccount.currency}</span>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeAccount.notificationsEnabled) {
+                  setNotifPromptOpen(true);
+                } else {
+                  onToggleNotifications(activeAccount.id, false);
+                }
+              }}
+              aria-label="Toggle alerts"
+              className="absolute bottom-3.5 right-4 p-1.5 text-white hover:text-[#2997FF] cursor-pointer"
+            >
+              <Bell
+                className={`w-5 h-5 ${activeAccount.notificationsEnabled ? 'text-white' : 'text-[#9BA3B0]'}`}
+                strokeWidth={1.8}
+              />
+            </button>
           </div>
         )}
 
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              All Connected Accounts
-            </h2>
-            <button
-              type="button"
-              onClick={onEnsureDemo}
-              className="text-xs font-medium text-[#2196F3] hover:underline cursor-pointer"
-            >
-              + Ensure Demo
-            </button>
-          </div>
-          <div className="space-y-2">
-            {accounts.map((acc) => {
-              const isSelected = acc.id === activeAccount?.id;
-              return (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => {
-                    if (isSelected) {
-                      setPropertiesAccount(acc);
-                    } else {
-                      setActionAccount(acc);
-                    }
-                  }}
-                  className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#0E1624] border-[#2196F3]/60'
-                      : 'bg-[#0B0D12] border-[#1A1F2B] hover:border-[#2A3347]'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-full bg-[#FF444F] flex items-center justify-center shrink-0">
-                      <span className="text-lg font-black italic text-white leading-none -mt-0.5">d</span>
+          {otherAccounts.map((acc) => {
+            const isDemo = acc.classification === 'demo';
+            return (
+              <div
+                key={acc.id}
+                onClick={() => setActionAccount(acc)}
+                className="relative rounded-xl bg-[#1C1C1E] px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-[#242427] transition-colors"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-[46px] h-[46px] rounded-full bg-[#FF444F] flex items-center justify-center shrink-0">
+                    <span className="text-[26px] font-black italic text-white leading-none -mt-0.5">d</span>
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[14px] font-bold text-white truncate uppercase">
+                      {acc.holderName}
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white truncate uppercase">
-                          {acc.holderName}
-                        </span>
-                        {acc.classification === 'demo' && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#26A69A]/20 text-[#26A69A] text-[10px] font-bold uppercase">
-                            Demo
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs terminal-mono text-slate-400 truncate">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[12px] terminal-mono text-[#9BA3B0] truncate">
                         {acc.accountNumber} — {acc.serverName}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Deriv (SVG) LLC · 1:{acc.leverage} · {acc.marginMode}
-                      </div>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPropertiesAccount(acc);
+                        }}
+                        className="text-[#9BA3B0] hover:text-white cursor-pointer shrink-0"
+                        aria-label="Account properties"
+                      >
+                        <Info className="w-3.5 h-3.5" strokeWidth={1.6} />
+                      </button>
+                    </div>
+                    <div className="text-[12px] terminal-mono text-[#9BA3B0]">
+                      {formatSpaceAmount(acc.balance)} {acc.currency}, {acc.marginMode}
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-semibold terminal-mono text-white">
-                      {acc.balance.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}{' '}
-                      <span className="text-[10px] text-slate-400">{acc.currency}</span>
-                    </div>
-                    {isSelected && (
-                      <div className="inline-flex items-center gap-1 text-[10px] text-[#2196F3] font-semibold mt-0.5">
-                        <Check className="w-3 h-3" /> Active
-                      </div>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-            {otherAccounts.length === 0 && accounts.length === 1 && (
-              <p className="text-xs text-slate-500 px-1 pt-1">
-                Tap + above to connect another account number on Deriv (SVG) LLC.
-              </p>
-            )}
-          </div>
-        </div>
+                </div>
 
-        <div className="rounded-xl bg-[#0B0D12] border border-[#1A1F2B] p-3.5 flex items-center gap-3 text-xs text-slate-400">
-          <Shield className="w-4 h-4 text-[#26A69A] shrink-0" />
-          <span>Connected directly to Deriv (SVG) LLC · All account balances are strictly isolated per user.</span>
+                {isDemo && (
+                  <span className="absolute top-2.5 right-3 px-2.5 py-0.5 rounded-full bg-[#103824] text-[#29C27B] text-[10px] font-semibold">
+                    Demo
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setQrOpen(true);
+                  }}
+                  className="self-end p-1 text-white/80 hover:text-white cursor-pointer shrink-0"
+                  aria-label="Account QR Code"
+                >
+                  <QrCode className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 

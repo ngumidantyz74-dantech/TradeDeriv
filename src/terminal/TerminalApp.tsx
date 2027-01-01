@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ArrowUpDown, BarChart2, TrendingUp, History, Mail, Smartphone, Monitor } from 'lucide-react';
+import { ArrowUpDown, TrendingUp, History, MessagesSquare, Smartphone, Monitor } from 'lucide-react';
 import { terminalFetch, getTerminalWsUrl } from './api';
 import type {
   IndicatorConfig,
@@ -15,7 +15,41 @@ import type {
   TerminalServer,
   TerminalView,
 } from './types';
-import type { Mt5OrderType } from './utils/mt5Math';
+import {
+  calculateAccountMetrics,
+  calculatePnl,
+  getExitPrice,
+  type Mt5OrderType,
+} from './utils/mt5Math';
+
+const CandlesticksIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <line x1="8" y1="3" x2="8" y2="7" />
+    <rect x="6" y="7" width="4" height="9" rx="0.6" />
+    <line x1="8" y1="16" x2="8" y2="21" />
+    <line x1="16" y1="5" x2="16" y2="10" />
+    <rect x="14" y="10" width="4" height="7" rx="0.6" />
+    <line x1="16" y1="17" x2="16" y2="21" />
+  </svg>
+);
+
+const CONSENT_STORAGE_PREFIX = 'deriv_terminal_oct_consent_v1_';
+function readLocalConsent(userId?: number | null): string | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    return window.localStorage.getItem(`${CONSENT_STORAGE_PREFIX}${userId}`);
+  } catch {
+    return null;
+  }
+}
+function writeLocalConsent(userId?: number | null, iso?: string | null): void {
+  if (typeof window === 'undefined' || !userId || !iso) return;
+  try {
+    window.localStorage.setItem(`${CONSENT_STORAGE_PREFIX}${userId}`, iso);
+  } catch {
+    // ignore storage quota errors
+  }
+}
 import { BrokerLoginScreen } from './components/BrokerLoginScreen';
 import { AccountManagementScreen } from './components/AccountManagementScreen';
 import { QuotesScreen } from './components/QuotesScreen';
@@ -88,8 +122,27 @@ export const TerminalApp: React.FC = () => {
 
   const [candleCount, setCandleCount] = useState(200);
   const [promptLoginGate, setPromptLoginGate] = useState(false);
+  const [sessionUserId, setSessionUserId] = useState<number | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const instrumentsRef = useRef<TerminalInstrument[]>([]);
+  const quotesRef = useRef<Record<string, TerminalQuote>>({});
+  const activeAccountRef = useRef<TerminalAccount | null>(null);
+  const positionsRef = useRef<TerminalPosition[]>([]);
+  const candleRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    instrumentsRef.current = instruments;
+  }, [instruments]);
+  useEffect(() => {
+    quotesRef.current = quotes;
+  }, [quotes]);
+  useEffect(() => {
+    activeAccountRef.current = activeAccount;
+  }, [activeAccount]);
+  useEffect(() => {
+    positionsRef.current = positions;
+  }, [positions]);
 
   const showToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     setToast({ msg, kind });
@@ -115,17 +168,33 @@ export const TerminalApp: React.FC = () => {
     }
   }, []);
 
-  const loadCandles = useCallback(async (sym: string, tf: string, count = 200) => {
+  const loadCandles = useCallback(async (sym: string, tf: string, count = 200, attempt = 0) => {
+    if (candleRetryRef.current) {
+      clearTimeout(candleRetryRef.current);
+      candleRetryRef.current = null;
+    }
     try {
       const res = await terminalFetch(
         `/api/terminal/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&count=${count}`
       );
-      if (Array.isArray(res.candles)) setCandles(res.candles);
+      const bars = Array.isArray(res.candles) ? res.candles : [];
+      if (bars.length > 0 || attempt === 0) {
+        setCandles(bars);
+      }
       if (res.quote) {
         setQuotes((prev) => ({ ...prev, [sym]: res.quote }));
       }
+      if (bars.length === 0 && attempt < 4) {
+        candleRetryRef.current = setTimeout(() => {
+          void loadCandles(sym, tf, count, attempt + 1);
+        }, 1600);
+      }
     } catch {
-      // ignore transient error
+      if (attempt < 3) {
+        candleRetryRef.current = setTimeout(() => {
+          void loadCandles(sym, tf, count, attempt + 1);
+        }, 2000);
+      }
     }
   }, []);
 
@@ -158,11 +227,21 @@ export const TerminalApp: React.FC = () => {
         }
 
         if (sessRes?.authenticated && sessRes.activeAccount) {
+          const uid = Number(sessRes.user?.id || sessRes.activeAccount?.userId || 0) || null;
+          setSessionUserId(uid);
           setAuthenticated(true);
           setAccounts(sessRes.accounts || []);
           setActiveAccount(sessRes.activeAccount);
           if (sessRes.preferences) {
-            setPreferences({ ...DEFAULT_PREFS, ...sessRes.preferences });
+            const serverConsent = sessRes.preferences.consentAcceptedAt || null;
+            const localConsent = readLocalConsent(uid);
+            const resolvedConsent = serverConsent || localConsent || null;
+            if (serverConsent) writeLocalConsent(uid, serverConsent);
+            setPreferences({
+              ...DEFAULT_PREFS,
+              ...sessRes.preferences,
+              consentAcceptedAt: resolvedConsent,
+            });
             if (sessRes.preferences.watchlist?.[0]) {
               setChartSymbol(sessRes.preferences.watchlist[0]);
             }
@@ -235,14 +314,56 @@ export const TerminalApp: React.FC = () => {
           return;
         }
         if (msg.type === 'tick' && msg.data?.symbol) {
-          setQuotes((prev) => ({ ...prev, [msg.data.symbol]: msg.data }));
+          const tick: TerminalQuote = msg.data;
+          quotesRef.current = { ...quotesRef.current, [tick.symbol]: tick };
+          setQuotes((prev) => ({ ...prev, [tick.symbol]: tick }));
+
+          // Immediately mark open positions & equity to the live tick without waiting for server DB round-trip
+          const curPositions = positionsRef.current;
+          const acc = activeAccountRef.current;
+          if (acc && curPositions.some((p) => p.symbol === tick.symbol)) {
+            const spec = instrumentsRef.current.find((i) => i.symbol === tick.symbol);
+            const getFxBid = (pair: string) => {
+              const found = quotesRef.current[pair];
+              return found ? Number(found.bid) : null;
+            };
+            const nextPositions = curPositions.map((p) => {
+              if (p.symbol !== tick.symbol) return p;
+              const exitPrice = getExitPrice(p.side, tick);
+              const nextProfit = spec
+                ? calculatePnl({
+                    side: p.side,
+                    openPrice: p.openPrice,
+                    closePrice: exitPrice,
+                    volume: p.volume,
+                    spec,
+                    accountCurrency: acc.currency || 'USD',
+                    getFxBid,
+                  })
+                : p.profit;
+              return { ...p, currentPrice: exitPrice, profit: nextProfit };
+            });
+            positionsRef.current = nextPositions;
+            setPositions(nextPositions);
+            setMetrics((prevMetrics) =>
+              calculateAccountMetrics({
+                balance: prevMetrics.balance,
+                credit: prevMetrics.credit,
+                positions: nextPositions,
+              })
+            );
+          }
         } else if (msg.type === 'quotes:snapshot' && Array.isArray(msg.data)) {
           const map: Record<string, TerminalQuote> = {};
           for (const q of msg.data) map[q.symbol] = q;
+          quotesRef.current = { ...quotesRef.current, ...map };
           setQuotes((prev) => ({ ...prev, ...map }));
         } else if (msg.type === 'trade:update' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
-          if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
+          if (Array.isArray(msg.data.positions)) {
+            positionsRef.current = msg.data.positions;
+            setPositions(msg.data.positions);
+          }
           if (Array.isArray(msg.data.pendingOrders)) setPendingOrders(msg.data.pendingOrders);
           if (msg.data.account) {
             const updatedAcc = msg.data.account;
@@ -251,7 +372,10 @@ export const TerminalApp: React.FC = () => {
           }
         } else if (msg.type === 'account:equity' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
-          if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
+          if (Array.isArray(msg.data.positions)) {
+            positionsRef.current = msg.data.positions;
+            setPositions(msg.data.positions);
+          }
         } else if (msg.type === 'balance:update' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (msg.data.account) {
@@ -321,11 +445,34 @@ export const TerminalApp: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify(patch),
       });
-      if (res.preferences) setPreferences({ ...DEFAULT_PREFS, ...res.preferences });
+      if (res.preferences) {
+        const merged = { ...DEFAULT_PREFS, ...res.preferences };
+        if (!merged.consentAcceptedAt) {
+          merged.consentAcceptedAt = readLocalConsent(sessionUserId);
+        } else {
+          writeLocalConsent(sessionUserId, merged.consentAcceptedAt);
+        }
+        setPreferences(merged);
+      }
     } catch {
       // ignore
     }
-  }, []);
+  }, [sessionUserId]);
+
+  const handleAcceptConsent = useCallback(async () => {
+    const nowIso = new Date().toISOString();
+    writeLocalConsent(sessionUserId, nowIso);
+    setPreferences((prev) => ({ ...prev, consentAcceptedAt: prev.consentAcceptedAt || nowIso }));
+    try {
+      const res = await terminalFetch('/api/terminal/auth/consent', { method: 'POST' });
+      const ts = res?.consentAcceptedAt || nowIso;
+      writeLocalConsent(sessionUserId, ts);
+      setPreferences((prev) => ({ ...prev, consentAcceptedAt: ts }));
+    } catch {
+      // fallback via preferences endpoint
+      void updatePreferences({ consentAcceptedAt: nowIso });
+    }
+  }, [sessionUserId, updatePreferences]);
 
   const handleLogin = async (payload: {
     accountNumber?: string;
@@ -470,8 +617,16 @@ export const TerminalApp: React.FC = () => {
         body: JSON.stringify({ ...payload, accountId: activeAccount.id }),
       });
       if (res.overview?.metrics) setMetrics(res.overview.metrics);
-      if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
+      if (Array.isArray(res.overview?.positions)) {
+        positionsRef.current = res.overview.positions;
+        setPositions(res.overview.positions);
+      }
       if (Array.isArray(res.overview?.pendingOrders)) setPendingOrders(res.overview.pendingOrders);
+      if (res.overview?.account) {
+        const updatedAcc = res.overview.account;
+        setActiveAccount(updatedAcc);
+        setAccounts((prev) => prev.map((a) => (a.id === updatedAcc.id ? updatedAcc : a)));
+      }
       showToast(`${payload.side.toUpperCase()} ${payload.volume} ${payload.symbol} executed`);
     } catch (err: any) {
       if (payload.type === 'market' && liveQ) setPositions(prevPositions);
@@ -615,7 +770,7 @@ export const TerminalApp: React.FC = () => {
             defaultLot={preferences.defaultLot}
             consentAcceptedAt={preferences.consentAcceptedAt}
             onAcceptConsent={() => {
-              void updatePreferences({ consentAcceptedAt: new Date().toISOString() });
+              void handleAcceptConsent();
             }}
             onOpenMenu={() => setDrawerOpen(true)}
             onChangeSymbol={setChartSymbol}
@@ -687,10 +842,10 @@ export const TerminalApp: React.FC = () => {
 
   const navItems: Array<{ view: TerminalView; label: string; icon: React.ComponentType<any>; badge?: number }> = [
     { view: 'quotes', label: 'Quotes', icon: ArrowUpDown },
-    { view: 'charts', label: 'Charts', icon: BarChart2 },
+    { view: 'charts', label: 'Charts', icon: CandlesticksIcon },
     { view: 'trade', label: 'Trade', icon: TrendingUp },
     { view: 'history', label: 'History', icon: History },
-    { view: 'messages', label: 'Messages', icon: Mail, badge: unreadMailbox },
+    { view: 'messages', label: 'Messages', icon: MessagesSquare, badge: unreadMailbox },
   ];
 
   const isMobileShellView = view === 'quotes' || view === 'charts' || view === 'trade' || view === 'history' || view === 'messages';

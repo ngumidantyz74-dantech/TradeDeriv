@@ -119,7 +119,11 @@ class DerivTerminalFeed extends EventEmitter {
   private tickListeners = new Set<(quote: LiveQuote) => void>();
 
   private getWsUrl(): string {
-    const raw = (process.env.DERIV_WS_URL || 'wss://ws.derivws.com/websockets/v3').trim();
+    const dedicated = (process.env.DERIV_TERMINAL_WS_URL || '').trim();
+    const rawEnv = (process.env.DERIV_WS_URL || '').trim();
+    // Options public WS (api.derivws.com/trading/v1/options/ws/public) does not speak v3 ticks/candles payloads.
+    const isV3Env = rawEnv.length > 0 && /\/websockets\/v3/i.test(rawEnv) && !/red\.derivws\.com/i.test(rawEnv);
+    const raw = dedicated || (isV3Env ? rawEnv : 'wss://ws.derivws.com/websockets/v3');
     if (/app_id=/i.test(raw)) return raw;
     const appId = (process.env.DERIV_APP_ID || '1089').trim();
     const sep = raw.includes('?') ? '&' : '?';
@@ -515,7 +519,24 @@ class DerivTerminalFeed extends EventEmitter {
     const granularity = timeframeToSeconds(timeframe);
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return [];
+      if (!this.stopped) {
+        this.connect();
+        await new Promise<void>((resolve) => {
+          const started = Date.now();
+          const check = setInterval(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              clearInterval(check);
+              resolve();
+            } else if (this.stopped || Date.now() - started >= 4500) {
+              clearInterval(check);
+              resolve();
+            }
+          }, 120);
+        });
+      }
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return [];
+      }
     }
 
     // Deriv WS supports standard candle granularities up to 86400; aggregate W1/MN from D1.

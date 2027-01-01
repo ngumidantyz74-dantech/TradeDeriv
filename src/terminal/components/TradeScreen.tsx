@@ -33,10 +33,10 @@ interface Props {
 
 function DottedRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline gap-2 text-[12px]">
-      <span className="text-slate-400 shrink-0">{label}</span>
-      <span className="flex-1 border-b border-dotted border-[#232A38] -translate-y-0.5" />
-      <span className="terminal-mono font-semibold text-white shrink-0">{value}</span>
+    <div className="flex items-baseline gap-2 text-[14px]">
+      <span className="font-bold text-white shrink-0">{label}</span>
+      <span className="flex-1 border-b border-dotted border-[#3A404D] -translate-y-0.5" />
+      <span className="terminal-mono font-bold text-white shrink-0">{value}</span>
     </div>
   );
 }
@@ -104,45 +104,49 @@ export const TradeScreen: React.FC<Props> = ({
 
   return (
     <div className="relative h-full bg-[#000000] text-white flex flex-col">
-      <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <button type="button" onClick={onOpenMenu} className="p-2 text-slate-300 hover:text-white cursor-pointer">
+      <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer">
             <Menu className="w-5 h-5" />
           </button>
-          <div className="min-w-0">
-            <div className="text-[11px] text-slate-400 leading-none">Trade</div>
-            <div className={`text-[15px] font-bold terminal-mono leading-tight ${pnlColor}`}>
-              {metrics.floatingPnl.toFixed(2)} {ccy}
+          {positions.length > 0 ? (
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-400 leading-none">Trade</div>
+              <div className={`text-[15px] font-bold terminal-mono leading-tight ${pnlColor}`}>
+                {metrics.floatingPnl.toFixed(2)} {ccy}
+              </div>
             </div>
-          </div>
+          ) : (
+            <h1 className="text-[19px] font-semibold tracking-tight text-white">Trade</h1>
+          )}
         </div>
         <div className="flex items-center gap-1 relative">
           <button
             type="button"
             onClick={() => setBalanceSheetOpen(true)}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             title="Balance"
             aria-label="Balance operations"
           >
-            <CreditCard className="w-[18px] h-[18px]" />
+            <CreditCard className="w-[20px] h-[20px]" />
           </button>
           <button
             type="button"
             onClick={() => setSortOpen((v) => !v)}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             title="Sort positions"
             aria-label="Sort positions"
           >
-            <ArrowUpDown className="w-[18px] h-[18px]" />
+            <ArrowUpDown className="w-[20px] h-[20px]" />
           </button>
           <button
             type="button"
             onClick={() => onOpenNewOrder()}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             title="New order"
             aria-label="New order"
           >
-            <FilePlus2 className="w-[18px] h-[18px]" />
+            <FilePlus2 className="w-[20px] h-[20px]" />
           </button>
 
           {sortOpen && (
@@ -175,15 +179,16 @@ export const TradeScreen: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto">
         {/* Account Metrics Summary */}
-        <div className="px-4 py-3 bg-[#080A0F] border-b border-[#1A1F2B] space-y-1.5">
+        <div className="px-4 py-3 bg-[#000000] border-b border-[#161922] space-y-2">
           <DottedRow label="Balance:" value={metrics.balance.toFixed(2)} />
           <DottedRow label="Equity:" value={metrics.equity.toFixed(2)} />
-          <DottedRow label="Margin:" value={metrics.margin.toFixed(2)} />
+          {metrics.margin > 0 && (
+            <DottedRow label="Margin:" value={metrics.margin.toFixed(2)} />
+          )}
           <DottedRow label="Free margin:" value={metrics.freeMargin.toFixed(2)} />
-          <DottedRow
-            label="Margin Level (%):"
-            value={metrics.margin > 0 ? metrics.marginLevelPct.toFixed(2) : '—'}
-          />
+          {metrics.margin > 0 && (
+            <DottedRow label="Margin Level (%):" value={metrics.marginLevelPct.toFixed(2)} />
+          )}
           {metrics.credit > 0 && <DottedRow label="Credit:" value={metrics.credit.toFixed(2)} />}
         </div>
 

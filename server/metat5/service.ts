@@ -3961,6 +3961,11 @@ export async function listConnectedAccountsWithMetaT5(
       `SELECT ca.id, ca.deriv_login_id, ca.deriv_account_id, ${extCol}
               ca.account_type, ca.platform, ca.currency, ca.is_virtual,
               CASE
+                WHEN ta.id IS NOT NULL AND ta.has_closed_deal AND (
+                  m.id IS NULL
+                  OR ta.updated_at > COALESCE(m.last_synced_at, '-infinity'::timestamptz)
+                )
+                THEN ta.balance::double precision
                 WHEN m.id IS NOT NULL AND (
                   COALESCE(m.allocated_balance, 0) > 0
                   OR COALESCE(m.reserved_margin, 0) > 0
@@ -3970,9 +3975,16 @@ export async function listConnectedAccountsWithMetaT5(
                   OR COALESCE(m.account_event_seq, 0) > 0
                 )
                 THEN COALESCE(m.allocated_balance, 0)::double precision
+                WHEN ta.id IS NOT NULL AND ta.has_closed_deal
+                THEN ta.balance::double precision
                 ELSE ca.last_known_balance
               END AS balance,
               CASE
+                WHEN ta.id IS NOT NULL AND ta.has_closed_deal AND (
+                  m.id IS NULL
+                  OR ta.updated_at > COALESCE(m.last_synced_at, '-infinity'::timestamptz)
+                )
+                THEN ta.balance::double precision
                 WHEN m.id IS NOT NULL AND (
                   COALESCE(m.allocated_balance, 0) > 0
                   OR COALESCE(m.reserved_margin, 0) > 0
@@ -3982,12 +3994,22 @@ export async function listConnectedAccountsWithMetaT5(
                   OR COALESCE(m.account_event_seq, 0) > 0
                 )
                 THEN COALESCE(m.allocated_balance, 0)::double precision
+                WHEN ta.id IS NOT NULL AND ta.has_closed_deal
+                THEN ta.balance::double precision
                 ELSE ca.last_known_balance
               END AS last_known_balance,
               COALESCE(ca.balance_locked_by_admin, FALSE) AS balance_locked_by_admin,
               ca.status, ca.scopes, ca.updated_at,
               m.metat5_account_ref,
-              CASE WHEN m.id IS NOT NULL THEN m.allocated_balance::double precision ELSE NULL END AS allocated_balance,
+              CASE
+                WHEN ta.id IS NOT NULL AND ta.has_closed_deal AND (
+                  m.id IS NULL
+                  OR ta.updated_at > COALESCE(m.last_synced_at, '-infinity'::timestamptz)
+                )
+                THEN ta.balance::double precision
+                WHEN m.id IS NOT NULL THEN m.allocated_balance::double precision
+                ELSE NULL
+              END AS allocated_balance,
               CASE WHEN m.id IS NOT NULL THEN m.equity::double precision ELSE NULL END AS equity,
               CASE WHEN m.id IS NOT NULL THEN m.reserved_margin::double precision ELSE NULL END AS reserved_margin,
               CASE WHEN m.id IS NOT NULL THEN m.unrealized_pnl::double precision ELSE NULL END AS unrealized_pnl,
@@ -4002,6 +4024,30 @@ export async function listConnectedAccountsWithMetaT5(
          ORDER BY id ASC
          LIMIT 1
        ) m ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT t.id, t.balance, t.updated_at,
+                EXISTS (
+                  SELECT 1 FROM terminal_history_deals d
+                  WHERE d.account_id = t.id AND d.entry_type = 'out'
+                ) AS has_closed_deal
+         FROM terminal_accounts t
+         WHERE t.user_id = ca.user_id
+           AND (
+             (m.metat5_account_ref IS NOT NULL AND BTRIM(m.metat5_account_ref) <> '' AND t.linked_metat5_ref = m.metat5_account_ref)
+             OR (
+               (t.linked_metat5_ref IS NULL OR BTRIM(t.linked_metat5_ref) = '')
+               AND t.classification = CASE WHEN ca.is_virtual THEN 'demo' ELSE 'real' END
+               AND LOWER(COALESCE(ca.platform, '')) LIKE '%mt5%'
+               AND (
+                 SELECT COUNT(*) FROM terminal_accounts tx
+                 WHERE tx.user_id = ca.user_id
+                   AND tx.classification = CASE WHEN ca.is_virtual THEN 'demo' ELSE 'real' END
+               ) = 1
+             )
+           )
+         ORDER BY t.updated_at DESC, t.id ASC
+         LIMIT 1
+       ) ta ON TRUE
        WHERE ca.user_id = $1
        ORDER BY ca.id ASC`,
       [userId]

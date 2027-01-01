@@ -1355,6 +1355,22 @@ router.get('/deriv/accounts', requireDb, requireAuth, async (req: AuthRequest, r
       // Never overwrite admin-locked balances during user-triggered ?sync=1
       if (acc.status !== 'active' || acc.balance_locked_by_admin || modeLocked) continue;
 
+      // Never overwrite balances for accounts managed by the embedded terminal once local trades have executed
+      if (acc.metat5_account_ref) {
+        const hasLocalTerminalTrades = await queryOne<{ exists: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM terminal_accounts t
+             INNER JOIN terminal_history_deals d ON d.account_id = t.id
+             WHERE t.user_id = $1
+               AND t.linked_metat5_ref = $2
+               AND d.entry_type = 'out'
+           ) AS exists`,
+          [req.user!.id, String(acc.metat5_account_ref)]
+        ).catch(() => null);
+        if (hasLocalTerminalTrades?.exists) continue;
+      }
+
       const auth = await queryOne<{ encrypted_token: string; token_iv: string; token_auth_tag: string }>(
         'SELECT encrypted_token, token_iv, token_auth_tag FROM account_authorizations WHERE connected_account_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1',
         [acc.id]

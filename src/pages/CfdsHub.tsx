@@ -233,6 +233,26 @@ export const CfdsHub: React.FC = () => {
     return () => clearInterval(id);
   }, [featuredPaused]);
 
+  // Auto-sync balances whenever user returns to CFDs Hub (e.g., from /terminal after trading)
+  useEffect(() => {
+    if (!user?.id) return;
+    let lastSyncAt = Date.now();
+    const syncNow = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSyncAt < 800) return;
+      lastSyncAt = now;
+      void refreshAccounts(false);
+    };
+    void refreshAccounts(false);
+    window.addEventListener('focus', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      window.removeEventListener('focus', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [user?.id, refreshAccounts]);
+
   const demoEnsuredRef = useRef(false);
   useEffect(() => {
     if (!user?.id || accountMode !== 'demo' || demoEnsuredRef.current) return;

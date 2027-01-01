@@ -16,27 +16,40 @@ interface Props {
 }
 
 function getSymbolBadge(symbol: string): { letter: string; bg: string; fg: string } {
-  if (symbol.startsWith('Step')) return { letter: 'S', bg: '#26A69A22', fg: '#26A69A' };
-  if (symbol.startsWith('Boom')) return { letter: 'B', bg: '#2196F322', fg: '#2196F3' };
-  if (symbol.startsWith('Crash')) return { letter: 'C', bg: '#EF535022', fg: '#EF5350' };
-  if (symbol.startsWith('Volatility')) return { letter: 'V', bg: '#AB47BC22', fg: '#CE93D8' };
-  if (symbol.startsWith('Jump')) return { letter: 'J', bg: '#FFA72622', fg: '#FFB74D' };
-  if (symbol.startsWith('XAU') || symbol.startsWith('XAG')) return { letter: 'M', bg: '#FFD54F22', fg: '#FFD54F' };
-  if (symbol.startsWith('BTC') || symbol.startsWith('ETH') || symbol.startsWith('SOL') || symbol.startsWith('XRP')) {
-    return { letter: '₿', bg: '#FF704322', fg: '#FF8A65' };
+  if (symbol.startsWith('Step')) return { letter: 'S', bg: '#7B3F46', fg: '#FFFFFF' };
+  if (symbol === 'Boom 1000 Index') return { letter: 'B', bg: '#4A4331', fg: '#FFFFFF' };
+  if (symbol === 'Crash 1000 Index') return { letter: 'C', bg: '#5B4469', fg: '#FFFFFF' };
+  if (symbol.startsWith('Boom')) return { letter: 'B', bg: '#4A3F31', fg: '#FFFFFF' };
+  if (symbol.startsWith('Crash')) return { letter: 'C', bg: '#534157', fg: '#FFFFFF' };
+  if (symbol === 'Volatility 10 Index' || symbol === 'Volatility 25 Index' || symbol === 'Volatility 50 Index') {
+    return { letter: 'V', bg: '#2E6A66', fg: '#FFFFFF' };
   }
-  if (/^(US|SPX|GER|UK)/.test(symbol)) return { letter: 'I', bg: '#5C6BC022', fg: '#9FA8DA' };
-  return { letter: symbol.slice(0, 1) || 'F', bg: '#29B6F622', fg: '#4FC3F7' };
+  if (symbol.startsWith('Volatility')) return { letter: 'V', bg: '#5E406B', fg: '#FFFFFF' };
+  if (symbol.startsWith('Jump')) return { letter: 'J', bg: '#5C4B30', fg: '#FFFFFF' };
+  if (symbol.startsWith('XAU') || symbol.startsWith('XAG')) return { letter: 'M', bg: '#5E532C', fg: '#FFFFFF' };
+  if (symbol.startsWith('BTC') || symbol.startsWith('ETH') || symbol.startsWith('SOL') || symbol.startsWith('XRP')) {
+    return { letter: '₿', bg: '#5D3C30', fg: '#FFFFFF' };
+  }
+  if (/^(US|SPX|GER|UK)/.test(symbol)) return { letter: 'I', bg: '#3B4268', fg: '#FFFFFF' };
+  return { letter: symbol.slice(0, 1) || 'F', bg: '#2B5368', fg: '#FFFFFF' };
+}
+
+function formatSpaceNumber(val: number | undefined, digits: number): string {
+  if (val === undefined || !Number.isFinite(val)) return '—';
+  const fixed = val.toFixed(Math.max(0, digits));
+  const [intPart, fracPart] = fixed.split('.');
+  const spaced = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return fracPart !== undefined ? `${spaced}.${fracPart}` : spaced;
 }
 
 function PipettePrice({ value, digits, direction }: { value?: number; digits: number; direction: 'up' | 'down' | 'flat' }) {
   const { prefix, main, sup } = splitPipettePrice(value, digits);
-  const colorClass = direction === 'up' ? 'text-[#2196F3]' : direction === 'down' ? 'text-[#EF5350]' : 'text-slate-200';
+  const colorClass = direction === 'up' ? 'text-[#2997FF]' : direction === 'down' ? 'text-[#F24957]' : 'text-[#2997FF]';
   return (
     <span className={`terminal-mono inline-flex items-baseline leading-none ${colorClass}`}>
-      <span className="text-[13px] font-medium">{prefix}</span>
-      <span className="text-[19px] font-bold tracking-tight">{main}</span>
-      {sup && <span className="text-[11px] font-semibold -translate-y-1.5 ml-[1px]">{sup}</span>}
+      <span className="text-[15px] font-medium">{prefix}</span>
+      <span className="text-[20px] font-bold tracking-tight">{main}</span>
+      {sup && <span className="text-[11px] font-semibold -translate-y-2 ml-[1px]">{sup}</span>}
     </span>
   );
 }
@@ -118,39 +131,39 @@ export const QuotesScreen: React.FC<Props> = ({
 
   return (
     <div className="h-full bg-[#000000] text-white flex flex-col">
-      <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenMenu}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             aria-label="Open menu"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <h1 className="text-base font-semibold tracking-tight select-none">Quotes</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight select-none text-white">Quotes</h1>
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setAddOpen(true)}
-            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
             title="Add symbol"
           >
-            <Plus className="w-5 h-5" />
+            <Plus className="w-6 h-6" strokeWidth={1.8} />
           </button>
           <button
             type="button"
             onClick={() => setEditMode((v) => !v)}
-            className={`p-2 cursor-pointer ${editMode ? 'text-[#2196F3]' : 'text-slate-300 hover:text-white'}`}
+            className={`p-2 cursor-pointer ${editMode ? 'text-[#2997FF]' : 'text-white hover:text-slate-200'}`}
             title={editMode ? 'Done editing' : 'Edit quotes'}
           >
-            {editMode ? <Check className="w-5 h-5" /> : <Pencil className="w-4 h-4" />}
+            {editMode ? <Check className="w-5 h-5" /> : <Pencil className="w-5 h-5" strokeWidth={1.8} />}
           </button>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-[#12161F]">
+      <div className="flex-1 overflow-y-auto">
         {watchlist.map((sym, idx) => {
           const inst = instMap.get(sym);
           const q = quotes[sym];
@@ -161,6 +174,7 @@ export const QuotesScreen: React.FC<Props> = ({
             ? new Date(q.timestamp).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
             : '--:--:--';
           const deltaPositive = (q?.changePts ?? 0) >= 0;
+          const pointDiff = q ? Math.round(q.changePts * Math.pow(10, Math.max(0, digits))) : 0;
 
           return (
             <div
@@ -168,37 +182,43 @@ export const QuotesScreen: React.FC<Props> = ({
               onClick={() => {
                 if (!editMode) setSelectedSymbol(sym);
               }}
-              className={`px-3 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+              className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
                 editMode ? 'bg-[#080A0F]' : 'hover:bg-[#0D1017] cursor-pointer'
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0"
+                  className="w-[38px] h-[38px] rounded-full flex items-center justify-center text-[15px] font-bold shrink-0"
                   style={{ backgroundColor: badge.bg, color: badge.fg }}
                 >
                   {badge.letter}
                 </div>
                 <div className="min-w-0 flex-1">
                   {quoteMode === 'advanced' && (
-                    <div className="flex items-center gap-2 text-[10px] terminal-mono leading-tight mb-0.5">
-                      <span className={deltaPositive ? 'text-[#2196F3]' : 'text-[#EF5350]'}>
-                        {q ? `${deltaPositive ? '+' : ''}${q.changePts.toFixed(digits)}` : '0.00'}{' '}
-                        {q ? `${deltaPositive ? '+' : ''}${q.changePct.toFixed(2)}%` : '0.00%'}
+                    <div className="flex items-center gap-1.5 text-[11px] terminal-mono leading-tight mb-0.5">
+                      <span className={deltaPositive ? 'text-[#2997FF]' : 'text-[#F24957]'}>
+                        {q ? `${deltaPositive ? '' : ''}${q.changePct.toFixed(2)}%` : '0.00%'}
+                      </span>
+                      <span className="text-[#8E95A2]">
+                        {pointDiff >= 0 ? `+${pointDiff}` : String(pointDiff)}
                       </span>
                     </div>
                   )}
-                  <div className="text-[14px] font-bold text-white truncate leading-tight">
+                  <div className="text-[15.5px] font-bold text-white truncate leading-tight">
                     {sym}
                   </div>
                   {quoteMode === 'advanced' && (
-                    <div className="flex items-center gap-2 text-[10px] terminal-mono text-slate-500 leading-tight mt-0.5">
+                    <div className="flex items-center gap-2 text-[11px] terminal-mono text-[#8E95A2] leading-tight mt-0.5">
                       <span>{timeStr}</span>
-                      <span className="inline-flex items-center gap-0.5">
-                        <span className="text-[9px]">⇄</span>
+                      <span className="inline-flex items-center gap-1">
+                        <svg viewBox="0 0 14 10" className="w-3 h-2.5 text-[#8E95A2]" fill="none" stroke="currentColor" strokeWidth="1.2">
+                          <line x1="1" y1="2" x2="13" y2="2" />
+                          <line x1="1" y1="8" x2="13" y2="8" />
+                          <path d="M5 2v6M9 2v6" />
+                        </svg>
                         {q?.spreadPoints ?? inst?.spreadPoints ?? 0}
                       </span>
-                      {q?.closed && <span className="text-[#EF5350] font-semibold">CLOSED</span>}
+                      {q?.closed && <span className="text-[#F24957] font-semibold">CLOSED</span>}
                     </div>
                   )}
                 </div>
@@ -232,19 +252,19 @@ export const QuotesScreen: React.FC<Props> = ({
                 </div>
               ) : (
                 <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right">
+                  <div className="text-right min-w-[78px]">
                     <PipettePrice value={q?.bid} digits={digits} direction={dir} />
                     {quoteMode === 'advanced' && (
-                      <div className="text-[10px] terminal-mono text-slate-500 mt-0.5">
-                        L: {q ? q.low.toFixed(digits) : '—'}
+                      <div className="text-[11px] terminal-mono text-[#8E95A2] mt-0.5">
+                        L: {formatSpaceNumber(q?.low, digits)}
                       </div>
                     )}
                   </div>
-                  <div className="text-right">
+                  <div className="text-right min-w-[78px]">
                     <PipettePrice value={q?.ask} digits={digits} direction={dir} />
                     {quoteMode === 'advanced' && (
-                      <div className="text-[10px] terminal-mono text-slate-500 mt-0.5">
-                        H: {q ? q.high.toFixed(digits) : '—'}
+                      <div className="text-[11px] terminal-mono text-[#8E95A2] mt-0.5">
+                        H: {formatSpaceNumber(q?.high, digits)}
                       </div>
                     )}
                   </div>

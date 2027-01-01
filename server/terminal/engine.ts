@@ -333,15 +333,76 @@ export async function syncUserTerminalAccountsFromAuthoritative(
     const leverage = Number(m5.leverage || 1000);
     const currency = String(m5.currency || 'USD').toUpperCase();
 
-    const existing = await queryOne<any>(
+    let existing = await queryOne<any>(
       `SELECT * FROM terminal_accounts WHERE user_id = $1 AND linked_metat5_ref = $2 LIMIT 1`,
       [userId, ref]
     );
 
+    if (!existing && isDemo && authBal <= 0) {
+      // Leave standalone Deriv-Demo virtual balance intact when authoritative demo row is unfunded
+      continue;
+    }
+
+    if (!existing) {
+      // Auto-link an unlinked terminal account for the same classification when unambiguous
+      const unlinkedCandidate = isDemo
+        ? await queryOne<any>(
+            `SELECT * FROM terminal_accounts
+             WHERE user_id = $1 AND classification = 'demo' AND server_name = 'Deriv-Demo'
+               AND (linked_metat5_ref IS NULL OR BTRIM(linked_metat5_ref) = '')
+             ORDER BY id ASC LIMIT 1`,
+            [userId]
+          )
+        : await queryOne<any>(
+            `SELECT * FROM terminal_accounts
+             WHERE user_id = $1 AND classification = 'real'
+               AND (linked_metat5_ref IS NULL OR BTRIM(linked_metat5_ref) = '')
+             ORDER BY (account_number = $2) DESC, id ASC
+             LIMIT 1`,
+            [userId, accNum]
+          );
+
+      if (unlinkedCandidate) {
+        const unlinkedCountRow = !isDemo
+          ? await queryOne<{ cnt: string }>(
+              `SELECT COUNT(*)::text AS cnt FROM terminal_accounts
+               WHERE user_id = $1 AND classification = 'real'
+                 AND (linked_metat5_ref IS NULL OR BTRIM(linked_metat5_ref) = '')`,
+              [userId]
+            )
+          : { cnt: '1' };
+        if (isDemo || unlinkedCandidate.account_number === accNum || Number(unlinkedCountRow?.cnt || 0) === 1) {
+          existing = await queryOne<any>(
+            `UPDATE terminal_accounts SET linked_metat5_ref = $1, updated_at = NOW()
+             WHERE id = $2 AND user_id = $3 RETURNING *`,
+            [ref, unlinkedCandidate.id, userId]
+          );
+        }
+      }
+    }
+
     if (existing) {
-      // Keep terminal balance synchronized with authoritative metat5_accounts.allocated_balance
-      if (
-        Math.abs(Number(existing.balance) - authBal) > 0.005 ||
+      if (isDemo && authBal <= 0 && Number(existing.balance ?? 0) > 0) {
+        continue;
+      }
+      // If terminal_accounts has newer closed trades than metat5_accounts.last_synced_at,
+      // push the authoritative post-trade terminal balance back to TradeDeriv instead of overwriting it!
+      const latestDeal = await queryOne<{ last_deal_at: string | Date | null }>(
+        `SELECT MAX(closed_at) AS last_deal_at
+         FROM terminal_history_deals
+         WHERE account_id = $1 AND user_id = $2 AND entry_type = 'out'`,
+        [existing.id, userId]
+      ).catch(() => null);
+      const lastDealMs = latestDeal?.last_deal_at ? new Date(latestDeal.last_deal_at).getTime() : 0;
+      const m5SyncMs = m5.last_synced_at ? new Date(m5.last_synced_at).getTime() : 0;
+      const existingBal = Number(existing.balance ?? 0);
+
+      if (lastDealMs > 0 && lastDealMs > m5SyncMs && Math.abs(existingBal - authBal) > 0.005) {
+        await withTransaction(async (client) => {
+          await syncLinkedMetaT5StateInTx(client, { ...existing, linked_metat5_ref: ref }, existingBal, currency, leverage);
+        }).catch(() => {});
+      } else if (
+        Math.abs(existingBal - authBal) > 0.005 ||
         Number(existing.leverage) !== leverage ||
         String(existing.classification) !== classification
       ) {
@@ -358,41 +419,21 @@ export async function syncUserTerminalAccountsFromAuthoritative(
         // Leave standalone Deriv-Demo virtual balance intact when authoritative demo row is unfunded
         continue;
       }
-      // If there's an unlinked demo terminal account on Deriv-Demo, link it cleanly
-      const unlinkedDemo = isDemo
-        ? await queryOne<any>(
-            `SELECT * FROM terminal_accounts
-             WHERE user_id = $1 AND classification = 'demo' AND server_name = 'Deriv-Demo'
-               AND (linked_metat5_ref IS NULL OR BTRIM(linked_metat5_ref) = '')
-             ORDER BY id ASC LIMIT 1`,
-            [userId]
-          )
-        : null;
-
-      if (unlinkedDemo) {
-        await execute(
-          `UPDATE terminal_accounts
-           SET linked_metat5_ref = $1, balance = $2, leverage = $3, currency = $4, updated_at = NOW()
-           WHERE id = $5 AND user_id = $6`,
-          [ref, authBal, leverage, currency, unlinkedDemo.id, userId]
-        );
-      } else {
-        const uniqueNum = await allocateUniqueNumericAccountNumber(serverName, classification, accNum);
-        await execute(
-          `INSERT INTO terminal_accounts (
-             user_id, account_number, server_name, broker_code, broker_name, holder_name,
-             classification, region, margin_mode, currency, leverage, balance, credit,
-             trading_enabled, status, linked_metat5_ref
-           )
-           VALUES ($1,$2,$3,'DerivSVG','Deriv (SVG) LLC',$4,$5,'SVG','Hedging',$6,$7,$8,0.00,TRUE,'active',$9)
-           ON CONFLICT (user_id, account_number, server_name) DO UPDATE
-             SET linked_metat5_ref = EXCLUDED.linked_metat5_ref,
-                 balance = EXCLUDED.balance,
-                 leverage = EXCLUDED.leverage,
-                 updated_at = NOW()`,
-          [userId, uniqueNum, serverName, resolvedHolder, classification, currency, leverage, authBal, ref]
-        );
-      }
+      const uniqueNum = await allocateUniqueNumericAccountNumber(serverName, classification, accNum);
+      await execute(
+        `INSERT INTO terminal_accounts (
+           user_id, account_number, server_name, broker_code, broker_name, holder_name,
+           classification, region, margin_mode, currency, leverage, balance, credit,
+           trading_enabled, status, linked_metat5_ref
+         )
+         VALUES ($1,$2,$3,'DerivSVG','Deriv (SVG) LLC',$4,$5,'SVG','Hedging',$6,$7,$8,0.00,TRUE,'active',$9)
+         ON CONFLICT (user_id, account_number, server_name) DO UPDATE
+           SET linked_metat5_ref = EXCLUDED.linked_metat5_ref,
+               balance = EXCLUDED.balance,
+               leverage = EXCLUDED.leverage,
+               updated_at = NOW()`,
+        [userId, uniqueNum, serverName, resolvedHolder, classification, currency, leverage, authBal, ref]
+      );
     }
   }
 
@@ -585,6 +626,15 @@ export async function syncTerminalAccountBalanceAfterTransfer(params: {
   }
 }
 
+function normalizeWalletBucket(raw: unknown): 'mt5_standard' | 'mt5_gold' | null {
+  const b = String(raw || '').trim().toLowerCase();
+  if (!b || b === 'mt5_standard' || b === 'standard' || b === 'swap_free' || b === 'swf' || b === 'std') {
+    return 'mt5_standard';
+  }
+  if (b === 'mt5_gold' || b === 'gold') return 'mt5_gold';
+  return null;
+}
+
 async function syncLinkedMetaT5StateInTx(
   client: any,
   terminalAccRow: any,
@@ -592,9 +642,27 @@ async function syncLinkedMetaT5StateInTx(
   currency: string,
   leverage: number
 ): Promise<void> {
-  const ref = String(terminalAccRow?.linked_metat5_ref || '').trim();
-  if (!ref) return;
   const userId = Number(terminalAccRow.user_id);
+  const isDemoTerm = String(terminalAccRow?.classification || '').toLowerCase() === 'demo';
+  let ref = String(terminalAccRow?.linked_metat5_ref || '').trim();
+
+  // If terminal_accounts row lacks linked_metat5_ref, resolve unambiguous metat5_accounts row for (user_id, is_virtual)
+  if (!ref) {
+    const candidateRes = await client.query(
+      `SELECT metat5_account_ref FROM metat5_accounts
+       WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
+       ORDER BY id ASC LIMIT 2`,
+      [userId, isDemoTerm]
+    ).catch(() => ({ rows: [] }));
+    if (candidateRes.rows.length === 1 && candidateRes.rows[0]?.metat5_account_ref) {
+      ref = String(candidateRes.rows[0].metat5_account_ref).trim();
+      await client.query(
+        `UPDATE terminal_accounts SET linked_metat5_ref = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
+        [ref, terminalAccRow.id, userId]
+      ).catch(() => {});
+    }
+  }
+  if (!ref) return;
 
   const m5Res = await client.query(
     `SELECT * FROM metat5_accounts WHERE metat5_account_ref = $1 AND user_id = $2 FOR UPDATE`,
@@ -623,26 +691,44 @@ async function syncLinkedMetaT5StateInTx(
 
   // If balance changed (trade close/SL/TP/stop-out), mirror cleanly to connected_accounts + wallet bucket JSON
   if (nextBalance !== null) {
-    if (m5.connected_account_id) {
+    let connectedAccId = m5.connected_account_id ? Number(m5.connected_account_id) : 0;
+    if (!connectedAccId) {
+      const caRes = await client.query(
+        `SELECT id FROM connected_accounts
+         WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
+           AND LOWER(COALESCE(platform, '')) LIKE '%mt5%'
+         ORDER BY id ASC LIMIT 2`,
+        [userId, Boolean(m5.is_virtual)]
+      ).catch(() => ({ rows: [] }));
+      if (caRes.rows.length === 1) {
+        connectedAccId = Number(caRes.rows[0].id);
+      }
+    }
+    if (connectedAccId) {
       await client.query(
         `UPDATE connected_accounts SET balance = $1, last_known_balance = $1, updated_at = NOW()
          WHERE id = $2 AND user_id = $3`,
-        [finalBalance, m5.connected_account_id, userId]
+        [finalBalance, connectedAccId, userId]
       );
     }
-    const bucket = String(m5.wallet_bucket || 'mt5_standard');
+    const bucket = normalizeWalletBucket(m5.wallet_bucket);
     const isDemo = Boolean(m5.is_virtual);
     const uRes = await client.query(
       `SELECT real_wallets_json, demo_wallets_json FROM users WHERE id = $1 FOR UPDATE`,
       [userId]
     );
-    if (uRes.rows.length > 0 && (bucket === 'mt5_standard' || bucket === 'mt5_gold')) {
+    if (uRes.rows.length > 0 && bucket) {
       const col = isDemo ? 'demo_wallets_json' : 'real_wallets_json';
       const wallets = parseWalletJsonSafe(uRes.rows[0][col]);
       const sumRes = await client.query(
         `SELECT COALESCE(SUM(allocated_balance), 0)::numeric(18,2) AS total
          FROM metat5_accounts
-         WHERE user_id = $1 AND is_virtual = $2 AND wallet_bucket = $3 AND status = 'active'`,
+         WHERE user_id = $1 AND is_virtual = $2 AND status = 'active'
+           AND (
+             wallet_bucket = $3
+             OR ($3 = 'mt5_standard' AND LOWER(COALESCE(wallet_bucket, '')) IN ('', 'standard', 'std', 'swap_free', 'swf'))
+             OR ($3 = 'mt5_gold' AND LOWER(COALESCE(wallet_bucket, '')) = 'gold')
+           )`,
         [userId, isDemo, bucket]
       );
       wallets[bucket] = Number(sumRes.rows[0]?.total ?? finalBalance);
@@ -1451,13 +1537,23 @@ export async function processTickTriggers(symbol: string, quote: LiveQuote): Pro
               `Triggered ${type}`,
             ]
           );
+          const accRes = await client.query(
+            `SELECT * FROM terminal_accounts WHERE id = $1 AND user_id = $2`,
+            [ord.account_id, ord.user_id]
+          );
+          if (accRes.rows.length > 0) {
+            const acc = accRes.rows[0];
+            await syncLinkedMetaT5StateInTx(
+              client,
+              acc,
+              null,
+              String(acc.currency || 'USD'),
+              Number(acc.leverage || 1000)
+            ).catch(() => {});
+          }
         });
         const overview = await getAccountOverview(Number(ord.user_id), Number(ord.account_id));
-        terminalEvents.emit('trade:update', {
-          userId: Number(ord.user_id),
-          accountId: Number(ord.account_id),
-          overview,
-        });
+        emitTerminalAccountSync(Number(ord.user_id), Number(ord.account_id), overview);
       }
     }
 

@@ -307,11 +307,19 @@ router.post('/terminal/auth/consent', requireDb, requireTerminalUser, async (req
   try {
     const user = getReqUser(req);
     await ensureUserPreferences(user.id);
-    await execute(
-      `UPDATE terminal_user_preferences SET consent_accepted_at = NOW(), updated_at = NOW() WHERE user_id = $1`,
+    const updated = await queryOne<{ consent_accepted_at: string | Date }>(
+      `UPDATE terminal_user_preferences
+       SET consent_accepted_at = COALESCE(consent_accepted_at, NOW()), updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING consent_accepted_at`,
       [user.id]
     );
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      consentAcceptedAt: updated?.consent_accepted_at
+        ? new Date(updated.consent_accepted_at).toISOString()
+        : new Date().toISOString(),
+    });
   } catch (err) {
     handleErr(res, err);
   }
@@ -457,15 +465,27 @@ router.put('/terminal/preferences', requireDb, requireTerminalUser, async (req: 
     const timeframe = typeof req.body?.timeframe === 'string' && req.body.timeframe.trim() ? req.body.timeframe.trim().toUpperCase() : current.timeframe;
     const indicators = Array.isArray(req.body?.indicators) ? req.body.indicators.slice(0, 12) : current.indicators;
 
-    await execute(
+    const wantsConsent = Boolean(req.body?.consentAcceptedAt);
+
+    const updated = await queryOne<any>(
       `UPDATE terminal_user_preferences
-       SET watchlist_json = $1::jsonb, default_lot = $2, quote_mode = $3, timeframe = $4, indicators_json = $5::jsonb, updated_at = NOW()
-       WHERE user_id = $6`,
-      [JSON.stringify(watchlist), defaultLot, quoteMode, timeframe, JSON.stringify(indicators), user.id]
+       SET watchlist_json = $1::jsonb,
+           default_lot = $2,
+           quote_mode = $3,
+           timeframe = $4,
+           indicators_json = $5::jsonb,
+           consent_accepted_at = CASE WHEN $7 THEN COALESCE(consent_accepted_at, NOW()) ELSE consent_accepted_at END,
+           updated_at = NOW()
+       WHERE user_id = $6
+       RETURNING consent_accepted_at`,
+      [JSON.stringify(watchlist), defaultLot, quoteMode, timeframe, JSON.stringify(indicators), user.id, wantsConsent]
     );
+    const consentAcceptedAt = updated?.consent_accepted_at
+      ? new Date(updated.consent_accepted_at).toISOString()
+      : current.consentAcceptedAt;
     res.json({
       ok: true,
-      preferences: { ...current, watchlist, defaultLot, quoteMode, timeframe, indicators },
+      preferences: { ...current, watchlist, defaultLot, quoteMode, timeframe, indicators, consentAcceptedAt },
     });
   } catch (err) {
     handleErr(res, err);
