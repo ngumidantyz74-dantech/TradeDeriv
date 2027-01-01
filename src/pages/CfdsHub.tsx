@@ -141,7 +141,11 @@ export const CfdsHub: React.FC = () => {
     };
   }, [user?.id]);
 
-  const launchCfdOrMetat5 = async (params: { bucket: CfdBucket; accountId: number | null }) => {
+  const launchCfdOrMetat5 = async (params: {
+    bucket: CfdBucket;
+    accountId: number | null;
+    accountRef?: string | null;
+  }) => {
     if (launchingMetat5Ref.current) return;
     launchingMetat5Ref.current = true;
     try {
@@ -189,6 +193,10 @@ export const CfdsHub: React.FC = () => {
         openCfdTrade(params);
         return;
       }
+      const cleanRef =
+        params.accountRef && /^MT5A_[A-F0-9]{12,32}$/i.test(params.accountRef.trim())
+          ? params.accountRef.trim().toUpperCase()
+          : undefined;
       const res = await apiFetch<{ ok?: boolean; launchUrl?: string }>('/api/integrations/metat5/sso/tickets', {
         method: 'POST',
         retryOnColdStart: true,
@@ -199,7 +207,10 @@ export const CfdsHub: React.FC = () => {
         },
         body: JSON.stringify({
           accountId: params.accountId && params.accountId > 0 ? params.accountId : undefined,
+          accountRef: cleanRef,
           isVirtual: accountMode === 'demo',
+          environment: accountMode,
+          accountMode,
           preferredBucket: params.bucket,
         }),
       });
@@ -229,6 +240,33 @@ export const CfdsHub: React.FC = () => {
     }, 4200);
     return () => clearInterval(id);
   }, [featuredPaused]);
+
+  const demoEnsuredRef = useRef(false);
+  useEffect(() => {
+    if (!user?.id || accountMode !== 'demo' || demoEnsuredRef.current) return;
+    const hasBoundDemo = accounts.some(
+      (a) =>
+        a.status === 'active' &&
+        Boolean(a.is_virtual) &&
+        /^MT5A_[A-F0-9]{12,32}$/i.test(String(a.metat5_account_ref || '').trim())
+    );
+    if (hasBoundDemo) {
+      demoEnsuredRef.current = true;
+      return;
+    }
+    demoEnsuredRef.current = true;
+    apiFetch<{ ok?: boolean }>('/api/integrations/metat5/accounts/demo/ensure', {
+      method: 'POST',
+    })
+      .then((res) => {
+        if (res?.ok) {
+          void refreshAccounts(true);
+        }
+      })
+      .catch(() => {
+        demoEnsuredRef.current = false;
+      });
+  }, [user?.id, accountMode, accounts, refreshAccounts]);
 
   const rawCfdAccounts = accounts.filter(
     (a) =>
@@ -502,7 +540,13 @@ export const CfdsHub: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => void launchCfdOrMetat5({ bucket: liveDetail.bucket, accountId: liveDetail.accountId })}
+                onClick={() =>
+                  void launchCfdOrMetat5({
+                    bucket: liveDetail.bucket,
+                    accountId: liveDetail.accountId,
+                    accountRef: liveDetail.metat5AccountRef,
+                  })
+                }
                 className="flex flex-col items-center gap-2 cursor-pointer"
               >
                 <span
@@ -769,6 +813,7 @@ export const CfdsHub: React.FC = () => {
     void launchCfdOrMetat5({
       bucket,
       accountId: heroCfdAcc?.id || null,
+      accountRef: heroCfdAcc?.metat5_account_ref || null,
     });
   };
 

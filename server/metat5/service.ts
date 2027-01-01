@@ -801,6 +801,124 @@ export async function resolveOrCreateMappingTx(
   };
 }
 
+export const DEFAULT_DEMO_CFD_BALANCE_USD = 10000;
+
+/**
+ * Idempotently ensures a user has an active Deriv-Demo CFD account in metat5_accounts
+ * compatible with legacy migrations 009-011 (account_uid, account_mode = 'demo').
+ * Never resets or modifies an existing Demo account.
+ * When seedDefaultBalance is true and the newly created account is at 0.00, it seeds
+ * the virtual balance with a matching immutable ledger allocation so drift remains 0.00.
+ */
+export async function ensureDemoMetaT5AccountTx(
+  client: PoolClient,
+  userId: number,
+  opts?: { seedDefaultBalance?: boolean; defaultBalance?: number }
+): Promise<{ account: MetaT5AccountRow; created: boolean }> {
+  const existingRes = await client.query<MetaT5AccountRow>(
+    `SELECT * FROM metat5_accounts
+     WHERE user_id = $1 AND is_virtual = TRUE
+     ORDER BY id ASC
+     LIMIT 1
+     FOR UPDATE`,
+    [userId]
+  );
+  if (existingRes.rows[0]) {
+    assertValidPersistedAccountRef(existingRes.rows[0], 'demo account lookup');
+    return { account: existingRes.rows[0], created: false };
+  }
+
+  const { account: createdRow } = await resolveOrCreateMappingTx(client, userId, {
+    isVirtual: true,
+    preferredBucket: 'mt5_standard',
+  });
+
+  if (opts?.seedDefaultBalance && toCents(Number(createdRow.allocated_balance || 0)) === 0) {
+    const rawTarget = Number(opts.defaultBalance ?? DEFAULT_DEMO_CFD_BALANCE_USD);
+    const seedAmount =
+      Number.isFinite(rawTarget) && rawTarget > 0
+        ? fromCents(toCents(rawTarget))
+        : DEFAULT_DEMO_CFD_BALANCE_USD;
+    const updatedRes = await client.query<MetaT5AccountRow>(
+      `UPDATE metat5_accounts
+       SET allocated_balance = $1,
+           equity = $1,
+           sync_sequence = COALESCE(sync_sequence, 0) + 1,
+           last_synced_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $2
+       RETURNING *`,
+      [seedAmount.toFixed(2), createdRow.id]
+    );
+    const updated = updatedRes.rows[0];
+
+    if (createdRow.connected_account_id) {
+      await client.query(
+        `UPDATE connected_accounts
+         SET balance = $1, last_known_balance = $1, updated_at = NOW()
+         WHERE id = $2`,
+        [seedAmount, createdRow.connected_account_id]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO metat5_ledger_entries (
+        entry_uid, metat5_account_id, metat5_account_ref, user_id,
+        entry_type, direction, amount, signed_amount,
+        balance_before, balance_after, reserved_margin_before, reserved_margin_after,
+        currency, source_bucket, reference_id,
+        actor_type, actor_id, metadata_json
+      ) VALUES (
+        $1, $2, $3, $4,
+        'allocation', 'credit', $5, $5,
+        0.00, $5, 0.00, 0.00,
+        $6, $7, $8,
+        'system', 'demo-provision', $9::jsonb
+      )`,
+      [
+        generateUid('m5led'),
+        updated.id,
+        updated.metat5_account_ref,
+        userId,
+        seedAmount.toFixed(2),
+        updated.currency || 'USD',
+        updated.wallet_bucket || 'mt5_standard',
+        `demo_initial_provision:${userId}`,
+        JSON.stringify({ server: config.metat5.demoServerName, environment: 'demo', reason: 'initial_demo_provision' }),
+      ]
+    );
+
+    invalidateMetaT5AccountCaches({ userId, accountRef: updated.metat5_account_ref });
+    return { account: updated, created: true };
+  }
+
+  return { account: createdRow, created: true };
+}
+
+export async function ensureDemoMetaT5Account(
+  userId: number,
+  opts?: { seedDefaultBalance?: boolean; defaultBalance?: number }
+): Promise<{ account: SerializedMetaT5Account; created: boolean }> {
+  return withTransaction(async (client) => {
+    const userRes = await client.query<{ id: number; full_name: string }>(
+      'SELECT id, full_name FROM users WHERE id = $1 FOR UPDATE',
+      [userId]
+    );
+    const user = userRes.rows[0];
+    if (!user) {
+      throw new MetaT5Error(404, 'USER_NOT_FOUND', 'User account not found.');
+    }
+    const { account, created } = await ensureDemoMetaT5AccountTx(client, userId, {
+      seedDefaultBalance: opts?.seedDefaultBalance ?? true,
+      defaultBalance: opts?.defaultBalance,
+    });
+    return {
+      account: serializeMetaT5Account({ ...account, u_full_name: user.full_name }),
+      created,
+    };
+  });
+}
+
 export async function listUserMetaT5Accounts(userId: number): Promise<SerializedMetaT5Account[]> {
   const cached = userAccountsCache.get(userId);
   if (cached && cached.expiresAt > Date.now()) {
@@ -1002,11 +1120,14 @@ export async function issueMetaT5SsoTicket(params: {
       insertVals
     );
 
+    const launchBroker = getBrokerIdentityForAccount(Boolean(account.is_virtual));
     const launchUrl = buildMetaT5LaunchUrl({
       baseUrl: config.metat5.baseUrl,
       callbackPath: config.metat5.ssoCallbackPath,
       ticket: rawTicket,
       accountRef: account.metat5_account_ref,
+      environment: launchBroker.environment,
+      server: launchBroker.server,
     });
 
     await appendMetaT5AuditLog(client, {
@@ -1150,6 +1271,7 @@ export async function redeemMetaT5SsoTicket(params: {
 
     const userRes = await client.query<any>(
       `SELECT id, email, full_name, country, status, locked_until,
+              COALESCE(virtual_workspace_balance, 0) AS virtual_workspace_balance,
               COALESCE(email_verified, FALSE) AS email_verified,
               COALESCE(trading_suspended, FALSE) AS trading_suspended
        FROM users WHERE id = $1`,
@@ -1204,6 +1326,11 @@ export async function redeemMetaT5SsoTicket(params: {
       });
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', 'Associated CFD account is not active.');
     }
+
+    // Ensure every user also has a Deriv-Demo account visible in the account switcher
+    await ensureDemoMetaT5AccountTx(client, Number(user.id), {
+      seedDefaultBalance: Number(user.virtual_workspace_balance || 0) > 0,
+    });
 
     const allAccountsRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
@@ -2738,6 +2865,7 @@ export async function verifyMetaT5DirectLogin(params: {
   return withTransaction(async (client) => {
     const userRes = await client.query<any>(
       `SELECT id, email, password_hash, full_name, country, status, locked_until,
+              COALESCE(virtual_workspace_balance, 0) AS virtual_workspace_balance,
               COALESCE(email_verified, FALSE) AS email_verified,
               COALESCE(trading_suspended, FALSE) AS trading_suspended
        FROM users
@@ -2895,6 +3023,11 @@ export async function verifyMetaT5DirectLogin(params: {
         `Requested environment (${params.isVirtual ? 'demo' : 'real'}) does not match account ${primaryRow.metat5_account_ref} (${primaryRow.is_virtual ? 'demo' : 'real'}).`
       );
     }
+
+    // Ensure every user also has a Deriv-Demo account visible in the account switcher
+    await ensureDemoMetaT5AccountTx(client, Number(user.id), {
+      seedDefaultBalance: Number(user.virtual_workspace_balance || 0) > 0,
+    });
 
     const accountsRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',

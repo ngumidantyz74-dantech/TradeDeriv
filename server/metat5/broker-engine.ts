@@ -475,6 +475,8 @@ function buildAccountSummaryPayload(
     ...serialized,
     reservedMargin,
     margin: reservedMargin,
+    marginUsed: reservedMargin,
+    floatingPnl: Number(serialized.unrealizedPnl || 0),
     freeMargin,
     marginLevel: marginLevelPct,
     marginLevelPct,
@@ -614,7 +616,9 @@ async function getBrokerAccountSnapshotUncached(accountRef: string) {
       ...serializedBase,
       reservedMargin: liveMargin,
       margin: liveMargin,
+      marginUsed: liveMargin,
       unrealizedPnl: liveUpnl,
+      floatingPnl: liveUpnl,
       equity: liveEquity,
       freeMargin: liveFreeMargin,
       marginLevel: marginLevelPct,
@@ -1958,6 +1962,18 @@ export async function evaluateBrokerRiskAndTriggers(accountRef?: string): Promis
           [ref]
         );
 
+        let pnlChanged = false;
+        let slTpTriggeredThisAccount = false;
+        const updatedLivePositions: Array<{
+          positionUid: string;
+          symbol: string;
+          side: BrokerSide;
+          volume: number;
+          openPrice: number;
+          currentPrice: number;
+          unrealizedPnl: number;
+        }> = [];
+
         for (const pos of openPositions.rows) {
           const spec = specMap.get(pos.symbol);
           const quote = quoteMap.get(pos.symbol);
@@ -1971,6 +1987,12 @@ export async function evaluateBrokerRiskAndTriggers(accountRef?: string): Promis
             openPrice: Number(pos.open_price),
             markPrice: mark,
           });
+
+          const prevPrice = Number(pos.current_price || 0);
+          const prevUpnl = Number(pos.unrealized_pnl || 0);
+          if (prevPrice !== mark || toCents(prevUpnl) !== toCents(upnl)) {
+            pnlChanged = true;
+          }
 
           await client.query(
             'UPDATE metat5_positions SET current_price = $1, unrealized_pnl = $2, updated_at = NOW() WHERE id = $3',
@@ -1990,6 +2012,7 @@ export async function evaluateBrokerRiskAndTriggers(accountRef?: string): Promis
           }
 
           if (triggerReason) {
+            slTpTriggeredThisAccount = true;
             const freshAcct = await client.query<MetaT5AccountRow>('SELECT * FROM metat5_accounts WHERE id = $1', [account.id]);
             const closed = await executePositionCloseTx(client, {
               account: freshAcct.rows[0],
@@ -2008,6 +2031,16 @@ export async function evaluateBrokerRiskAndTriggers(accountRef?: string): Promis
             });
             eventsToEmit.push(...closed.events);
             summary.triggeredSlTp++;
+          } else {
+            updatedLivePositions.push({
+              positionUid: pos.position_uid,
+              symbol: pos.symbol,
+              side: pos.side as BrokerSide,
+              volume: Number(pos.open_volume),
+              openPrice: Number(pos.open_price),
+              currentPrice: mark,
+              unrealizedPnl: upnl,
+            });
           }
         }
 
@@ -2015,6 +2048,21 @@ export async function evaluateBrokerRiskAndTriggers(accountRef?: string): Promis
         const freshAcct2 = await client.query<MetaT5AccountRow>('SELECT * FROM metat5_accounts WHERE id = $1', [account.id]);
         let metrics = await recomputeAccountMetricsTx(client, freshAcct2.rows[0]);
         account = metrics.account;
+
+        if (pnlChanged && !slTpTriggeredThisAccount && updatedLivePositions.length > 0) {
+          eventsToEmit.push(
+            await appendBrokerEventTx(client, {
+              accountId: account.id,
+              accountRef: ref,
+              userId: Number(account.user_id),
+              eventType: 'account.equity_updated',
+              payload: {
+                account: buildAccountSummaryPayload(account, metrics.marginLevelPct, metrics.freeMargin, metrics.openPositionsCount),
+                positions: updatedLivePositions,
+              },
+            })
+          );
+        }
 
         if (metrics.marginLevelPct !== null && metrics.marginLevelPct <= config.metat5.marginCallPct) {
           const lastCallRaw = (account as any).margin_call_notified_at;
@@ -2362,6 +2410,12 @@ let brokerSwapTimer: ReturnType<typeof setInterval> | null = null;
 let monitorRunning = false;
 let hasActiveExposureHint = false;
 const activeExposureSymbols = new Set<string>();
+
+export function hasActiveBrokerExposure(symbol?: string): boolean {
+  if (!hasActiveExposureHint) return false;
+  if (!symbol) return true;
+  return activeExposureSymbols.size === 0 || activeExposureSymbols.has(symbol);
+}
 const brokerStats = {
   riskSweepsExecuted: 0,
   riskSweepsSkippedIdle: 0,

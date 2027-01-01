@@ -36,6 +36,17 @@ export interface BrokerInstrumentSpec {
   tradingHours: Record<string, unknown>;
   pricingSource: string;
   updatedAt?: string;
+  // Canonical MT5 contract-spec aliases (strictly additive)
+  spread?: number;
+  stops_level?: number;
+  tick_size?: number;
+  tick_value?: number;
+  contract_size?: number;
+  min_volume?: number;
+  max_volume?: number;
+  volume_step?: number;
+  margin_rate?: number;
+  trade_mode?: 'full' | 'disabled';
 }
 
 export interface ValidatedBrokerQuote {
@@ -256,10 +267,31 @@ export function buildDefaultInstrumentSpec(inst: SeedInstrument): BrokerInstrume
     isTradable: true,
     tradingHours: defaults.tradingHours,
     pricingSource: 'deriv_public_feed',
+    spread: inst.spread,
+    stops_level: defaults.stopsLevelPoints,
+    tick_size: tickSize,
+    tick_value: tickValue,
+    contract_size: defaults.contractSize,
+    min_volume: defaults.minVolume,
+    max_volume: defaults.maxVolume,
+    volume_step: defaults.volumeStep,
+    margin_rate: marginRate,
+    trade_mode: 'full',
   };
 }
 
 function rowToSpec(row: any): BrokerInstrumentSpec {
+  const digits = Number(row.digits ?? 5);
+  const tickSize = Number(row.tick_size);
+  const tickValue = Number(row.tick_value);
+  const contractSize = Number(row.contract_size);
+  const defaultSpread = Number(row.default_spread);
+  const minVolume = Number(row.min_volume);
+  const maxVolume = Number(row.max_volume);
+  const volumeStep = Number(row.volume_step);
+  const marginRate = Number(row.margin_rate);
+  const stopsLevelPoints = Number(row.stops_level_points);
+  const isTradable = Boolean(row.is_tradable);
   return {
     symbol: row.symbol,
     displayName: row.display_name,
@@ -268,30 +300,40 @@ function rowToSpec(row: any): BrokerInstrumentSpec {
     submarket: row.submarket || '',
     baseCurrency: row.base_currency || '',
     quoteCurrency: row.quote_currency || 'USD',
-    digits: Number(row.digits ?? 5),
+    digits,
     pipSize: Number(row.pip_size),
-    tickSize: Number(row.tick_size),
-    tickValue: Number(row.tick_value),
-    contractSize: Number(row.contract_size),
-    defaultSpread: Number(row.default_spread),
+    tickSize,
+    tickValue,
+    contractSize,
+    defaultSpread,
     spreadPoints: Number(row.spread_points),
-    minVolume: Number(row.min_volume),
-    maxVolume: Number(row.max_volume),
-    volumeStep: Number(row.volume_step),
+    minVolume,
+    maxVolume,
+    volumeStep,
     maxLeverage: Number(row.max_leverage),
-    marginRate: Number(row.margin_rate),
+    marginRate,
     commissionPerLot: Number(row.commission_per_lot),
     swapLong: Number(row.swap_long),
     swapShort: Number(row.swap_short),
     slippageMaxPoints: Number(row.slippage_max_points),
-    stopsLevelPoints: Number(row.stops_level_points),
+    stopsLevelPoints,
     executionPolicy: row.execution_policy === 'instant' ? 'instant' : 'market',
-    isTradable: Boolean(row.is_tradable),
+    isTradable,
     tradingHours: (row.trading_hours_json && typeof row.trading_hours_json === 'object'
       ? row.trading_hours_json
       : { alwaysOpen: true }) as Record<string, unknown>,
     pricingSource: row.pricing_source || 'deriv_public_feed',
     updatedAt: row.updated_at,
+    spread: defaultSpread,
+    stops_level: stopsLevelPoints,
+    tick_size: tickSize,
+    tick_value: tickValue,
+    contract_size: contractSize,
+    min_volume: minVolume,
+    max_volume: maxVolume,
+    volume_step: volumeStep,
+    margin_rate: marginRate,
+    trade_mode: isTradable ? 'full' : 'disabled',
   };
 }
 

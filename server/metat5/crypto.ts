@@ -153,6 +153,8 @@ export function buildMetaT5LaunchUrl(params: {
   callbackPath: string;
   ticket: string;
   accountRef: string;
+  environment?: 'real' | 'demo';
+  server?: string;
 }): string {
   const parsed = new URL(params.baseUrl);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackOrPrivateHost(parsed.hostname))) {
@@ -162,6 +164,16 @@ export function buildMetaT5LaunchUrl(params: {
     ? params.callbackPath
     : '/sso/callback';
   const url = new URL(safePath, parsed.origin);
-  url.hash = `ticket=${encodeURIComponent(params.ticket)}&account=${encodeURIComponent(params.accountRef)}`;
+  const hashParts = [
+    `ticket=${encodeURIComponent(params.ticket)}`,
+    `account=${encodeURIComponent(params.accountRef)}`,
+  ];
+  if (params.environment) {
+    hashParts.push(`mode=${encodeURIComponent(params.environment)}`);
+  }
+  if (params.server) {
+    hashParts.push(`server=${encodeURIComponent(params.server)}`);
+  }
+  url.hash = hashParts.join('&');
   return url.toString();
 }

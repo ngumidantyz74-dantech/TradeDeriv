@@ -39,6 +39,7 @@ import {
   allocateFundsToMetaT5Account,
   appendMetaT5AuditLog,
   consumeRequestNonce,
+  ensureDemoMetaT5Account,
   getBrokerIdentityForAccount,
   getMetaT5AccountByRef,
   issueMetaT5SsoTicket,
@@ -410,8 +411,29 @@ router.get('/integrations/metat5/config', requireAuth, (_req: AuthRequest, res: 
 
 router.get('/integrations/metat5/accounts', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
   try {
+    const ensureDemo =
+      req.query.ensureDemo === 'true' || req.query.ensureDemo === '1';
+    if (ensureDemo) {
+      await ensureDemoMetaT5Account(req.user!.id, { seedDefaultBalance: true });
+    }
     const accounts = await listUserMetaT5Accounts(req.user!.id);
     res.json({ ok: true, broker: buildBrokerMetadata(), accounts });
+  } catch (err) {
+    sendMetaT5Error(res, err);
+  }
+});
+
+router.post('/integrations/metat5/accounts/demo/ensure', requireAuth, requireDb, async (req: AuthRequest, res: Response) => {
+  try {
+    const { account, created } = await ensureDemoMetaT5Account(req.user!.id, {
+      seedDefaultBalance: true,
+    });
+    res.status(created ? 201 : 200).json({
+      ok: true,
+      created,
+      broker: getBrokerIdentityForAccount(true),
+      account,
+    });
   } catch (err) {
     sendMetaT5Error(res, err);
   }
@@ -443,9 +465,15 @@ router.post('/integrations/metat5/sso/tickets', requireAuth, requireDb, async (r
       userAgent: String(req.get('user-agent') || '').slice(0, 250),
     });
 
+    const brokerIdentity = getBrokerIdentityForAccount(result.account.isVirtual);
     res.status(201).json({
       ok: true,
-      broker: getBrokerIdentityForAccount(result.account.isVirtual),
+      broker: brokerIdentity,
+      metat5AccountRef: result.account.metat5AccountRef,
+      accountMode: result.account.accountMode,
+      server: brokerIdentity.server,
+      region: brokerIdentity.region,
+      brokerName: brokerIdentity.brokerName,
       ticketId: result.ticketId,
       launchUrl: result.launchUrl,
       expiresAt: result.expiresAt,
@@ -1327,6 +1355,7 @@ router.get(
         symbols.map(async (sym) => {
           try {
             const spec = await getBrokerInstrument(sym);
+            derivWs.ensureSymbolSubscribed(spec.symbol).catch(() => {});
             quotes[spec.symbol] = await getValidatedBrokerQuote(spec, { fetchIfMissing: true });
           } catch (err) {
             if (err instanceof MetaT5Error) {

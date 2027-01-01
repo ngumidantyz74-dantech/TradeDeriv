@@ -1014,6 +1014,155 @@ async function main() {
       assert.equal(expiredClose.errCode, 'INVALID_STREAM_TOKEN');
     });
 
+    await test('25. Demo auto-provisioning (10000 USD) + SSO handoff, Deriv Volatility/Forex specs, and live R_75 floating/realized PnL cycle', async () => {
+      const { signUserToken } = await import('../server/middleware/auth.ts');
+      const { evaluateBrokerRiskAndTriggers } = await import('../server/metat5/broker-engine.ts');
+
+      const demoUser = await queryOne<{ id: number; email: string; role: string }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id)
+         VALUES ('demo.e2e@example.com', $1, 'Demo E2E Trader', 'user', 'active', TRUE, 10000.00, $2, $3, 'CR900099', 'VRTC900099')
+         RETURNING id, email, role`,
+        [
+          argonHash,
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+          JSON.stringify({ main_usd: 10000, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        ]
+      );
+      assert(demoUser);
+      const demoJwt = signUserToken(demoUser);
+
+      // (a) Idempotent Demo provisioning via user endpoint
+      const ensure1 = await fetch(`${baseUrl}/api/integrations/metat5/accounts/demo/ensure`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${demoJwt}` },
+      });
+      const ensure1Json: any = await ensure1.json();
+      assert.equal(ensure1.status, 201, JSON.stringify(ensure1Json));
+      assert.equal(ensure1Json.created, true);
+      assert.equal(ensure1Json.account.accountMode, 'demo');
+      assert.equal(ensure1Json.account.server, 'Deriv-Demo');
+      assert.equal(ensure1Json.account.region, 'SVG');
+      assert.equal(ensure1Json.account.brokerName, 'DERIV SVG LLC');
+      assert.equal(ensure1Json.account.balance, 10000);
+      assert.match(ensure1Json.account.metat5AccountRef, /^MT5A_[A-F0-9]{12,32}$/);
+      const demoRef: string = ensure1Json.account.metat5AccountRef;
+
+      // Second call is idempotent (does not duplicate or reset)
+      const ensure2 = await fetch(`${baseUrl}/api/integrations/metat5/accounts/demo/ensure`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${demoJwt}` },
+      });
+      const ensure2Json: any = await ensure2.json();
+      assert.equal(ensure2.status, 200);
+      assert.equal(ensure2Json.created, false);
+      assert.equal(ensure2Json.account.metat5AccountRef, demoRef);
+      assert.equal(ensure2Json.account.balance, 10000);
+
+      // Demo SSO mint + redeem round-trip with mode/server hints in launch URL hash
+      const ssoMint = await fetch(`${baseUrl}/api/integrations/metat5/sso/tickets`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${demoJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountRef: demoRef, environment: 'demo', accountMode: 'demo' }),
+      });
+      const ssoMintJson: any = await ssoMint.json();
+      assert.equal(ssoMint.status, 201, JSON.stringify(ssoMintJson));
+      assert.equal(ssoMintJson.metat5AccountRef, demoRef);
+      assert.equal(ssoMintJson.server, 'Deriv-Demo');
+      assert.equal(ssoMintJson.accountMode, 'demo');
+      const launchHash = new URLSearchParams(new URL(ssoMintJson.launchUrl).hash.replace(/^#/, ''));
+      assert.equal(launchHash.get('account'), demoRef);
+      assert.equal(launchHash.get('mode'), 'demo');
+      assert.equal(launchHash.get('server'), 'Deriv-Demo');
+      const demoTicket = launchHash.get('ticket');
+      assert(demoTicket);
+
+      const ssoRedeem = await signedFetch('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: demoTicket,
+        accountRef: demoRef,
+      });
+      assert.equal(ssoRedeem.status, 200, JSON.stringify(ssoRedeem.json));
+      assert.equal(ssoRedeem.json.selectedAccount.metat5AccountRef, demoRef);
+      assert.equal(ssoRedeem.json.selectedAccount.balance, 10000);
+      assert.ok(ssoRedeem.json.accounts.some((a: any) => a.metat5AccountRef === demoRef && a.server === 'Deriv-Demo'));
+
+      // (b) Verify official Deriv Volatility & Forex catalog + canonical MT5 snake_case specs
+      const catalogRes = await signedFetch('GET', '/api/integrations/metat5/instruments');
+      assert.equal(catalogRes.status, 200);
+      const bySymbol = new Map<string, any>(catalogRes.json.instruments.map((i: any) => [i.symbol, i]));
+      for (const requiredSym of [
+        'R_10', '1HZ10V', 'R_25', '1HZ25V', 'R_50', '1HZ50V', 'R_75', '1HZ75V', 'R_100', '1HZ100V',
+        'BOOM1000', 'CRASH1000', 'stpRNG', 'JD75', 'frxEURUSD', 'frxGBPUSD', 'frxUSDJPY', 'frxXAUUSD',
+      ]) {
+        const spec = bySymbol.get(requiredSym);
+        assert.ok(spec, `Missing required instrument ${requiredSym}`);
+        for (const field of ['digits', 'tick_size', 'tick_value', 'contract_size', 'spread', 'stops_level', 'min_volume', 'max_volume', 'volume_step', 'margin_rate', 'trade_mode']) {
+          assert.ok(spec[field] !== undefined, `Missing ${field} on ${requiredSym}`);
+        }
+        assert.equal(spec.trade_mode, 'full');
+      }
+
+      // (c) Open R_75 BUY 1.0 lot at live Bid/Ask, move tick, verify floating PnL/equity/freeMargin + WS event, then close
+      quotes['R_75'] = { bid: 10000.0, ask: 10012.4, receivedAtMs: Date.now() };
+      const openOrder = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${demoRef}/orders`,
+        { symbol: 'R_75', orderType: 'MARKET', side: 'BUY', volume: 1.0 },
+        { 'Idempotency-Key': `demo-r75-open-${crypto.randomBytes(6).toString('hex')}` }
+      );
+      assert.equal(openOrder.status, 201, JSON.stringify(openOrder.json));
+      const posUid: string = openOrder.json.position.positionUid;
+      assert.equal(openOrder.json.position.openPrice, 10012.4);
+
+      // Move R_75 tick up by +50.00 -> Bid 10050.00 (BUY marks against Bid -> +37.60 floating PnL)
+      quotes['R_75'] = { bid: 10050.0, ask: 10062.4, receivedAtMs: Date.now() };
+      await evaluateBrokerRiskAndTriggers(demoRef);
+
+      const snapLive = await signedFetch('GET', `/api/integrations/metat5/accounts/${demoRef}/snapshot`);
+      assert.equal(snapLive.status, 200, JSON.stringify(snapLive.json));
+      assert.equal(snapLive.json.account.balance, 10000);
+      assert.equal(snapLive.json.account.floatingPnl, 37.6);
+      assert.equal(snapLive.json.account.unrealizedPnl, 37.6);
+      assert.equal(snapLive.json.account.equity, 10037.6);
+      assert.equal(snapLive.json.account.marginUsed, openOrder.json.position.marginRequired);
+      assert.equal(
+        snapLive.json.account.freeMargin,
+        Number((10037.6 - openOrder.json.position.marginRequired).toFixed(2))
+      );
+      assert.ok(snapLive.json.account.marginLevel > 100);
+
+      const eqEvent = await queryOne<{ event_type: string }>(
+        `SELECT event_type FROM metat5_broker_events WHERE metat5_account_ref = $1 AND event_type = 'account.equity_updated' ORDER BY event_seq DESC LIMIT 1`,
+        [demoRef]
+      );
+      assert.equal(eqEvent?.event_type, 'account.equity_updated');
+
+      // Close R_75 position at Bid 10050.00 -> realized PnL +37.60 persisted & balance 10037.60
+      const closeRes = await signedFetch(
+        'POST',
+        `/api/integrations/metat5/accounts/${demoRef}/positions/${posUid}/close`,
+        { volume: 1.0 },
+        { 'Idempotency-Key': `demo-r75-close-${crypto.randomBytes(6).toString('hex')}` }
+      );
+      assert.equal(closeRes.status, 200, JSON.stringify(closeRes.json));
+      assert.equal(closeRes.json.deal.grossPnl, 37.6);
+      assert.equal(closeRes.json.deal.netPnl, 37.6);
+      assert.equal(closeRes.json.account.balance, 10037.6);
+      assert.equal(closeRes.json.account.equity, 10037.6);
+      assert.equal(closeRes.json.account.marginUsed, 0);
+      assert.equal(closeRes.json.position.status, 'closed');
+      assert.equal(closeRes.json.position.realizedPnl, 37.6);
+
+      // Verify full ledger reconciliation stays at exact 0.00 drift
+      const recRes = await signedFetch('POST', `/api/integrations/metat5/accounts/${demoRef}/reconcile`, {
+        reportedBalance: 10037.6,
+        reportedReservedMargin: 0,
+        reportedEquity: 10037.6,
+      });
+      assert.equal(recRes.status, 200, JSON.stringify(recRes.json));
+      assert.equal(recRes.json.driftAmount, 0);
+      assert.equal(recRes.json.ledgerDriftAmount, 0);
+    });
+
     // Print concise summary of table row counts for confidence
     const counts = await query<{ tbl: string; cnt: string | number }>(`
       SELECT 'metat5_instruments' AS tbl, COUNT(*) AS cnt FROM metat5_instruments

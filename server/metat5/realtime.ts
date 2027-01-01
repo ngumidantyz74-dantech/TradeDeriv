@@ -8,6 +8,8 @@ import { derivWs, type TickData } from '../deriv-client.ts';
 import { bandwidthMonitor } from '../bandwidth-monitor.ts';
 import {
   brokerEventEmitter,
+  evaluateBrokerRiskAndTriggers,
+  hasActiveBrokerExposure,
   listBrokerEvents,
   type PersistedBrokerEvent,
 } from './broker-engine.ts';
@@ -391,21 +393,41 @@ export function createMetaT5BrokerWebSocketServer(): WebSocketServer {
   brokerEventEmitter.on('broker_event', onBrokerEventBound);
 
   // Fan out live public market quotes from derivWs to subscribed broker terminals
+  const lastRiskEvalBySymbol = new Map<string, number>();
+  let tickRiskEvalInFlight = false;
   unsubscribeTick = derivWs.onTick((tick: TickData) => {
     const room = symbolRooms.get(tick.symbol);
-    if (!room || room.size === 0) return;
-    const frame = {
-      type: 'quote',
-      symbol: tick.symbol,
-      bid: tick.bid,
-      ask: tick.ask,
-      quote: tick.quote,
-      epoch: tick.epoch,
-      pipSize: tick.pipSize,
-      source: tick.source || 'deriv_ws',
-    };
-    for (const sock of room) {
-      safeSend(sock, frame);
+    if (room && room.size > 0) {
+      const frame = {
+        type: 'quote',
+        symbol: tick.symbol,
+        bid: tick.bid,
+        ask: tick.ask,
+        quote: tick.quote,
+        epoch: tick.epoch,
+        pipSize: tick.pipSize,
+        source: tick.source || 'deriv_ws',
+      };
+      for (const sock of room) {
+        safeSend(sock, frame);
+      }
+    }
+    if (
+      accountRooms.size > 0 &&
+      hasActiveBrokerExposure(tick.symbol) &&
+      !tickRiskEvalInFlight
+    ) {
+      const nowMs = Date.now();
+      const prev = lastRiskEvalBySymbol.get(tick.symbol) || 0;
+      if (nowMs - prev >= 1500) {
+        lastRiskEvalBySymbol.set(tick.symbol, nowMs);
+        tickRiskEvalInFlight = true;
+        evaluateBrokerRiskAndTriggers()
+          .catch(() => {})
+          .finally(() => {
+            tickRiskEvalInFlight = false;
+          });
+      }
     }
   });
 
