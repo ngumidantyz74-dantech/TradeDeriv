@@ -1228,13 +1228,18 @@ export async function issueMetaT5SsoTicket(params: {
 
   return withTransaction(async (client) => {
     const userRes = await client.query<any>(
-      `SELECT id, email, full_name, status, locked_until, COALESCE(trading_suspended, FALSE) AS trading_suspended
+      `SELECT id, email, full_name, role, status, locked_until,
+              COALESCE(trading_suspended, FALSE) AS trading_suspended,
+              COALESCE(access_metat5, TRUE) AS access_metat5
        FROM users WHERE id = $1 FOR UPDATE`,
       [params.userId]
     );
     const user = userRes.rows[0];
     if (!user) {
       throw new MetaT5Error(404, 'USER_NOT_FOUND', 'User account not found.');
+    }
+    if (String(user.role || '').toLowerCase() !== 'owner' && user.access_metat5 === false) {
+      throw new MetaT5Error(403, 'METAT5_ACCESS_DISABLED', 'METAT5 terminal access is disabled for this account.');
     }
     assertUserCanTransact(user, 'sso');
 
@@ -3146,10 +3151,11 @@ export async function verifyMetaT5DirectLogin(params: {
   const postCommitEvents: PublishedBrokerEvent[] = [];
   const result = await withTransaction(async (client) => {
     const userRes = await client.query<any>(
-      `SELECT id, email, password_hash, full_name, country, status, locked_until,
+      `SELECT id, email, password_hash, full_name, country, role, status, locked_until,
               COALESCE(virtual_workspace_balance, 0) AS virtual_workspace_balance,
               COALESCE(email_verified, FALSE) AS email_verified,
-              COALESCE(trading_suspended, FALSE) AS trading_suspended
+              COALESCE(trading_suspended, FALSE) AS trading_suspended,
+              COALESCE(access_metat5, TRUE) AS access_metat5
        FROM users
        WHERE LOWER(TRIM(email)) = $1
        LIMIT 1
@@ -3256,6 +3262,18 @@ export async function verifyMetaT5DirectLogin(params: {
       throw err;
     }
     directLoginFailures.delete(email);
+
+    if (String(user.role || '').toLowerCase() !== 'owner' && user.access_metat5 === false) {
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: 'METAT5_ACCESS_DISABLED',
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: params.accountRef ?? null,
+        ipAddress: params.ipAddress,
+      });
+      throw new MetaT5Error(403, 'METAT5_ACCESS_DISABLED', 'METAT5 terminal access is disabled for this account.');
+    }
 
     // Transparently upgrade legacy bcrypt hashes to Argon2id without touching users.locked_until
     if (needsRehash) {

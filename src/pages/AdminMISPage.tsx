@@ -234,6 +234,9 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended' | 'trading_frozen'>('all');
+  const [userToolFilter, setUserToolFilter] = useState<'main_default' | 'all' | 'tradederiv' | 'quantum' | 'metat5'>('main_default');
+  const [allToolUsers, setAllToolUsers] = useState<any[] | null>(null);
+  const [busyToolToggle, setBusyToolToggle] = useState<string | null>(null);
   const [adjustTarget, setAdjustTarget] = useState<{
     user: any;
     accountMode: 'demo' | 'real';
@@ -2832,11 +2835,20 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {activeTab === 'users' && hasPerm('users.view') &&
             (() => {
               const q = hasPerm('users.search') ? userSearch.trim().toLowerCase() : '';
-              const filteredUsers = [...(overview?.users || [])]
+              const sourceUsers =
+                userToolFilter !== 'main_default' && allToolUsers
+                  ? allToolUsers
+                  : overview?.users || [];
+              const filteredUsers = [...sourceUsers]
                 .filter((u: any) => {
                   if (userStatusFilter === 'active' && u.status !== 'active') return false;
                   if (userStatusFilter === 'suspended' && u.status !== 'suspended') return false;
                   if (userStatusFilter === 'trading_frozen' && !u.trading_suspended) return false;
+                  const roleL = String(u.role || '').toLowerCase();
+                  if (userToolFilter === 'main_default' && String(u.user_origin || 'tradederiv') === 'quantum') return false;
+                  if (userToolFilter === 'tradederiv' && roleL !== 'owner' && u.access_tradederiv === false) return false;
+                  if (userToolFilter === 'quantum' && roleL !== 'owner' && u.access_quantum === false) return false;
+                  if (userToolFilter === 'metat5' && roleL !== 'owner' && u.access_metat5 === false) return false;
                   if (!q) return true;
                   return (
                     String(u.email || '').toLowerCase().includes(q) ||
@@ -2851,6 +2863,46 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                   const tb = new Date(b.last_login_at || b.updated_at || b.created_at || 0).getTime();
                   return tb - ta;
                 });
+
+              const loadAllToolUsers = async () => {
+                try {
+                  const res = await adminFetch<{ users: any[] }>('/api/admin/users?origin=all&limit=200');
+                  setAllToolUsers(Array.isArray(res.users) ? res.users : []);
+                } catch (err) {
+                  flash(err instanceof Error ? err.message : 'Failed to load tool access list', 'err');
+                }
+              };
+
+              const handleToggleUserToolAccess = async (
+                u: any,
+                field: 'access_tradederiv' | 'access_quantum' | 'access_metat5'
+              ) => {
+                const key = `${u.id}-${field}`;
+                setBusyToolToggle(key);
+                const currentVal = u[field] !== false;
+                const nextVal = !currentVal;
+                try {
+                  await adminFetch(`/api/admin/users/${u.id}/tool-access`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ [field]: nextVal }),
+                  });
+                  setAllToolUsers((prev) =>
+                    prev ? prev.map((row) => (row.id === u.id ? { ...row, [field]: nextVal } : row)) : prev
+                  );
+                  await loadAllAdminData();
+                  const label =
+                    field === 'access_tradederiv'
+                      ? 'Main TradeDeriv'
+                      : field === 'access_quantum'
+                        ? 'Quantum Analyser'
+                        : 'METAT5';
+                  flash(`${label} ${nextVal ? 'enabled' : 'disabled'} for ${u.email}`);
+                } catch (err) {
+                  flash(err instanceof Error ? err.message : 'Failed to update tool access', 'err');
+                } finally {
+                  setBusyToolToggle(null);
+                }
+              };
 
               const openAdjustModal = (u: any) =>
                 setAdjustTarget({
@@ -3247,6 +3299,24 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                         <option value="suspended">Suspended Only</option>
                         <option value="trading_frozen">Trading Frozen</option>
                       </select>
+                      <select
+                        value={userToolFilter}
+                        onChange={(e) => {
+                          const next = e.target.value as 'main_default' | 'all' | 'tradederiv' | 'quantum' | 'metat5';
+                          setUserToolFilter(next);
+                          if (next !== 'main_default' && isSuperAdmin) {
+                            void loadAllToolUsers();
+                          }
+                        }}
+                        className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-slate-900 dark:bg-[#0F131A] dark:border-[#262C3A] dark:text-white text-xs"
+                        title="Filter users by tool access across Main TradeDeriv, Quantum Analyser, and METAT5"
+                      >
+                        <option value="main_default">Main TradeDeriv List (Excl. QA-Only)</option>
+                        {isSuperAdmin && <option value="all">All Users (Incl. Quantum-Only)</option>}
+                        <option value="tradederiv">Tool Access: Main TradeDeriv</option>
+                        <option value="quantum">Tool Access: Quantum Analyser</option>
+                        <option value="metat5">Tool Access: METAT5</option>
+                      </select>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {hasPerm('users.edit') && (
@@ -3368,12 +3438,52 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
                                     </span>
                                   </span>
                                 )}
+                                {String(u.user_origin || 'tradederiv') === 'quantum' && (
+                                  <span className="inline-flex mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30 text-[9px] font-bold uppercase">
+                                    Quantum-Only Origin
+                                  </span>
+                                )}
                               </div>
                               <span className="inline-flex items-center gap-2 shrink-0 text-xs font-mono-num text-slate-500 dark:text-slate-400">
                                 <span>{formatLoginTime(u.last_login_at || u.updated_at || u.created_at)}</span>
                                 <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500" />
                               </span>
                             </button>
+                            <div className="pr-4 pl-1 flex items-center gap-1 shrink-0" title="Tool Access: Main TradeDeriv (TD), Quantum Analyser (QA), METAT5 (MT5)">
+                              {([
+                                { key: 'access_tradederiv' as const, label: 'TD', name: 'Main TradeDeriv' },
+                                { key: 'access_quantum' as const, label: 'QA', name: 'Quantum Analyser' },
+                                { key: 'access_metat5' as const, label: 'MT5', name: 'METAT5' },
+                              ]).map((tool) => {
+                                const isOwnerRow = roleNorm === 'owner';
+                                const isOn = isOwnerRow ? true : u[tool.key] !== false;
+                                const canToggle = isSuperAdmin && !isOwnerRow;
+                                return (
+                                  <button
+                                    key={tool.key}
+                                    type="button"
+                                    disabled={!canToggle || busyToolToggle === `${u.id}-${tool.key}`}
+                                    onClick={() => void handleToggleUserToolAccess(u, tool.key)}
+                                    title={
+                                      isOwnerRow
+                                        ? `Owner always has ${tool.name} access`
+                                        : canToggle
+                                          ? `Click to ${isOn ? 'disable' : 'enable'} ${tool.name} access`
+                                          : `${tool.name}: ${isOn ? 'Enabled' : 'Disabled'}`
+                                    }
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase transition-colors ${
+                                      canToggle ? 'cursor-pointer' : 'cursor-default'
+                                    } disabled:opacity-70 ${
+                                      isOn
+                                        ? 'bg-emerald-50 text-[#00A878] border-emerald-200 hover:bg-emerald-100 dark:bg-[#00A878]/15 dark:text-[#34D399] dark:border-[#00A878]/35'
+                                        : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200 line-through dark:bg-white/[0.04] dark:text-slate-500 dark:border-white/[0.08]'
+                                    }`}
+                                  >
+                                    {tool.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
                             </div>
                           );
                         })}

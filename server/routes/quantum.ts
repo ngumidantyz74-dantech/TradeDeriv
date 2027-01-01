@@ -275,6 +275,7 @@ router.post('/quantum/auth/login', requireCoreDb, async (req: AuthRequest, res) 
             COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
             COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
             COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+            COALESCE(access_quantum, TRUE) AS access_quantum,
             COALESCE(NULLIF(quantum_ui_theme, ''), 'obsidian') AS quantum_ui_theme,
             COALESCE(NULLIF(quantum_ui_alignment, ''), 'left') AS quantum_ui_alignment,
             COALESCE(NULLIF(quantum_ui_accent, ''), '#10B981') AS quantum_ui_accent,
@@ -318,6 +319,17 @@ router.post('/quantum/auth/login', requireCoreDb, async (req: AuthRequest, res) 
       [cleanEmail, ip, 'account_locked']
     );
     res.status(403).json({ error: 'Account is temporarily locked by security controls.' });
+    return;
+  }
+  if (String(user.role || '').toLowerCase() !== 'owner' && user.access_quantum === false) {
+    await execute(
+      'INSERT INTO quantum_login_attempts (email, ip_address, success, reason) VALUES ($1, $2, FALSE, $3)',
+      [cleanEmail, ip, 'quantum_access_disabled']
+    );
+    res.status(403).json({
+      error: 'Quantum Analyser access is disabled for this account. Contact the administrator.',
+      code: 'QUANTUM_ACCESS_DISABLED',
+    });
     return;
   }
   if (String(user.role || '').toLowerCase() !== 'owner' && String(user.quantum_status || 'active').toLowerCase() === 'suspended') {

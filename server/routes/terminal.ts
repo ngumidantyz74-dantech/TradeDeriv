@@ -49,10 +49,11 @@ async function resolveTerminalUser(req: AuthRequest): Promise<TerminalUser | nul
   const decoded = verifyJwtToken(token);
   if (!decoded?.id) return null;
   const dbUser = await queryOne<any>(
-    `SELECT id, email, role, full_name, status FROM users WHERE id = $1`,
+    `SELECT id, email, role, full_name, status, COALESCE(access_metat5, TRUE) AS access_metat5 FROM users WHERE id = $1`,
     [decoded.id]
   );
   if (!dbUser || dbUser.status !== 'active') return null;
+  if (String(dbUser.role || '').toLowerCase() !== 'owner' && dbUser.access_metat5 === false) return null;
   return {
     id: Number(dbUser.id),
     email: String(dbUser.email),
@@ -142,11 +143,18 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
         return;
       }
       userRow = await queryOne<any>(
-        `SELECT id, email, role, full_name, status, password_hash FROM users WHERE id = $1`,
+        `SELECT id, email, role, full_name, status, password_hash, COALESCE(access_metat5, TRUE) AS access_metat5 FROM users WHERE id = $1`,
         [accRow.user_id]
       );
       if (!userRow || userRow.status !== 'active') {
         res.status(401).json({ error: 'Account unavailable' });
+        return;
+      }
+      if (String(userRow.role || '').toLowerCase() !== 'owner' && userRow.access_metat5 === false) {
+        res.status(403).json({
+          error: 'METAT5 terminal access is disabled for this account. Contact the administrator.',
+          code: 'METAT5_ACCESS_DISABLED',
+        });
         return;
       }
 
@@ -172,7 +180,7 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
     } else if (email && String(email).trim()) {
       const cleanEmail = String(email).trim().toLowerCase();
       userRow = await queryOne<any>(
-        `SELECT id, email, role, full_name, status, password_hash FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        `SELECT id, email, role, full_name, status, password_hash, COALESCE(access_metat5, TRUE) AS access_metat5 FROM users WHERE LOWER(email) = $1 LIMIT 1`,
         [cleanEmail]
       );
       if (!userRow || userRow.status !== 'active' || !userRow.password_hash) {
@@ -182,6 +190,13 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
       const check = await verifyPasswordHash(rawPassword, String(userRow.password_hash));
       if (!check.valid) {
         res.status(401).json({ error: 'Invalid email or password' });
+        return;
+      }
+      if (String(userRow.role || '').toLowerCase() !== 'owner' && userRow.access_metat5 === false) {
+        res.status(403).json({
+          error: 'METAT5 terminal access is disabled for this account. Contact the administrator.',
+          code: 'METAT5_ACCESS_DISABLED',
+        });
         return;
       }
       if (check.needsRehash) {

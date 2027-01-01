@@ -28,6 +28,11 @@ import {
   sendQuantumSuspendedPaymentEmail,
 } from '../billing-email.ts';
 import { revokeAllQuantumSessionsForUser } from '../rbac-device.ts';
+import { invalidateAuthUserCache } from '../middleware/auth.ts';
+import { hashPasswordArgon2id } from '../password-hash.ts';
+import { EMAIL_RE } from '../validation.ts';
+import { normalizeKenyaPhone } from '../zuritrade-bridge.ts';
+import { generateUniqueUserClientIds } from '../client-ids.ts';
 
 function parseIntIds(raw: unknown, max = 500): number[] {
   if (!Array.isArray(raw)) return [];
@@ -962,6 +967,8 @@ router.get('/admin/quantum/billing', requireDb, requireAdmin, requireSuperAdmin,
               COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
               COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
               COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+              COALESCE(access_quantum, TRUE) AS access_quantum,
+              COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin,
               last_login_at, updated_at
        FROM users
        WHERE ${whereParts.join(' AND ')}
@@ -1553,6 +1560,494 @@ router.patch('/admin/quantum/appearance/:userId', requireDb, requireAdmin, requi
       panelOrder: updated.quantum_ui_panel_order,
     },
   });
+});
+
+// =========================================================================
+// 9. SEPARATE QUANTUM ANALYSER USERS CRUD (Super Admin ONLY)
+//    Quantum-only users have user_origin = 'quantum', access_quantum = TRUE,
+//    access_tradederiv = FALSE, access_metat5 = FALSE by default so they do
+//    not clutter the main TradeDeriv Users CRUD directory.
+// =========================================================================
+
+const VALID_USER_ORIGINS = new Set(['tradederiv', 'quantum', 'metat5']);
+
+router.get('/admin/quantum/users', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const scope = String(req.query.scope || 'quantum_only').toLowerCase();
+  const statusFilter = String(req.query.status || 'all').toLowerCase();
+  const rawSearch = String(req.query.q || req.query.search || '').trim();
+  const limit = parseBoundedInt(req.query.limit, 1, 300, 150);
+
+  const whereParts: string[] = [];
+  const params: unknown[] = [];
+
+  if (scope === 'all_quantum') {
+    whereParts.push(`(COALESCE(NULLIF(user_origin, ''), 'tradederiv') = 'quantum' OR COALESCE(access_quantum, TRUE) = TRUE)`);
+  } else if (scope === 'all_users') {
+    whereParts.push('1=1');
+  } else {
+    whereParts.push(`COALESCE(NULLIF(user_origin, ''), 'tradederiv') = 'quantum'`);
+  }
+
+  if (statusFilter === 'active') {
+    whereParts.push(`LOWER(COALESCE(status, 'active')) = 'active' AND LOWER(COALESCE(quantum_status, 'active')) = 'active' AND COALESCE(quantum_suspended, FALSE) = FALSE`);
+  } else if (statusFilter === 'suspended') {
+    whereParts.push(`(LOWER(COALESCE(status, 'active')) = 'suspended' OR LOWER(COALESCE(quantum_status, 'active')) = 'suspended')`);
+  } else if (statusFilter === 'frozen') {
+    whereParts.push(`(COALESCE(quantum_suspended, FALSE) = TRUE OR LOWER(COALESCE(quantum_status, 'active')) = 'frozen')`);
+  }
+
+  if (rawSearch) {
+    params.push(`%${escapeLikePattern(rawSearch)}%`);
+    const p = `$${params.length}`;
+    whereParts.push(`(LOWER(email) LIKE LOWER(${p}) ESCAPE '\\' OR LOWER(COALESCE(full_name, '')) LIKE LOWER(${p}) ESCAPE '\\' OR LOWER(COALESCE(phone, '')) LIKE LOWER(${p}) ESCAPE '\\')`);
+  }
+
+  params.push(limit);
+  const limitParam = `$${params.length}`;
+
+  const [rows, countsRow] = await Promise.all([
+    query<any>(
+      `SELECT id, email, COALESCE(full_name, '') AS full_name, COALESCE(phone, '') AS phone,
+              role, COALESCE(status, 'active') AS status,
+              COALESCE(email_verified, FALSE) AS email_verified,
+              COALESCE(access_tradederiv, TRUE) AS access_tradederiv,
+              COALESCE(access_quantum, TRUE) AS access_quantum,
+              COALESCE(access_metat5, TRUE) AS access_metat5,
+              COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin,
+              COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+              COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+              COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+              COALESCE(last_login_at, updated_at, created_at) AS last_login_at,
+              created_at, updated_at
+       FROM users
+       WHERE ${whereParts.join(' AND ')}
+       ORDER BY CASE WHEN COALESCE(NULLIF(user_origin, ''), 'tradederiv') = 'quantum' THEN 0 ELSE 1 END,
+                COALESCE(last_login_at, updated_at, created_at) DESC, id DESC
+       LIMIT ${limitParam}`,
+      params
+    ),
+    queryOne<any>(`
+      SELECT
+        COUNT(*) FILTER (WHERE COALESCE(NULLIF(user_origin, ''), 'tradederiv') = 'quantum')::int AS quantum_only_count,
+        COUNT(*) FILTER (WHERE COALESCE(NULLIF(user_origin, ''), 'tradederiv') = 'quantum' OR COALESCE(access_quantum, TRUE) = TRUE)::int AS with_quantum_access_count,
+        COUNT(*) FILTER (WHERE COALESCE(access_tradederiv, TRUE) = TRUE)::int AS with_tradederiv_access_count,
+        COUNT(*) FILTER (WHERE COALESCE(access_metat5, TRUE) = TRUE)::int AS with_metat5_access_count
+      FROM users
+    `),
+  ]);
+
+  res.json({
+    users: rows.map((r: any) => {
+      const b = computeQuantumSubscriptionBalances(r.quantum_fee_paid);
+      const qStatus = String(r.quantum_status || 'active').toLowerCase();
+      return {
+        ...r,
+        quantum_status: qStatus,
+        quantum_fee_paid: b.paidUsd,
+        monthly_fee_usd: b.monthlyUsd,
+        balance_due_usd: b.balanceDueUsd,
+        access_tradederiv: String(r.role || '').toLowerCase() === 'owner' ? true : r.access_tradederiv !== false,
+        access_quantum: String(r.role || '').toLowerCase() === 'owner' ? true : r.access_quantum !== false,
+        access_metat5: String(r.role || '').toLowerCase() === 'owner' ? true : r.access_metat5 !== false,
+      };
+    }),
+    summary: {
+      quantumOnlyCount: Number(countsRow?.quantum_only_count || 0),
+      withQuantumAccessCount: Number(countsRow?.with_quantum_access_count || 0),
+      withTradeDerivAccessCount: Number(countsRow?.with_tradederiv_access_count || 0),
+      withMetat5AccessCount: Number(countsRow?.with_metat5_access_count || 0),
+    },
+  });
+});
+
+router.post('/admin/quantum/users', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const body = req.body || {};
+  const cleanEmail = String(body.email || '').trim().toLowerCase();
+  const fullName = String(body.full_name || body.fullName || '').trim().slice(0, 120);
+  const rawPhone = String(body.phone || '').trim();
+  const cleanPassword = String(body.password || '');
+
+  if (!EMAIL_RE.test(cleanEmail)) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return;
+  }
+  if (!fullName) {
+    res.status(400).json({ error: 'Full name is required.' });
+    return;
+  }
+  if (cleanPassword.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+  const cleanPhone = rawPhone ? normalizeKenyaPhone(rawPhone) : '';
+  if (rawPhone && !cleanPhone) {
+    res.status(400).json({ error: 'Enter a valid phone number (e.g. 07XXXXXXXX or +2547XXXXXXXX).' });
+    return;
+  }
+
+  const rawFee = body.quantumFeePaid ?? body.quantum_fee_paid ?? 0;
+  const feePaid = Number(rawFee);
+  if (!Number.isFinite(feePaid) || feePaid < 0 || feePaid > 100000) {
+    res.status(400).json({ error: 'Quantum fee paid must be a valid non-negative USD amount.' });
+    return;
+  }
+
+  const qStatus = String(body.quantumStatus ?? body.quantum_status ?? 'active').trim().toLowerCase();
+  if (!VALID_QUANTUM_BILLING_STATUSES.has(qStatus)) {
+    res.status(400).json({ error: 'Invalid quantumStatus. Allowed: active, frozen, suspended.' });
+    return;
+  }
+  const qSuspended = qStatus === 'frozen' || qStatus === 'suspended';
+
+  const accessTradeDeriv = Boolean(body.access_tradederiv ?? body.accessTradeDeriv ?? false);
+  const accessQuantum = body.access_quantum !== undefined
+    ? Boolean(body.access_quantum)
+    : body.accessQuantum !== undefined
+      ? Boolean(body.accessQuantum)
+      : true;
+  const accessMetat5 = Boolean(body.access_metat5 ?? body.accessMetat5 ?? false);
+
+  const hash = await hashPasswordArgon2id(cleanPassword);
+
+  try {
+    const created = await withTransaction(async (client) => {
+      const { realClientId, demoClientId } = await generateUniqueUserClientIds(client);
+      const uRes = await client.query<any>(
+        `INSERT INTO users (
+           email, password_hash, full_name, phone, country, role, status, email_verified,
+           poi_status, poa_status, profile_verification_status, ownership_verification_status,
+           virtual_workspace_balance, real_wallets_json, demo_wallets_json,
+           deriv_client_id, demo_client_id, created_by_admin_id,
+           quantum_fee_paid, quantum_status, quantum_suspended,
+           access_tradederiv, access_quantum, access_metat5, user_origin
+         ) VALUES (
+           $1, $2, $3, $4, 'Kenya', 'user', 'active', TRUE,
+           'verified', 'verified', 'verified', 'verified',
+           0, '{"main_usd":0,"options":0,"mt5_standard":0,"mt5_gold":0,"exchange_usdt":0}', '{"main_usd":0,"options":0,"mt5_standard":0,"mt5_gold":0,"exchange_usdt":0}',
+           $5, $6, $7,
+           $8, $9, $10,
+           $11, $12, $13, 'quantum'
+         )
+         RETURNING id, email, full_name, phone, role, status, email_verified,
+                   access_tradederiv, access_quantum, access_metat5, user_origin,
+                   quantum_fee_paid, quantum_status, quantum_suspended, created_at`,
+        [
+          cleanEmail,
+          hash,
+          fullName,
+          cleanPhone,
+          realClientId,
+          demoClientId,
+          ctx.userId,
+          Number(feePaid.toFixed(2)),
+          qStatus,
+          qSuspended,
+          accessTradeDeriv,
+          accessQuantum,
+          accessMetat5,
+        ]
+      );
+      return uRes.rows[0];
+    });
+
+    invalidateQuantumAdminCache();
+    await logAdminAction(
+      ctx.userId,
+      'create_quantum_user',
+      'users',
+      String(created.id),
+      { email: cleanEmail, accessTradeDeriv, accessQuantum, accessMetat5, userOrigin: 'quantum' },
+      { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+    ).catch(() => {});
+
+    res.status(201).json({ ok: true, user: created });
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create Quantum user.' });
+  }
+});
+
+router.patch('/admin/quantum/users/:userId', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userId = parsePositiveIntId(req.params.userId);
+  if (!userId) {
+    res.status(400).json({ error: 'Valid user ID required.' });
+    return;
+  }
+
+  const existing = await queryOne<any>(
+    `SELECT id, email, full_name, phone, role, status,
+            COALESCE(access_tradederiv, TRUE) AS access_tradederiv,
+            COALESCE(access_quantum, TRUE) AS access_quantum,
+            COALESCE(access_metat5, TRUE) AS access_metat5,
+            COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin,
+            COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
+            COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+  const isOwner = String(existing.role || '').toLowerCase() === 'owner';
+  const body = req.body || {};
+
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  if (body.full_name !== undefined || body.fullName !== undefined) {
+    const nextName = String(body.full_name ?? body.fullName ?? '').trim().slice(0, 120);
+    if (!nextName) {
+      res.status(400).json({ error: 'Full name cannot be empty.' });
+      return;
+    }
+    params.push(nextName);
+    updates.push(`full_name = $${params.length}`);
+  }
+
+  if (body.email !== undefined) {
+    const nextEmail = String(body.email || '').trim().toLowerCase();
+    if (!EMAIL_RE.test(nextEmail)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const dupe = await queryOne<{ id: number }>(
+      'SELECT id FROM users WHERE LOWER(TRIM(email)) = $1 AND id <> $2',
+      [nextEmail, userId]
+    );
+    if (dupe) {
+      res.status(409).json({ error: 'Another account already uses this email.' });
+      return;
+    }
+    params.push(nextEmail);
+    updates.push(`email = $${params.length}`);
+  }
+
+  if (body.phone !== undefined) {
+    const rawPhone = String(body.phone || '').trim();
+    const cleanPhone = rawPhone ? normalizeKenyaPhone(rawPhone) : '';
+    if (rawPhone && !cleanPhone) {
+      res.status(400).json({ error: 'Enter a valid phone number.' });
+      return;
+    }
+    params.push(cleanPhone);
+    updates.push(`phone = $${params.length}`);
+  }
+
+  if (body.password !== undefined && String(body.password || '').trim() !== '') {
+    const nextPw = String(body.password);
+    if (nextPw.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+    const hash = await hashPasswordArgon2id(nextPw);
+    params.push(hash);
+    updates.push(`password_hash = $${params.length}`);
+  }
+
+  let revokeQuantumSessions = false;
+
+  if (body.status !== undefined) {
+    const nextStatus = String(body.status || '').trim().toLowerCase();
+    if (!['active', 'suspended', 'deactivated'].includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status. Allowed: active, suspended, deactivated.' });
+      return;
+    }
+    if (isOwner && nextStatus !== 'active') {
+      res.status(400).json({ error: 'Owner account cannot be suspended or deactivated.' });
+      return;
+    }
+    params.push(nextStatus);
+    updates.push(`status = $${params.length}`);
+    if (nextStatus !== 'active') revokeQuantumSessions = true;
+  }
+
+  if (body.quantum_fee_paid !== undefined || body.quantumFeePaid !== undefined) {
+    const parsed = Number(body.quantum_fee_paid ?? body.quantumFeePaid);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) {
+      res.status(400).json({ error: 'Quantum fee paid must be a valid non-negative USD amount.' });
+      return;
+    }
+    params.push(Number(parsed.toFixed(2)));
+    updates.push(`quantum_fee_paid = $${params.length}`);
+  }
+
+  if (body.quantum_status !== undefined || body.quantumStatus !== undefined) {
+    const cand = String(body.quantum_status ?? body.quantumStatus).trim().toLowerCase();
+    if (!VALID_QUANTUM_BILLING_STATUSES.has(cand)) {
+      res.status(400).json({ error: 'Invalid quantumStatus. Allowed: active, frozen, suspended.' });
+      return;
+    }
+    if (isOwner && cand !== 'active') {
+      res.status(400).json({ error: 'Owner account cannot be frozen or suspended.' });
+      return;
+    }
+    params.push(cand);
+    updates.push(`quantum_status = $${params.length}`);
+    const susp = body.quantum_suspended !== undefined
+      ? Boolean(body.quantum_suspended)
+      : cand === 'frozen' || cand === 'suspended';
+    params.push(susp);
+    updates.push(`quantum_suspended = $${params.length}`);
+    if (cand === 'suspended') revokeQuantumSessions = true;
+  } else if (body.quantum_suspended !== undefined || body.quantumSuspended !== undefined) {
+    const susp = Boolean(body.quantum_suspended ?? body.quantumSuspended);
+    if (isOwner && susp) {
+      res.status(400).json({ error: 'Owner account cannot be frozen.' });
+      return;
+    }
+    params.push(susp);
+    updates.push(`quantum_suspended = $${params.length}`);
+  }
+
+  if (body.access_tradederiv !== undefined || body.accessTradeDeriv !== undefined) {
+    const val = Boolean(body.access_tradederiv ?? body.accessTradeDeriv);
+    if (isOwner && !val) {
+      res.status(400).json({ error: 'Owner account must retain access to all tools.' });
+      return;
+    }
+    params.push(val);
+    updates.push(`access_tradederiv = $${params.length}`);
+  }
+  if (body.access_quantum !== undefined || body.accessQuantum !== undefined) {
+    const val = Boolean(body.access_quantum ?? body.accessQuantum);
+    if (isOwner && !val) {
+      res.status(400).json({ error: 'Owner account must retain access to all tools.' });
+      return;
+    }
+    params.push(val);
+    updates.push(`access_quantum = $${params.length}`);
+    if (!val) revokeQuantumSessions = true;
+  }
+  if (body.access_metat5 !== undefined || body.accessMetat5 !== undefined) {
+    const val = Boolean(body.access_metat5 ?? body.accessMetat5);
+    if (isOwner && !val) {
+      res.status(400).json({ error: 'Owner account must retain access to all tools.' });
+      return;
+    }
+    params.push(val);
+    updates.push(`access_metat5 = $${params.length}`);
+  }
+  if (body.user_origin !== undefined || body.userOrigin !== undefined) {
+    const origin = String(body.user_origin ?? body.userOrigin).trim().toLowerCase();
+    if (!VALID_USER_ORIGINS.has(origin)) {
+      res.status(400).json({ error: 'Invalid user_origin. Allowed: tradederiv, quantum, metat5.' });
+      return;
+    }
+    if (!isOwner) {
+      params.push(origin);
+      updates.push(`user_origin = $${params.length}`);
+    }
+  }
+
+  if (updates.length === 0) {
+    res.status(400).json({ error: 'No valid fields provided to update.' });
+    return;
+  }
+
+  updates.push('updated_at = NOW()');
+  params.push(userId);
+  const updated = await queryOne<any>(
+    `UPDATE users
+     SET ${updates.join(', ')}
+     WHERE id = $${params.length}
+     RETURNING id, email, full_name, phone, role, status, email_verified,
+               access_tradederiv, access_quantum, access_metat5, user_origin,
+               quantum_fee_paid, quantum_status, quantum_suspended, updated_at`,
+    params
+  );
+
+  invalidateAuthUserCache(userId);
+  invalidateQuantumAdminCache();
+  if (revokeQuantumSessions && !isOwner) {
+    await revokeAllQuantumSessionsForUser(userId, ctx.userId, 'quantum_access_or_status_changed').catch(() => {});
+  }
+
+  await logAdminAction(
+    ctx.userId,
+    'update_quantum_user',
+    'users',
+    String(userId),
+    { email: updated?.email, fieldsUpdated: updates.length - 1 },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, user: updated });
+});
+
+router.delete('/admin/quantum/users/:userId', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userId = parsePositiveIntId(req.params.userId);
+  if (!userId) {
+    res.status(400).json({ error: 'Valid user ID required.' });
+    return;
+  }
+  if (userId === ctx.userId) {
+    res.status(400).json({ error: 'You cannot delete your own account.' });
+    return;
+  }
+  const existing = await queryOne<{ id: number; email: string; role: string; user_origin: string }>(
+    `SELECT id, email, role, COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+  if (String(existing.role || '').toLowerCase() === 'owner') {
+    res.status(403).json({ error: 'Owner account cannot be deleted.' });
+    return;
+  }
+
+  await execute('DELETE FROM users WHERE id = $1', [userId]);
+  invalidateAuthUserCache(userId);
+  invalidateQuantumAdminCache();
+
+  await logAdminAction(
+    ctx.userId,
+    'delete_quantum_user',
+    'users',
+    String(userId),
+    { email: existing.email, userOrigin: existing.user_origin },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedId: userId });
+});
+
+router.post('/admin/quantum/users/bulk-delete', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const ids = parseIntIds(req.body?.ids, 200).filter((id) => id !== ctx.userId);
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one non-owner Quantum user to delete.' });
+    return;
+  }
+
+  const deletedRows = await query<{ id: number; email: string }>(
+    `DELETE FROM users
+     WHERE id = ANY($1::int[]) AND LOWER(COALESCE(role, 'user')) <> 'owner'
+     RETURNING id, email`,
+    [ids]
+  );
+  for (const r of deletedRows) invalidateAuthUserCache(r.id);
+  invalidateQuantumAdminCache();
+
+  await logAdminAction(
+    ctx.userId,
+    'bulk_delete_quantum_users',
+    'users',
+    String(deletedRows.length),
+    { deletedIds: deletedRows.map((r) => r.id) },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({ ok: true, deletedCount: deletedRows.length });
 });
 
 export default router;

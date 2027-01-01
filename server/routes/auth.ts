@@ -57,7 +57,7 @@ router.use((_req, res, next) => {
   next();
 });
 
-const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at`;
+const USER_PUBLIC_COLS = `id, email, full_name, phone, country, role, status, COALESCE(trading_suspended, FALSE) as trading_suspended, COALESCE(access_tradederiv, TRUE) as access_tradederiv, COALESCE(access_quantum, TRUE) as access_quantum, COALESCE(access_metat5, TRUE) as access_metat5, COALESCE(NULLIF(user_origin, ''), 'tradederiv') as user_origin, COALESCE(subscription_fee_paid, 0) as subscription_fee_paid, locked_until, email_verified, COALESCE(NULLIF(poi_status, ''), 'verified') as poi_status, COALESCE(NULLIF(poa_status, ''), 'verified') as poa_status, COALESCE(NULLIF(profile_verification_status, ''), 'verified') as profile_verification_status, COALESCE(NULLIF(ownership_verification_status, ''), 'verified') as ownership_verification_status, preferred_currency, preferred_language, display_theme, virtual_workspace_balance, real_wallets_json, demo_wallets_json, exchange_balances_json, real_exchange_balances_json, deriv_nickname, deriv_client_id, demo_client_id, last_login_at, updated_at, created_at`;
 const USER_AUTH_COLS = `${USER_PUBLIC_COLS}, password_hash`;
 
 function parseWalletJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -78,6 +78,10 @@ export function formatPublicUser(u: any) {
     role: u.role,
     status: u.status,
     trading_suspended: Boolean(u.trading_suspended),
+    access_tradederiv: u.role === 'owner' ? true : u.access_tradederiv !== false,
+    access_quantum: u.role === 'owner' ? true : u.access_quantum !== false,
+    access_metat5: u.role === 'owner' ? true : u.access_metat5 !== false,
+    user_origin: String(u.user_origin || 'tradederiv'),
     email_verified: Boolean(u.email_verified),
     poi_status: String(u.poi_status || 'verified').toLowerCase(),
     poa_status: String(u.poa_status || 'verified').toLowerCase(),
@@ -524,6 +528,14 @@ router.post('/auth/login', requireCoreDb, async (req, res) => {
     }
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
       res.status(403).json({ error: 'Account is temporarily locked. Please try again later.' });
+      return;
+    }
+    if (String(user.role || '').toLowerCase() !== 'owner' && user.access_tradederiv === false) {
+      await logSecurityEvent(user.id, 'tradederiv_access_denied', req.ip).catch(() => {});
+      res.status(403).json({
+        error: 'Main TradeDeriv access is disabled for this account. Contact the administrator.',
+        code: 'TRADEDERIV_ACCESS_DISABLED',
+      });
       return;
     }
 

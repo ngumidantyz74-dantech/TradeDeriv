@@ -65,6 +65,7 @@ import {
   requireSuperAdmin,
   resolveVerifiedDevice,
   revokeAdminSessionByJti,
+  revokeAllQuantumSessionsForUser,
   revokeAllSessionsForAdmin,
   revokeSessionsForDevice,
   type PermissionKey,
@@ -627,7 +628,7 @@ router.post('/admin/bandwidth/reset', requireDb, requireAdmin, requireSuperAdmin
 router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashboard.view'), async (req: AuthRequest, res) => {
   const ctx = getAdminRequestContext(req)!;
   const kpiParams: unknown[] = [];
-  const kpiScopeWhere = buildScopedClientCondition(ctx, 'u', kpiParams);
+  const kpiScopeWhere = `(${buildScopedClientCondition(ctx, 'u', kpiParams)}) AND COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') <> 'quantum'`;
 
   const totalUsersRow = await queryOne<{ c: number }>(
     `SELECT COUNT(*)::int as c FROM users u WHERE ${kpiScopeWhere}`,
@@ -675,6 +676,10 @@ router.get('/admin/overview', requireDb, requireAdmin, requirePermission('dashbo
     ? await query(
         `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status,
                 COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
+                COALESCE(u.access_tradederiv, TRUE) as access_tradederiv,
+                COALESCE(u.access_quantum, TRUE) as access_quantum,
+                COALESCE(u.access_metat5, TRUE) as access_metat5,
+                COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') as user_origin,
                 CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(u.subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
                 u.email_verified, u.preferred_currency,
                 u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
@@ -1267,6 +1272,8 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
   const ctx = getAdminRequestContext(req)!;
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
+  const toolFilter = typeof req.query.tool === 'string' ? req.query.tool.trim().toLowerCase() : '';
+  const originFilter = typeof req.query.origin === 'string' ? req.query.origin.trim().toLowerCase() : '';
   const limit = parseBoundedInt(req.query.limit, 80, 1, 200);
   const offset = parseBoundedInt(req.query.offset, 0, 0, 100000);
 
@@ -1277,6 +1284,23 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
 
   const params: unknown[] = [];
   const where: string[] = [buildScopedClientCondition(ctx, 'u', params)];
+
+  // Keep Quantum-only users separated from main TradeDeriv list unless explicitly requested
+  if (originFilter === 'quantum') {
+    where.push(`COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') = 'quantum'`);
+  } else if (originFilter === 'tradederiv') {
+    where.push(`COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') <> 'quantum'`);
+  } else if (originFilter !== 'all' && toolFilter !== 'quantum') {
+    where.push(`COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') <> 'quantum'`);
+  }
+
+  if (toolFilter === 'tradederiv') {
+    where.push(`(LOWER(u.role) = 'owner' OR COALESCE(u.access_tradederiv, TRUE) = TRUE)`);
+  } else if (toolFilter === 'quantum') {
+    where.push(`(LOWER(u.role) = 'owner' OR COALESCE(u.access_quantum, TRUE) = TRUE)`);
+  } else if (toolFilter === 'metat5') {
+    where.push(`(LOWER(u.role) = 'owner' OR COALESCE(u.access_metat5, TRUE) = TRUE)`);
+  }
 
   if (q) {
     params.push(`%${q}%`);
@@ -1293,6 +1317,10 @@ router.get('/admin/users', requireDb, requireAdmin, requirePermission('users.vie
   const users = await query(
     `SELECT u.id, u.email, u.full_name, u.phone, u.country, u.role, u.status,
             COALESCE(u.trading_suspended, FALSE) as trading_suspended, u.locked_until,
+            COALESCE(u.access_tradederiv, TRUE) as access_tradederiv,
+            COALESCE(u.access_quantum, TRUE) as access_quantum,
+            COALESCE(u.access_metat5, TRUE) as access_metat5,
+            COALESCE(NULLIF(u.user_origin, ''), 'tradederiv') as user_origin,
             CASE WHEN ${ctx.isSuperAdmin ? 'TRUE' : 'FALSE'} THEN COALESCE(u.subscription_fee_paid, 0) ELSE NULL END as subscription_fee_paid,
             u.email_verified, u.preferred_currency,
             u.virtual_workspace_balance, u.demo_wallets_json, u.real_wallets_json,
@@ -1388,6 +1416,9 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
     assignedAdminId,
     originatingDeviceId,
     subscription_fee_paid,
+    access_tradederiv = true,
+    access_quantum = true,
+    access_metat5 = true,
   } = req.body || {};
   if (!ctx.isSuperAdmin && subscription_fee_paid !== undefined && String(subscription_fee_paid).trim() !== '' && Number(subscription_fee_paid) !== 0) {
     await logAdminAction(ctx.userId, 'blocked_subscription_fee_create', 'users', String(email || ''), { subscription_fee_paid }, {
@@ -1474,9 +1505,11 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
       const uRes = await client.query<any>(
         `INSERT INTO users
           (email, password_hash, full_name, phone, country, role, status, email_verified, poi_status, poa_status, profile_verification_status, virtual_workspace_balance, real_wallets_json, demo_wallets_json, deriv_client_id, demo_client_id,
-           originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status, subscription_fee_paid)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+           originating_device_id, assigned_admin_id, created_by_admin_id, ownership_verification_status, subscription_fee_paid,
+           access_tradederiv, access_quantum, access_metat5, user_origin)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE, 'verified', 'verified', 'verified', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'tradederiv')
          RETURNING id, email, full_name, phone, country, role, status, email_verified,
+                   access_tradederiv, access_quantum, access_metat5, user_origin,
                    poi_status, poa_status, profile_verification_status, preferred_currency,
                    virtual_workspace_balance, deriv_client_id, demo_client_id, originating_device_id, assigned_admin_id, created_by_admin_id,
                    ownership_verification_status,
@@ -1499,6 +1532,9 @@ router.post('/admin/users', requireDb, requireAdmin, requirePermission('users.cr
           ctx.userId,
           verificationStatus,
           Number(initialSubPaid.toFixed(2)),
+          Boolean(access_tradederiv),
+          Boolean(access_quantum),
+          Boolean(access_metat5),
         ]
       );
       const created = uRes.rows[0];
@@ -2378,6 +2414,95 @@ router.patch('/admin/users/:id/trading-access', requireDb, requireAdmin, async (
     }
   );
   res.json({ ok: true, trading_suspended: nextSuspended, locked_until: nextLocked });
+});
+
+// Super Admin ONLY: Manage per-tool access flags across Main TradeDeriv, Quantum Analyser, and METAT5
+router.patch('/admin/users/:id/tool-access', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Valid user ID required' });
+    return;
+  }
+
+  const prev = await queryOne<{
+    id: number;
+    email: string;
+    role: string;
+    access_tradederiv: boolean;
+    access_quantum: boolean;
+    access_metat5: boolean;
+    user_origin: string;
+  }>(
+    `SELECT id, email, role,
+            COALESCE(access_tradederiv, TRUE) AS access_tradederiv,
+            COALESCE(access_quantum, TRUE) AS access_quantum,
+            COALESCE(access_metat5, TRUE) AS access_metat5,
+            COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin
+     FROM users WHERE id = $1`,
+    [id]
+  );
+  if (!prev) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  if (String(prev.role || '').toLowerCase() === 'owner') {
+    res.status(400).json({ error: 'Owner account must retain access to all three tools.' });
+    return;
+  }
+
+  const body = req.body || {};
+  const nextTradeDeriv = body.access_tradederiv !== undefined ? Boolean(body.access_tradederiv) : prev.access_tradederiv;
+  const nextQuantum = body.access_quantum !== undefined ? Boolean(body.access_quantum) : prev.access_quantum;
+  const nextMetat5 = body.access_metat5 !== undefined ? Boolean(body.access_metat5) : prev.access_metat5;
+  const rawOrigin = body.user_origin !== undefined ? String(body.user_origin).trim().toLowerCase() : prev.user_origin;
+  const nextOrigin = ['tradederiv', 'quantum', 'metat5'].includes(rawOrigin) ? rawOrigin : prev.user_origin;
+
+  await execute(
+    `UPDATE users
+     SET access_tradederiv = $1,
+         access_quantum = $2,
+         access_metat5 = $3,
+         user_origin = $4,
+         updated_at = NOW()
+     WHERE id = $5`,
+    [nextTradeDeriv, nextQuantum, nextMetat5, nextOrigin, id]
+  );
+
+  invalidateAuthUserCache(id);
+  if (prev.access_quantum && !nextQuantum) {
+    await revokeAllQuantumSessionsForUser(id, ctx.userId, 'quantum_tool_access_revoked').catch(() => {});
+  }
+
+  await logAdminAction(
+    ctx.userId,
+    'update_user_tool_access',
+    'users',
+    String(id),
+    {
+      email: prev.email,
+      access_tradederiv: nextTradeDeriv,
+      access_quantum: nextQuantum,
+      access_metat5: nextMetat5,
+      user_origin: nextOrigin,
+    },
+    {
+      previousValue: `td=${prev.access_tradederiv},qa=${prev.access_quantum},mt5=${prev.access_metat5},origin=${prev.user_origin}`,
+      newValue: `td=${nextTradeDeriv},qa=${nextQuantum},mt5=${nextMetat5},origin=${nextOrigin}`,
+      ipAddress: reqIp(req),
+      actionResult: 'success',
+      actorRole: ctx.adminRoleSlug,
+    }
+  ).catch(() => {});
+
+  res.json({
+    ok: true,
+    userId: id,
+    access_tradederiv: nextTradeDeriv,
+    access_quantum: nextQuantum,
+    access_metat5: nextMetat5,
+    user_origin: nextOrigin,
+  });
 });
 
 router.patch('/admin/users/:id/virtual-balance', requireDb, requireAdmin, async (req: AuthRequest, res) => {

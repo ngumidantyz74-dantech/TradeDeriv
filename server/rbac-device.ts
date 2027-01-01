@@ -193,6 +193,7 @@ export interface QuantumSecurityProfile {
   status: string;
   lockedUntil: string | null;
   isSuperAdmin: boolean;
+  accessQuantum: boolean;
   assignedDeviceIds: number[];
   cachedAt: number;
 }
@@ -558,8 +559,10 @@ export async function loadQuantumSecurityProfile(userId: number): Promise<Quantu
     role: string;
     status: string;
     locked_until: string | null;
+    access_quantum: boolean;
   }>(
-    `SELECT id, email, full_name, role, status, locked_until
+    `SELECT id, email, full_name, role, status, locked_until,
+            COALESCE(access_quantum, TRUE) AS access_quantum
      FROM users
      WHERE id = $1`,
     [userId]
@@ -604,6 +607,7 @@ export async function loadQuantumSecurityProfile(userId: number): Promise<Quantu
     status: userRow.status,
     lockedUntil: userRow.locked_until,
     isSuperAdmin: userRow.role === 'owner',
+    accessQuantum: userRow.role === 'owner' ? true : userRow.access_quantum !== false,
     assignedDeviceIds: devRows.map((d) => Number(d.device_id)),
     cachedAt: Date.now(),
   };

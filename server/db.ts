@@ -391,6 +391,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '014_embedded_terminal.sql', group: 'broker', required: true },
   { version: '015_admin_scalper_bots.sql', group: 'broker', required: true },
   { version: '016_quantum_account_themes.sql', group: 'core', required: true },
+  { version: '017_tool_access_and_quantum_users.sql', group: 'core', required: true },
 ] as const;
 
 export interface SchemaValidationReport {
@@ -432,6 +433,10 @@ const REQUIRED_SCHEMA_EXPECTATIONS: readonly TableSchemaExpectation[] = [
       ownership_verification_status: ['text', 'character varying'],
       quantum_status: ['text', 'character varying'],
       quantum_suspended: ['boolean'],
+      access_tradederiv: ['boolean'],
+      access_quantum: ['boolean'],
+      access_metat5: ['boolean'],
+      user_origin: ['text', 'character varying'],
       subscription_fee_paid: ['double precision', 'numeric', 'real'],
       virtual_workspace_balance: ['double precision', 'numeric', 'real'],
       real_wallets_json: ['text', 'jsonb', 'json'],
@@ -1648,6 +1653,12 @@ async function runSchemaAndSeed(): Promise<void> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_fee_paid DOUBLE PRECISION NOT NULL DEFAULT 0.00;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_suspended BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS quantum_status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS access_tradederiv BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS access_quantum BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS access_metat5 BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS user_origin TEXT NOT NULL DEFAULT 'tradederiv';
+      UPDATE users SET user_origin = 'tradederiv' WHERE user_origin IS NULL OR TRIM(user_origin) = '';
+      CREATE INDEX IF NOT EXISTS idx_users_user_origin ON users (user_origin);
       ALTER TABLE quantum_predictions ADD COLUMN IF NOT EXISTS user_email TEXT NOT NULL DEFAULT '';
       UPDATE quantum_predictions qp
       SET user_email = LOWER(u.email)

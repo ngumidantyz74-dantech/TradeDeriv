@@ -24,8 +24,10 @@ import {
   CheckCircle2,
   Palette,
   LayoutPanelLeft,
+  Users,
 } from 'lucide-react';
 import { BulkDeleteBar } from './BulkDeleteBar';
+import { AdminQuantumUsersPanel } from './AdminQuantumUsersPanel';
 import {
   QUANTUM_THEMES,
   QUANTUM_ALIGNMENT_OPTIONS,
@@ -48,6 +50,7 @@ interface AdminQuantumTabProps {
 
 type QuantumSubTab =
   | 'overview'
+  | 'users'
   | 'billing'
   | 'appearance'
   | 'sessions'
@@ -836,6 +839,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
 
   const subTabs: Array<{ id: QuantumSubTab; label: string; icon: React.ComponentType<any> }> = [
     { id: 'overview', label: 'Overview', icon: Cpu },
+    { id: 'users', label: 'Users CRUD', icon: Users },
     { id: 'billing', label: 'Billing ($20)', icon: DollarSign },
     { id: 'appearance', label: 'Themes & Layout', icon: Palette },
     { id: 'sessions', label: 'Active Sessions', icon: ShieldAlert },
@@ -895,6 +899,10 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
       </div>
 
       {/* 1. OVERVIEW */}
+      {subTab === 'users' && (
+        <AdminQuantumUsersPanel adminFetch={adminFetch} flash={flash} />
+      )}
+
       {subTab === 'overview' && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">

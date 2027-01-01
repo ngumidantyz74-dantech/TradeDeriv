@@ -300,6 +300,10 @@ interface CachedAuthUser {
   role: string;
   status: string;
   locked_until: string | null;
+  access_tradederiv: boolean;
+  access_quantum: boolean;
+  access_metat5: boolean;
+  user_origin: string;
   cachedAt: number;
 }
 
@@ -329,7 +333,19 @@ async function getAuthUserRecord(userId: number): Promise<CachedAuthUser | null>
     role: string;
     status: string;
     locked_until: string | null;
-  }>('SELECT id, email, role, status, locked_until FROM users WHERE id = $1', [userId]);
+    access_tradederiv: boolean;
+    access_quantum: boolean;
+    access_metat5: boolean;
+    user_origin: string;
+  }>(
+    `SELECT id, email, role, status, locked_until,
+            COALESCE(access_tradederiv, TRUE) AS access_tradederiv,
+            COALESCE(access_quantum, TRUE) AS access_quantum,
+            COALESCE(access_metat5, TRUE) AS access_metat5,
+            COALESCE(NULLIF(user_origin, ''), 'tradederiv') AS user_origin
+     FROM users WHERE id = $1`,
+    [userId]
+  );
   if (!dbUser) {
     authUserCache.delete(userId);
     return null;
@@ -401,6 +417,14 @@ export async function validateQuantumSessionForRequest(req: Request): Promise<{
   }
   if (profile.lockedUntil && new Date(profile.lockedUntil).getTime() > Date.now()) {
     return { ok: false, status: 403, code: 'ACCOUNT_LOCKED', error: 'Account is temporarily locked by security controls' };
+  }
+  if (!profile.isSuperAdmin && profile.accessQuantum === false) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'QUANTUM_ACCESS_DISABLED',
+      error: 'Quantum Analyser access has been disabled for this account.',
+    };
   }
 
   const sessionCheck = await verifyActiveQuantumSession(decoded.jti, profile.userId);
@@ -517,6 +541,40 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     if (dbUser.locked_until && new Date(dbUser.locked_until).getTime() > Date.now()) {
       res.status(403).json({ error: 'Account is temporarily locked by security controls' });
       return;
+    }
+
+    if (String(dbUser.role || '').toLowerCase() !== 'owner') {
+      const reqPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+      if (reqPath.startsWith('/api/quantum/') || reqPath.startsWith('/quantum/')) {
+        if (dbUser.access_quantum === false) {
+          res.status(403).json({
+            error: 'Quantum Analyser access has been disabled for this account.',
+            code: 'QUANTUM_ACCESS_DISABLED',
+          });
+          return;
+        }
+      } else if (
+        reqPath.startsWith('/api/terminal/') ||
+        reqPath.startsWith('/terminal/') ||
+        reqPath.startsWith('/api/integrations/metat5/sso/') ||
+        reqPath.startsWith('/integrations/metat5/sso/')
+      ) {
+        if (dbUser.access_metat5 === false) {
+          res.status(403).json({
+            error: 'METAT5 terminal access has been disabled for this account.',
+            code: 'METAT5_ACCESS_DISABLED',
+          });
+          return;
+        }
+      } else if (reqPath !== '/api/auth/logout' && reqPath !== '/auth/logout') {
+        if (dbUser.access_tradederiv === false) {
+          res.status(403).json({
+            error: 'Main TradeDeriv access has been disabled for this account.',
+            code: 'TRADEDERIV_ACCESS_DISABLED',
+          });
+          return;
+        }
+      }
     }
 
     req.user = {
