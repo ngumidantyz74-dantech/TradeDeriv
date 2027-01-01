@@ -351,6 +351,13 @@ async function requireMetaT5ServiceAuth(
   try {
     const freshNonce = await consumeRequestNonce(keyId, nonce);
     if (!freshNonce) {
+      console.warn('[METAT5] Rejected service auth', {
+        code: 'NONCE_REPLAYED',
+        keyId,
+        method: req.method,
+        path: req.originalUrl,
+        ip: ipAddress,
+      });
       await appendMetaT5AuditLog(null, {
         eventType: 'service_auth',
         actorType: 'service',
@@ -770,6 +777,14 @@ router.post(
         stream,
       });
     } catch (err) {
+      if (err instanceof MetaT5Error && err.code === 'INVALID_ACCOUNT_REF') {
+        console.warn('[METAT5] Auth/SSO rejected', {
+          endpoint: 'sso/redeem',
+          code: err.code,
+          keyId: req.metat5KeyId ?? null,
+          ip: getClientIp(req),
+        });
+      }
       sendMetaT5Error(res, err);
     }
   }
@@ -1158,12 +1173,22 @@ router.post(
       res.json({
         ok: true,
         broker: getBrokerIdentityForAccount(result.primaryAccount.isVirtual),
+        metat5AccountRef: result.metat5AccountRef,
         user: result.user,
         accounts: result.accounts,
         primaryAccount: result.primaryAccount,
+        selectedAccount: result.selectedAccount,
         stream,
       });
     } catch (err) {
+      if (err instanceof MetaT5Error && (err.code === 'INVALID_ACCOUNT_REF' || err.code === 'INVALID_ENVIRONMENT')) {
+        console.warn('[METAT5] Auth/SSO rejected', {
+          endpoint: 'auth/verify-credentials',
+          code: err.code,
+          keyId: req.metat5KeyId ?? null,
+          ip: getClientIp(req),
+        });
+      }
       sendMetaT5Error(res, err);
     }
   }

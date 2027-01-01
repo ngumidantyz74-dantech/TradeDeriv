@@ -1295,6 +1295,186 @@ async function main() {
       assert.equal(r2.metat5_account_ref, ref2);
       assert.equal(Number(r2.balance), 71.59); // Preserved un-synced last_known_balance instead of drifting to 0.00
     });
+
+    await test('18. SSO mint-to-redeem returns full Real (71.59) + Demo accounts, selectedAccount, stream JWT, and verify-credentials handles success & rejections', async () => {
+      const evePassword = 'EveStrong!Password#2026';
+      const eveHash = await pwdMod.hashPasswordArgon2id(evePassword);
+      const eve = await dbMod.queryOne<{ id: number; email: string; role: string }>(
+        `INSERT INTO users (email, full_name, password_hash, status, email_verified, role, virtual_workspace_balance, real_wallets_json, demo_wallets_json, trading_suspended)
+         VALUES ($1, $2, $3, 'active', TRUE, 'user', 0.00, $4::jsonb, $5::jsonb, FALSE)
+         RETURNING id, email, role`,
+        [
+          'eve.sso@example.com',
+          'Eve Full Accounts',
+          eveHash,
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 71.59, mt5_gold: 0, exchange_usdt: 0 }),
+          JSON.stringify({ main_usd: 0, options: 0, mt5_standard: 0, mt5_gold: 0, exchange_usdt: 0 }),
+        ]
+      );
+      assert(eve);
+
+      const eveRealCa = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+         VALUES ($1, 'MT5-EVE-STD3', 'MT5-EVE-STD3', 'CFDs | Standard 3', 'mt5', 'USD', FALSE, 71.59, 71.59, 'active')
+         RETURNING id`,
+        [eve.id]
+      );
+      const eveDemoCa = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status)
+         VALUES ($1, 'MT5-EVE-DEMO', 'MT5-EVE-DEMO', 'CFDs | Demo', 'mt5', 'USD', TRUE, 0.00, 0.00, 'active')
+         RETURNING id`,
+        [eve.id]
+      );
+      assert(eveRealCa && eveDemoCa);
+
+      const eveRealRef = 'MT5A_3333333333333333';
+      const eveDemoRef = 'MT5A_4444444444444444';
+      await dbMod.execute(
+        `INSERT INTO metat5_accounts (
+           metat5_account_ref, user_id, connected_account_id, external_login_id,
+           account_type, wallet_bucket, currency, is_virtual, leverage, status,
+           allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+         ) VALUES
+         ($1, $2, $3, 'MT5-EVE-STD3', 'CFDs | Standard 3', 'mt5_standard', 'USD', FALSE, 1000, 'active', 71.59, 0.00, 0.00, 71.59, 1),
+         ($4, $2, $5, 'MT5-EVE-DEMO', 'CFDs | Demo', 'mt5_standard', 'USD', TRUE, 1000, 'active', 0.00, 0.00, 0.00, 0.00, 1)`,
+        [eveRealRef, eve.id, eveRealCa.id, eveDemoRef, eveDemoCa.id]
+      );
+
+      // (a) Mint -> redeem SSO round-trip from Real CFDs | Standard 3 (71.59)
+      const eveToken = authMod.signUserToken(eve);
+      const issuedReal = await userReq(eveToken, 'POST', '/api/integrations/metat5/sso/tickets', {
+        accountRef: eveRealRef,
+        environment: 'real',
+      });
+      assert.equal(issuedReal.status, 201, JSON.stringify(issuedReal.json));
+      const realTicket = new URLSearchParams(new URL(issuedReal.json.launchUrl).hash.replace(/^#/, '')).get('ticket');
+      assert(realTicket);
+
+      const redeemed = await svcReq('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: realTicket,
+        accountRef: eveRealRef,
+      });
+      assert.equal(redeemed.status, 200, JSON.stringify(redeemed.json));
+      assert.equal(redeemed.json.user.tradeDerivUserId, eve.id);
+      assert.equal(redeemed.json.user.email, 'eve.sso@example.com');
+      assert.equal(redeemed.json.user.fullName, 'Eve Full Accounts');
+      assert.equal(redeemed.json.metat5AccountRef, eveRealRef);
+      assert.equal(redeemed.json.selectedAccount.metat5AccountRef, eveRealRef);
+      assert.equal(redeemed.json.selectedAccount.balance, 71.59);
+      assert.equal(redeemed.json.selectedAccount.server, 'Deriv-Server-02');
+      assert.equal(redeemed.json.selectedAccount.region, 'SVG');
+      assert.equal(redeemed.json.selectedAccount.brokerName, 'DERIV SVG LLC');
+      assert.equal(redeemed.json.primaryAccount.metat5AccountRef, eveRealRef);
+      assert.ok(Array.isArray(redeemed.json.accounts) && redeemed.json.accounts.length === 2);
+
+      const realInList = redeemed.json.accounts.find((a: any) => a.metat5AccountRef === eveRealRef);
+      const demoInList = redeemed.json.accounts.find((a: any) => a.metat5AccountRef === eveDemoRef);
+      assert.ok(realInList, 'Expected Real CFDs | Standard 3 account in SSO redeem accounts list');
+      assert.equal(realInList.balance, 71.59);
+      assert.equal(realInList.accountType, 'CFDs | Standard 3');
+      assert.equal(realInList.server, 'Deriv-Server-02');
+      assert.ok(demoInList, 'Expected Demo Deriv-Demo account in SSO redeem accounts list');
+      assert.equal(demoInList.isVirtual, true);
+      assert.equal(demoInList.server, 'Deriv-Demo');
+
+      const redeemJwtPayload = JSON.parse(Buffer.from(redeemed.json.stream.token.split('.')[1], 'base64url').toString('utf8'));
+      assert.equal(redeemJwtPayload.iss, 'trade-deriv-broker');
+      assert.equal(redeemJwtPayload.aud, 'metat5-stream');
+      assert.equal(redeemJwtPayload.scope, 'metat5_stream');
+      assert.equal(redeemJwtPayload.accountRef, eveRealRef);
+      assert.equal(redeemJwtPayload.userId, eve.id);
+
+      // SSO explicit rejection codes
+      const replayRedeem = await svcReq('POST', '/api/integrations/metat5/sso/redeem', { ticket: realTicket });
+      assert.equal(replayRedeem.status, 401);
+      assert.equal(replayRedeem.json.code, 'TICKET_ALREADY_REDEEMED');
+
+      const invalidRedeem = await svcReq('POST', '/api/integrations/metat5/sso/redeem', {
+        ticket: 'td_sso_nonexistent_ticket_0123456789abcdef',
+      });
+      assert.equal(invalidRedeem.status, 401);
+      assert.equal(invalidRedeem.json.code, 'TICKET_INVALID');
+
+      const shortRedeem = await svcReq('POST', '/api/integrations/metat5/sso/redeem', { ticket: 'bad' });
+      assert.equal(shortRedeem.status, 400);
+      assert.equal(shortRedeem.json.code, 'INVALID_TICKET_FORMAT');
+
+      const issuedExp = await userReq(eveToken, 'POST', '/api/integrations/metat5/sso/tickets', {
+        accountRef: eveDemoRef,
+        environment: 'demo',
+      });
+      assert.equal(issuedExp.status, 201);
+      const expTicket = new URLSearchParams(new URL(issuedExp.json.launchUrl).hash.replace(/^#/, '')).get('ticket');
+      assert(expTicket);
+      await dbMod.execute(
+        `UPDATE metat5_sso_tickets SET expires_at = NOW() - INTERVAL '5 minutes' WHERE ticket_id = $1`,
+        [issuedExp.json.ticketId]
+      );
+      const expiredRedeem = await svcReq('POST', '/api/integrations/metat5/sso/redeem', { ticket: expTicket });
+      assert.equal(expiredRedeem.status, 401);
+      assert.equal(expiredRedeem.json.code, 'TICKET_EXPIRED');
+
+      // (b) verify-credentials login success & explicit rejection codes
+      const loginOk = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'eve.sso@example.com',
+        password: evePassword,
+        accountRef: eveRealRef,
+        environment: 'real',
+      });
+      assert.equal(loginOk.status, 200, JSON.stringify(loginOk.json));
+      assert.equal(loginOk.json.user.tradeDerivUserId, eve.id);
+      assert.equal(loginOk.json.user.email, 'eve.sso@example.com');
+      assert.equal(loginOk.json.user.fullName, 'Eve Full Accounts');
+      assert.equal(loginOk.json.user.metat5AccountRef, eveRealRef);
+      assert.equal(loginOk.json.user.server, 'Deriv-Server-02');
+      assert.equal(loginOk.json.user.region, 'SVG');
+      assert.equal(loginOk.json.user.brokerName, 'DERIV SVG LLC');
+      assert.equal(loginOk.json.metat5AccountRef, eveRealRef);
+      assert.equal(loginOk.json.selectedAccount.metat5AccountRef, eveRealRef);
+      assert.equal(loginOk.json.primaryAccount.balance, 71.59);
+      assert.equal(loginOk.json.accounts.length, 2);
+
+      const loginStreamPayload = JSON.parse(Buffer.from(loginOk.json.stream.token.split('.')[1], 'base64url').toString('utf8'));
+      assert.equal(loginStreamPayload.iss, 'trade-deriv-broker');
+      assert.equal(loginStreamPayload.aud, 'metat5-stream');
+
+      const loginBadPass = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'eve.sso@example.com',
+        password: 'wrong-password-123',
+      });
+      assert.equal(loginBadPass.status, 401);
+      assert.equal(loginBadPass.json.code, 'INVALID_CREDENTIALS');
+
+      const loginBadFormat = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'not-an-email',
+        password: '',
+      });
+      assert.equal(loginBadFormat.status, 400);
+      assert.equal(loginBadFormat.json.code, 'INVALID_CREDENTIALS_FORMAT');
+
+      await dbMod.execute(`UPDATE users SET status = 'suspended' WHERE id = $1`, [eve.id]);
+      const loginInactive = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+        email: 'eve.sso@example.com',
+        password: evePassword,
+      });
+      assert.equal(loginInactive.status, 403);
+      assert.equal(loginInactive.json.code, 'USER_ACCOUNT_INACTIVE');
+      await dbMod.execute(`UPDATE users SET status = 'active' WHERE id = $1`, [eve.id]);
+
+      // (c) Direct stream/token JWT claims check
+      const streamRes = await svcReq('POST', '/api/integrations/metat5/stream/token', {
+        externalUserId: eve.id,
+        accountRef: eveDemoRef,
+        environment: 'demo',
+      });
+      assert.equal(streamRes.status, 200, JSON.stringify(streamRes.json));
+      const directJwtPayload = JSON.parse(Buffer.from(streamRes.json.token.split('.')[1], 'base64url').toString('utf8'));
+      assert.equal(directJwtPayload.iss, 'trade-deriv-broker');
+      assert.equal(directJwtPayload.aud, 'metat5-stream');
+      assert.equal(directJwtPayload.scope, 'metat5_stream');
+      assert.equal(directJwtPayload.accountRef, eveDemoRef);
+      assert.equal(directJwtPayload.userId, eve.id);
+    });
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

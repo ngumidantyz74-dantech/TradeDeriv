@@ -40,11 +40,12 @@ type LegacyColumnKind = 'uuid' | 'text' | 'missing';
 let cachedAccountUidKind: LegacyColumnKind | null = null;
 let cachedSsoJtiKind: LegacyColumnKind | null = null;
 let cachedSsoCodeHashKind: LegacyColumnKind | null = null;
+let cachedSsoAccountRefKind: LegacyColumnKind | null = null;
 
 async function resolveLegacyColumnKind(
   client: PoolClient,
   tableName: 'metat5_accounts' | 'metat5_sso_tickets',
-  columnName: 'account_uid' | 'jti' | 'code_hash'
+  columnName: 'account_uid' | 'jti' | 'code_hash' | 'account_ref'
 ): Promise<LegacyColumnKind> {
   if (tableName === 'metat5_accounts' && columnName === 'account_uid' && cachedAccountUidKind) {
     return cachedAccountUidKind;
@@ -54,6 +55,9 @@ async function resolveLegacyColumnKind(
   }
   if (tableName === 'metat5_sso_tickets' && columnName === 'code_hash' && cachedSsoCodeHashKind) {
     return cachedSsoCodeHashKind;
+  }
+  if (tableName === 'metat5_sso_tickets' && columnName === 'account_ref' && cachedSsoAccountRefKind) {
+    return cachedSsoAccountRefKind;
   }
 
   const res = await client.query<{ data_type: string }>(
@@ -70,7 +74,30 @@ async function resolveLegacyColumnKind(
   if (tableName === 'metat5_accounts' && columnName === 'account_uid') cachedAccountUidKind = kind;
   else if (tableName === 'metat5_sso_tickets' && columnName === 'jti') cachedSsoJtiKind = kind;
   else if (tableName === 'metat5_sso_tickets' && columnName === 'code_hash') cachedSsoCodeHashKind = kind;
+  else if (tableName === 'metat5_sso_tickets' && columnName === 'account_ref') cachedSsoAccountRefKind = kind;
   return kind;
+}
+
+function logMetaT5AuthRejection(params: {
+  endpoint: 'sso/redeem' | 'auth/verify-credentials' | 'sso/tickets';
+  code: string;
+  keyId?: string | null;
+  userId?: number | null;
+  accountRef?: string | null;
+  ticketId?: string | null;
+  ipAddress?: string | null;
+  detail?: string | null;
+}): void {
+  console.warn('[METAT5] Auth/SSO rejected', {
+    endpoint: params.endpoint,
+    code: params.code,
+    keyId: params.keyId ?? null,
+    userId: params.userId ?? null,
+    accountRef: params.accountRef ?? null,
+    ticketId: params.ticketId ?? null,
+    ip: params.ipAddress ?? '',
+    ...(params.detail ? { detail: params.detail } : {}),
+  });
 }
 
 interface LegacyAccountModeConfig {
@@ -928,6 +955,7 @@ export async function issueMetaT5SsoTicket(params: {
     const jti = crypto.randomUUID();
     const ssoJtiKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'jti');
     const ssoCodeHashKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'code_hash');
+    const ssoAccountRefKind = await resolveLegacyColumnKind(client, 'metat5_sso_tickets', 'account_ref');
 
     const insertCols: string[] = [];
     const insertVals: unknown[] = [];
@@ -938,6 +966,10 @@ export async function issueMetaT5SsoTicket(params: {
     if (ssoCodeHashKind !== 'missing') {
       insertCols.push('code_hash');
       insertVals.push(ticketHash);
+    }
+    if (ssoAccountRefKind !== 'missing') {
+      insertCols.push('account_ref');
+      insertVals.push(account.metat5_account_ref);
     }
     insertCols.push(
       'ticket_id',
@@ -1006,6 +1038,7 @@ export async function redeemMetaT5SsoTicket(params: {
 }): Promise<{
   ticketId: string;
   redeemedAt: string;
+  metat5AccountRef: string;
   user: {
     userId: number;
     tradeDerivUserId: number;
@@ -1026,9 +1059,18 @@ export async function redeemMetaT5SsoTicket(params: {
     environment: 'real' | 'demo';
   };
   account: SerializedMetaT5Account;
+  selectedAccount: SerializedMetaT5Account;
+  primaryAccount: SerializedMetaT5Account;
+  accounts: SerializedMetaT5Account[];
 }> {
   const cleanTicket = String(params.rawTicket || '').trim();
   if (!cleanTicket || cleanTicket.length < 20 || cleanTicket.length > 256) {
+    logMetaT5AuthRejection({
+      endpoint: 'sso/redeem',
+      code: 'INVALID_TICKET_FORMAT',
+      keyId: params.keyId,
+      ipAddress: params.ipAddress,
+    });
     throw new MetaT5Error(400, 'INVALID_TICKET_FORMAT', 'Invalid SSO ticket format.');
   }
   const ticketHash = hashSsoTicket(cleanTicket);
@@ -1051,8 +1093,14 @@ export async function redeemMetaT5SsoTicket(params: {
 
     const ticket = redeemedRes.rows[0];
     if (!ticket) {
-      const inspectRes = await client.query<{ status: string; expires_at: string; user_id: number; metat5_account_ref: string }>(
-        'SELECT status, expires_at, user_id, metat5_account_ref FROM metat5_sso_tickets WHERE ticket_hash = $1',
+      const inspectRes = await client.query<{
+        ticket_id: string;
+        status: string;
+        expires_at: string;
+        user_id: number;
+        metat5_account_ref: string;
+      }>(
+        'SELECT ticket_id, status, expires_at, user_id, metat5_account_ref FROM metat5_sso_tickets WHERE ticket_hash = $1',
         [ticketHash]
       );
       const existing = inspectRes.rows[0];
@@ -1072,8 +1120,21 @@ export async function redeemMetaT5SsoTicket(params: {
           );
           code = 'TICKET_EXPIRED';
           msg = 'SSO ticket has expired.';
+        } else if (existing.status === 'expired') {
+          code = 'TICKET_EXPIRED';
+          msg = 'SSO ticket has expired.';
         }
       }
+      logMetaT5AuthRejection({
+        endpoint: 'sso/redeem',
+        code,
+        keyId: params.keyId,
+        userId: existing?.user_id ?? null,
+        accountRef: existing?.metat5_account_ref ?? null,
+        ticketId: existing?.ticket_id ?? null,
+        ipAddress: params.ipAddress,
+        detail: existing ? `status=${existing.status}` : 'ticket_not_found',
+      });
       await appendMetaT5AuditLog(client, {
         eventType: 'sso_ticket_redeem',
         actorType: 'service',
@@ -1096,9 +1157,33 @@ export async function redeemMetaT5SsoTicket(params: {
     );
     const user = userRes.rows[0];
     if (!user) {
+      logMetaT5AuthRejection({
+        endpoint: 'sso/redeem',
+        code: 'USER_NOT_FOUND',
+        keyId: params.keyId,
+        userId: ticket.user_id,
+        accountRef: ticket.metat5_account_ref,
+        ticketId: ticket.ticket_id,
+        ipAddress: params.ipAddress,
+      });
       throw new MetaT5Error(404, 'USER_NOT_FOUND', 'Ticket user no longer exists.');
     }
-    assertUserCanTransact(user, 'sso');
+    try {
+      assertUserCanTransact(user, 'sso');
+    } catch (err) {
+      if (err instanceof MetaT5Error) {
+        logMetaT5AuthRejection({
+          endpoint: 'sso/redeem',
+          code: err.code,
+          keyId: params.keyId,
+          userId: Number(user.id),
+          accountRef: ticket.metat5_account_ref,
+          ticketId: ticket.ticket_id,
+          ipAddress: params.ipAddress,
+        });
+      }
+      throw err;
+    }
 
     const acctRes = await client.query<MetaT5AccountRow>(
       'SELECT * FROM metat5_accounts WHERE id = $1 FOR UPDATE',
@@ -1106,7 +1191,28 @@ export async function redeemMetaT5SsoTicket(params: {
     );
     const account = acctRes.rows[0];
     if (!account || account.status !== 'active') {
+      const reasonCode = !account ? 'ACCOUNT_NOT_FOUND' : 'ACCOUNT_NOT_ACTIVE';
+      logMetaT5AuthRejection({
+        endpoint: 'sso/redeem',
+        code: reasonCode,
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: account?.metat5_account_ref ?? ticket.metat5_account_ref,
+        ticketId: ticket.ticket_id,
+        ipAddress: params.ipAddress,
+        detail: account ? `status=${account.status}` : 'missing_account_row',
+      });
       throw new MetaT5Error(403, 'ACCOUNT_NOT_ACTIVE', 'Associated CFD account is not active.');
+    }
+
+    const allAccountsRes = await client.query<MetaT5AccountRow>(
+      'SELECT * FROM metat5_accounts WHERE user_id = $1 ORDER BY is_virtual ASC, id ASC',
+      [user.id]
+    );
+    const accounts = allAccountsRes.rows.map((r) => serializeMetaT5Account({ ...r, u_full_name: user.full_name }));
+    const serializedAccount = serializeMetaT5Account({ ...account, u_full_name: user.full_name });
+    if (!accounts.some((a) => a.metat5AccountRef === serializedAccount.metat5AccountRef)) {
+      accounts.push(serializedAccount);
     }
 
     await appendMetaT5AuditLog(client, {
@@ -1117,14 +1223,13 @@ export async function redeemMetaT5SsoTicket(params: {
       accountRef: account.metat5_account_ref,
       ipAddress: params.ipAddress,
       outcome: 'success',
-      details: { ticketId: ticket.ticket_id },
+      details: { ticketId: ticket.ticket_id, accountCount: accounts.length },
     });
-
-    const serializedAccount = serializeMetaT5Account({ ...account, u_full_name: user.full_name });
 
     return {
       ticketId: ticket.ticket_id,
       redeemedAt: ticket.redeemed_at,
+      metat5AccountRef: serializedAccount.metat5AccountRef,
       user: {
         userId: Number(user.id),
         tradeDerivUserId: Number(user.id),
@@ -1145,6 +1250,9 @@ export async function redeemMetaT5SsoTicket(params: {
         environment: serializedAccount.environment,
       },
       account: serializedAccount,
+      selectedAccount: serializedAccount,
+      primaryAccount: serializedAccount,
+      accounts,
     };
   });
 }
@@ -2577,8 +2685,10 @@ export async function verifyMetaT5DirectLogin(params: {
   keyId: string;
   ipAddress?: string;
 }): Promise<{
+  metat5AccountRef: string;
   user: {
     userId: number;
+    tradeDerivUserId: number;
     externalUserId: string;
     email: string;
     fullName: string;
@@ -2586,20 +2696,42 @@ export async function verifyMetaT5DirectLogin(params: {
     status: string;
     emailVerified: boolean;
     cfdAccountId: string;
+    metat5AccountRef: string;
     currency: string;
     leverage: number;
+    marginMode: 'hedging';
+    server: string;
+    region: string;
+    brokerName: string;
+    environment: 'real' | 'demo';
   };
   accounts: SerializedMetaT5Account[];
   primaryAccount: SerializedMetaT5Account;
+  selectedAccount: SerializedMetaT5Account;
 }> {
   const email = String(params.email || '').trim().toLowerCase();
   const password = String(params.password || '');
   if (!email || !email.includes('@') || email.length > 254 || !password || password.length > 256) {
+    logMetaT5AuthRejection({
+      endpoint: 'auth/verify-credentials',
+      code: 'INVALID_CREDENTIALS_FORMAT',
+      keyId: params.keyId,
+      accountRef: params.accountRef ?? null,
+      ipAddress: params.ipAddress,
+    });
     throw new MetaT5Error(400, 'INVALID_CREDENTIALS_FORMAT', 'Valid email and password are required.');
   }
 
   const memLock = directLoginFailures.get(email);
   if (memLock && memLock.lockedUntilMs > Date.now()) {
+    logMetaT5AuthRejection({
+      endpoint: 'auth/verify-credentials',
+      code: 'USER_ACCOUNT_LOCKED',
+      keyId: params.keyId,
+      accountRef: params.accountRef ?? null,
+      ipAddress: params.ipAddress,
+      detail: 'rate_lockout',
+    });
     throw new MetaT5Error(403, 'USER_ACCOUNT_LOCKED', 'User account is temporarily locked.');
   }
 
@@ -2617,6 +2749,14 @@ export async function verifyMetaT5DirectLogin(params: {
     const user = userRes.rows[0];
 
     if (!user) {
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: 'INVALID_CREDENTIALS',
+        keyId: params.keyId,
+        accountRef: params.accountRef ?? null,
+        ipAddress: params.ipAddress,
+        detail: `emailHash=${computeRequestFingerprint({ email }).slice(0, 12)}`,
+      });
       await appendMetaT5AuditLog(client, {
         eventType: 'direct_login_verify',
         actorType: 'service',
@@ -2630,6 +2770,15 @@ export async function verifyMetaT5DirectLogin(params: {
     }
 
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: 'USER_ACCOUNT_LOCKED',
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: params.accountRef ?? null,
+        ipAddress: params.ipAddress,
+        detail: 'db_locked_until',
+      });
       await appendMetaT5AuditLog(client, {
         eventType: 'direct_login_verify',
         actorType: 'service',
@@ -2656,6 +2805,15 @@ export async function verifyMetaT5DirectLogin(params: {
       } else {
         directLoginFailures.set(email, { count: nextAttempts, lockedUntilMs: 0 });
       }
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: shouldLock ? 'ACCOUNT_LOCKED_MAX_ATTEMPTS' : 'INVALID_CREDENTIALS',
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: params.accountRef ?? null,
+        ipAddress: params.ipAddress,
+        detail: `attempts=${nextAttempts}`,
+      });
       await appendMetaT5AuditLog(client, {
         eventType: 'direct_login_verify',
         actorType: 'service',
@@ -2669,7 +2827,21 @@ export async function verifyMetaT5DirectLogin(params: {
     }
 
     // Check account status & trading suspension after password verification
-    assertUserCanTransact(user, 'sso');
+    try {
+      assertUserCanTransact(user, 'sso');
+    } catch (err) {
+      if (err instanceof MetaT5Error) {
+        logMetaT5AuthRejection({
+          endpoint: 'auth/verify-credentials',
+          code: err.code,
+          keyId: params.keyId,
+          userId: Number(user.id),
+          accountRef: params.accountRef ?? null,
+          ipAddress: params.ipAddress,
+        });
+      }
+      throw err;
+    }
     directLoginFailures.delete(email);
 
     // Reset lockout & transparently upgrade legacy bcrypt hashes to Argon2id
@@ -2687,11 +2859,36 @@ export async function verifyMetaT5DirectLogin(params: {
     }
 
     // Resolve primary CFD account mapping (zero synthetic capital — never fabricates funds)
-    const { account: primaryRow } = await resolveOrCreateMappingTx(client, Number(user.id), {
-      accountRef: params.accountRef || undefined,
-      isVirtual: params.isVirtual,
-    });
+    let primaryRow: MetaT5AccountRow;
+    try {
+      const resolved = await resolveOrCreateMappingTx(client, Number(user.id), {
+        accountRef: params.accountRef || undefined,
+        isVirtual: params.isVirtual,
+      });
+      primaryRow = resolved.account;
+    } catch (err) {
+      if (err instanceof MetaT5Error) {
+        logMetaT5AuthRejection({
+          endpoint: 'auth/verify-credentials',
+          code: err.code,
+          keyId: params.keyId,
+          userId: Number(user.id),
+          accountRef: params.accountRef ?? null,
+          ipAddress: params.ipAddress,
+        });
+      }
+      throw err;
+    }
     if (params.isVirtual !== undefined && Boolean(primaryRow.is_virtual) !== params.isVirtual) {
+      logMetaT5AuthRejection({
+        endpoint: 'auth/verify-credentials',
+        code: 'ENVIRONMENT_MISMATCH',
+        keyId: params.keyId,
+        userId: Number(user.id),
+        accountRef: primaryRow.metat5_account_ref,
+        ipAddress: params.ipAddress,
+        detail: `requested=${params.isVirtual ? 'demo' : 'real'} actual=${primaryRow.is_virtual ? 'demo' : 'real'}`,
+      });
       throw new MetaT5Error(
         400,
         'ENVIRONMENT_MISMATCH',
@@ -2718,8 +2915,10 @@ export async function verifyMetaT5DirectLogin(params: {
     });
 
     return {
+      metat5AccountRef: primaryAccount.metat5AccountRef,
       user: {
         userId: Number(user.id),
+        tradeDerivUserId: Number(user.id),
         externalUserId: String(user.id),
         email: user.email,
         fullName: user.full_name,
@@ -2727,11 +2926,18 @@ export async function verifyMetaT5DirectLogin(params: {
         status: user.status,
         emailVerified: Boolean(user.email_verified),
         cfdAccountId: primaryAccount.metat5AccountRef,
+        metat5AccountRef: primaryAccount.metat5AccountRef,
         currency: primaryAccount.currency,
         leverage: primaryAccount.leverage,
+        marginMode: primaryAccount.marginMode,
+        server: primaryAccount.server,
+        region: primaryAccount.region,
+        brokerName: primaryAccount.brokerName,
+        environment: primaryAccount.environment,
       },
       accounts,
       primaryAccount,
+      selectedAccount: primaryAccount,
     };
   });
 }
