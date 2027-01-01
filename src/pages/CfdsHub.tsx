@@ -153,9 +153,12 @@ export const CfdsHub: React.FC = () => {
         params.accountRef && /^MT5A_[A-F0-9]{12,32}$/i.test(params.accountRef.trim())
           ? params.accountRef.trim().toUpperCase()
           : undefined;
-      // Always launch embedded same-origin /terminal directly (zero external subdomain or S2S SSO hop)
+      const wantedClass = accountMode === 'demo' ? 'demo' : 'real';
+      const defaultServer = wantedClass === 'demo' ? 'Deriv-Demo' : metat5Config?.realServer || 'Deriv-Server-02';
+      let numericLogin = '';
+      let resolvedServer = defaultServer;
+
       try {
-        const wantedClass = accountMode === 'demo' ? 'demo' : 'real';
         const sessionQs = new URLSearchParams({ mode: wantedClass });
         if (cleanRef) sessionQs.set('accountRef', cleanRef);
         const sessRes = await apiFetch<{
@@ -180,22 +183,32 @@ export const CfdsHub: React.FC = () => {
             (cleanRef
               ? sessRes.accounts?.find((a) => String(a.linkedMetaT5Ref || '').toUpperCase() === cleanRef)
               : null) ||
-            sessRes.activeAccount ||
             sessRes.accounts?.find((a) => a.classification === wantedClass) ||
+            sessRes.activeAccount ||
             null;
-          const qs = new URLSearchParams();
-          if (matchedAcc?.accountNumber) qs.set('account', matchedAcc.accountNumber);
-          if (matchedAcc?.serverName) qs.set('server', matchedAcc.serverName);
-          qs.set('mode', wantedClass);
-          if (cleanRef) qs.set('accountRef', cleanRef);
-          window.location.assign(`/terminal?${qs.toString()}`);
-          return;
+          if (matchedAcc?.accountNumber && /^\d{6,12}$/.test(String(matchedAcc.accountNumber).trim())) {
+            numericLogin = String(matchedAcc.accountNumber).trim();
+          }
+          if (matchedAcc?.serverName) {
+            resolvedServer = String(matchedAcc.serverName).trim();
+          }
         }
       } catch {
-        // fall through to embedded panel fallback
+        // continue with deterministic numeric login resolution below
       }
-      showToast('Opening CFD trading terminal.', 'info');
-      openCfdTrade(params);
+
+      if (!numericLogin && params.accountId) {
+        const foundCard = accounts.find((a) => a.id === params.accountId);
+        const rawDigits = String(foundCard?.deriv_account_id || foundCard?.deriv_login_id || '').replace(/\D+/g, '');
+        if (rawDigits.length >= 6) numericLogin = rawDigits.slice(-8);
+      }
+
+      const qs = new URLSearchParams();
+      if (numericLogin) qs.set('account', numericLogin);
+      if (resolvedServer) qs.set('server', resolvedServer);
+      qs.set('mode', wantedClass);
+      qs.set('promptLogin', '1');
+      window.location.assign(`/terminal?${qs.toString()}`);
       return;
     } catch (err) {
       setWakingBroker(false);

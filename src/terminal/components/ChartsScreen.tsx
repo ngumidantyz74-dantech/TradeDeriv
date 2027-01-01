@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { Menu, Crosshair, SlidersHorizontal, Clock, ChevronDown, X, Plus, Trash2, Ruler, ShoppingCart } from 'lucide-react';
+import { Menu, Crosshair, SlidersHorizontal, Clock, ChevronDown, X, Plus, Trash2, Ruler, ShoppingCart, Settings, Maximize2 } from 'lucide-react';
 import type { IndicatorConfig, TerminalCandle, TerminalInstrument, TerminalOrder, TerminalPosition, TerminalQuote } from '../types';
 import type { Mt5OrderType } from '../utils/mt5Math';
 import { computeBollingerBands, computeEMA, computeMACD, computeRSI, computeSMA, getCandleCloses } from '../indicators';
@@ -19,6 +19,8 @@ interface Props {
   onChangeSymbol: (symbol: string) => void;
   onChangeTimeframe: (tf: string) => void;
   onUpdateIndicators: (indicators: IndicatorConfig[]) => void;
+  onLoadMoreCandles?: () => void;
+  onOpenSettings?: () => void;
   onQuickOrder: (params: {
     symbol: string;
     side: 'buy' | 'sell';
@@ -65,6 +67,8 @@ export const ChartsScreen: React.FC<Props> = ({
   onChangeSymbol,
   onChangeTimeframe,
   onUpdateIndicators,
+  onLoadMoreCandles,
+  onOpenSettings,
   onQuickOrder,
   onOpenOrderModal,
 }) => {
@@ -76,6 +80,8 @@ export const ChartsScreen: React.FC<Props> = ({
   const [dockOpen, setDockOpen] = useState(false);
   const [crosshairMode, setCrosshairMode] = useState(false);
   const [rulerMode, setRulerMode] = useState(false);
+  const [radialMenu, setRadialMenu] = useState<{ x: number; y: number } | null>(null);
+  const [isPriceScaled, setIsPriceScaled] = useState(false);
   const [lot, setLot] = useState<string>(String(defaultLot));
   const [flashSide, setFlashSide] = useState<'buy' | 'sell' | null>(null);
   const [countdown, setCountdown] = useState(formatCountdown(timeframe));
@@ -88,17 +94,55 @@ export const ChartsScreen: React.FC<Props> = ({
   const [dockTP, setDockTP] = useState('');
   const [dockError, setDockError] = useState<string | null>(null);
 
-  // Viewport pan/zoom & pointer refs
-  const viewRef = useRef({ visibleCount: 80, offset: 0 });
+  // Viewport pan/zoom, vertical price scale & pointer gesture refs
+  const viewRef = useRef({ visibleCount: 80, offset: 0, priceScale: 1, priceShift: 0 });
+  const inertiaRafRef = useRef<number | null>(null);
+  const loadMoreCooldownRef = useRef(0);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startDist: number;
+    startVisibleCount: number;
+    startOffset: number;
+    anchorFraction: number;
+  } | null>(null);
+  const axisTapRef = useRef(0);
   const pointerRef = useRef<{
     active: boolean;
+    dragging: boolean;
+    dragMode: 'pan' | 'scale' | 'none';
     x: number;
     y: number;
+    downX: number;
+    downY: number;
+    downAt: number;
+    lastX: number;
+    lastAt: number;
+    velocityBarsPerMs: number;
     dragStartX: number;
+    dragStartY: number;
     dragStartOffset: number;
+    dragStartScale: number;
     rulerStart: { idx: number; price: number } | null;
     rulerEnd: { idx: number; price: number } | null;
-  }>({ active: false, x: 0, y: 0, dragStartX: 0, dragStartOffset: 0, rulerStart: null, rulerEnd: null });
+  }>({
+    active: false,
+    dragging: false,
+    dragMode: 'none',
+    x: 0,
+    y: 0,
+    downX: 0,
+    downY: 0,
+    downAt: 0,
+    lastX: 0,
+    lastAt: 0,
+    velocityBarsPerMs: 0,
+    dragStartX: 0,
+    dragStartY: 0,
+    dragStartOffset: 0,
+    dragStartScale: 1,
+    rulerStart: null,
+    rulerEnd: null,
+  });
 
   const inst = useMemo(() => instruments.find((i) => i.symbol === symbol), [instruments, symbol]);
   const quote = quotes[symbol];
@@ -204,8 +248,8 @@ export const ChartsScreen: React.FC<Props> = ({
     }
 
     const total = displayCandles.length;
-    const visCount = Math.max(15, Math.min(180, viewRef.current.visibleCount));
-    const maxOffset = Math.max(0, total - visCount);
+    const visCount = Math.max(15, Math.min(250, viewRef.current.visibleCount));
+    const maxOffset = Math.max(0, total - Math.min(visCount, total));
     const offset = Math.max(0, Math.min(maxOffset, viewRef.current.offset));
     viewRef.current.offset = offset;
 
@@ -240,9 +284,19 @@ export const ChartsScreen: React.FC<Props> = ({
       minP = base - 1;
       maxP = base + 1;
     }
-    const pad = (maxP - minP) * 0.1;
+    const baseSpan = maxP - minP;
+    const pad = baseSpan * 0.1;
     minP -= pad;
     maxP += pad;
+
+    // Apply user vertical price-axis drag zoom
+    const scale = Math.max(0.25, Math.min(5, viewRef.current.priceScale));
+    if (Math.abs(scale - 1) > 0.001) {
+      const midP = (minP + maxP) / 2;
+      const halfSpan = ((maxP - minP) / 2) * scale;
+      minP = midP - halfSpan;
+      maxP = midP + halfSpan;
+    }
 
     const priceToY = (p: number) => plotH - ((p - minP) / (maxP - minP)) * plotH;
     const yToPrice = (y: number) => maxP - (y / plotH) * (maxP - minP);
@@ -443,8 +497,8 @@ export const ChartsScreen: React.FC<Props> = ({
       ctx.lineWidth = 1.1;
       ctx.beginPath(); ctx.moveTo(0, bidY); ctx.lineTo(plotW, bidY); ctx.stroke();
 
-      // Right axis Bid pill + candle countdown
-      ctx.fillStyle = '#26A69A';
+      // Right axis Bid pill + candle countdown (exact MT5 teal #268C7F)
+      ctx.fillStyle = '#268C7F';
       ctx.fillRect(plotW, bidY - 11, axisW, 30);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 10.5px "JetBrains Mono", monospace';
@@ -602,17 +656,88 @@ export const ChartsScreen: React.FC<Props> = ({
     };
   }, [drawChart]);
 
+  const stopInertia = useCallback(() => {
+    if (inertiaRafRef.current !== null) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopInertia(), [stopInertia]);
+
+  const maybeLoadOlderCandles = useCallback(() => {
+    if (!onLoadMoreCandles) return;
+    const now = Date.now();
+    if (now - loadMoreCooldownRef.current < 1500) return;
+    const vis = Math.min(viewRef.current.visibleCount, displayCandles.length);
+    const startIdx = displayCandles.length - viewRef.current.offset - vis;
+    if (startIdx <= 12) {
+      loadMoreCooldownRef.current = now;
+      onLoadMoreCandles();
+    }
+  }, [onLoadMoreCandles, displayCandles.length]);
+
+  const resetAutoScale = useCallback(() => {
+    viewRef.current.priceScale = 1;
+    viewRef.current.priceShift = 0;
+    setIsPriceScaled(false);
+    drawChart();
+  }, [drawChart]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    stopInertia();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    const now = performance.now();
+    const plotW = Math.max(40, rect.width - 68);
+
+    activePointersRef.current.set(e.pointerId, { x, y });
+
+    // Two-finger pinch start
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      pinchRef.current = {
+        startDist: Math.max(12, dist),
+        startVisibleCount: viewRef.current.visibleCount,
+        startOffset: viewRef.current.offset,
+        anchorFraction: Math.max(0, Math.min(1, midX / plotW)),
+      };
+      pointerRef.current.dragging = false;
+      pointerRef.current.dragMode = 'none';
+      return;
+    }
+
+    // Double-tap on right price axis resets auto-scale
+    if (x >= plotW) {
+      if (now - axisTapRef.current < 320) {
+        resetAutoScale();
+        axisTapRef.current = 0;
+        return;
+      }
+      axisTapRef.current = now;
+    }
+
     pointerRef.current.active = true;
+    pointerRef.current.dragging = true;
+    pointerRef.current.dragMode = x >= plotW ? 'scale' : 'pan';
     pointerRef.current.x = x;
     pointerRef.current.y = y;
+    pointerRef.current.downX = x;
+    pointerRef.current.downY = y;
+    pointerRef.current.downAt = now;
+    pointerRef.current.lastX = x;
+    pointerRef.current.lastAt = now;
+    pointerRef.current.velocityBarsPerMs = 0;
     pointerRef.current.dragStartX = x;
+    pointerRef.current.dragStartY = y;
     pointerRef.current.dragStartOffset = viewRef.current.offset;
-    if (crosshairMode && rulerMode && displayCandles.length > 0) {
-      const plotW = Math.max(40, rect.width - 68);
+    pointerRef.current.dragStartScale = viewRef.current.priceScale;
+
+    if (crosshairMode && rulerMode && displayCandles.length > 0 && x < plotW) {
       const visCount = Math.min(viewRef.current.visibleCount, displayCandles.length);
       const slot = plotW / Math.max(1, visCount + 4);
       const startIdx = Math.max(0, displayCandles.length - viewRef.current.offset - visCount);
@@ -627,12 +752,34 @@ export const ChartsScreen: React.FC<Props> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    const plotW = Math.max(40, rect.width - 68);
+    const now = performance.now();
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x, y });
+    }
+
+    // Two-finger pinch zoom anchored to midpoint
+    if (activePointersRef.current.size === 2 && pinchRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const ratio = pinchRef.current.startDist / Math.max(12, dist);
+      const nextVis = Math.max(15, Math.min(250, Math.round(pinchRef.current.startVisibleCount * ratio)));
+      const deltaBars = nextVis - pinchRef.current.startVisibleCount;
+      const offsetAdjust = Math.round(deltaBars * (1 - pinchRef.current.anchorFraction));
+      viewRef.current.visibleCount = nextVis;
+      viewRef.current.offset = Math.max(0, pinchRef.current.startOffset - offsetAdjust);
+      maybeLoadOlderCandles();
+      drawChart();
+      return;
+    }
+
     pointerRef.current.x = x;
     pointerRef.current.y = y;
+
     if (crosshairMode) {
       pointerRef.current.active = true;
-      if (rulerMode && e.buttons === 1 && pointerRef.current.rulerStart) {
-        const plotW = Math.max(40, rect.width - 68);
+      if (rulerMode && pointerRef.current.dragging && pointerRef.current.rulerStart) {
         const visCount = Math.min(viewRef.current.visibleCount, displayCandles.length);
         const slot = plotW / Math.max(1, visCount + 4);
         const startIdx = Math.max(0, displayCandles.length - viewRef.current.offset - visCount);
@@ -640,18 +787,110 @@ export const ChartsScreen: React.FC<Props> = ({
         pointerRef.current.rulerEnd = { idx, price: displayCandles[Math.min(displayCandles.length - 1, idx)]?.close ?? quote?.bid ?? 0 };
       }
       drawChart();
-    } else if (e.buttons === 1) {
+      return;
+    }
+
+    if (!pointerRef.current.dragging) return;
+
+    if (pointerRef.current.dragMode === 'scale') {
+      const dy = y - pointerRef.current.dragStartY;
+      const nextScale = Math.max(0.25, Math.min(5, pointerRef.current.dragStartScale * Math.exp(dy * 0.006)));
+      viewRef.current.priceScale = nextScale;
+      setIsPriceScaled(Math.abs(nextScale - 1) > 0.02);
+      drawChart();
+    } else if (pointerRef.current.dragMode === 'pan') {
+      const slot = plotW / Math.max(1, Math.min(viewRef.current.visibleCount, displayCandles.length || 80) + 4);
       const dx = x - pointerRef.current.dragStartX;
-      const barsShift = Math.round(dx / 8);
+      const barsShift = Math.round(dx / Math.max(4, slot));
       viewRef.current.offset = Math.max(0, pointerRef.current.dragStartOffset + barsShift);
+
+      const dt = Math.max(8, now - pointerRef.current.lastAt);
+      const dxStep = x - pointerRef.current.lastX;
+      pointerRef.current.velocityBarsPerMs = (dxStep / Math.max(4, slot)) / dt;
+      pointerRef.current.lastX = x;
+      pointerRef.current.lastAt = now;
+
+      maybeLoadOlderCandles();
       drawChart();
     }
   };
 
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const plotW = Math.max(40, rect.width - 68);
+    const wasTwoTouch = activePointersRef.current.size >= 2;
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) pinchRef.current = null;
+
+    if (!pointerRef.current.dragging) return;
+    pointerRef.current.dragging = false;
+
+    const moveDist = Math.hypot(x - pointerRef.current.downX, y - pointerRef.current.downY);
+    const elapsed = performance.now() - pointerRef.current.downAt;
+
+    // Short clean tap on empty canvas opens MT5 round radial navigation ring
+    if (!wasTwoTouch && !crosshairMode && moveDist < 6 && elapsed < 300 && x < plotW) {
+      setSymDropOpen(false);
+      setTfOpen(false);
+      setRadialMenu((cur) => {
+        if (cur) return null;
+        const pad = 108;
+        const cx = Math.max(pad, Math.min(rect.width - pad, x));
+        const cy = Math.max(pad, Math.min(rect.height - pad, y));
+        return { x: cx, y: cy };
+      });
+      return;
+    }
+
+    // Horizontal pan inertia deceleration
+    if (pointerRef.current.dragMode === 'pan' && Math.abs(pointerRef.current.velocityBarsPerMs) > 0.015) {
+      let vel = pointerRef.current.velocityBarsPerMs * 16; // bars per frame
+      let accum = viewRef.current.offset;
+      const stepInertia = () => {
+        if (Math.abs(vel) < 0.08) {
+          inertiaRafRef.current = null;
+          return;
+        }
+        accum = Math.max(0, accum + vel);
+        const total = displayCandles.length;
+        const vis = Math.min(viewRef.current.visibleCount, total);
+        const maxOff = Math.max(0, total - vis);
+        if (accum >= maxOff) {
+          viewRef.current.offset = maxOff;
+          maybeLoadOlderCandles();
+          drawChart();
+          inertiaRafRef.current = null;
+          return;
+        }
+        viewRef.current.offset = Math.round(accum);
+        vel *= 0.92;
+        maybeLoadOlderCandles();
+        drawChart();
+        inertiaRafRef.current = requestAnimationFrame(stepInertia);
+      };
+      inertiaRafRef.current = requestAnimationFrame(stepInertia);
+    }
+    pointerRef.current.dragMode = 'none';
+  };
+
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    const delta = e.deltaY > 0 ? 8 : -8;
-    viewRef.current.visibleCount = Math.max(20, Math.min(180, viewRef.current.visibleCount + delta));
-    drawChart();
+    stopInertia();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const plotW = Math.max(40, rect.width - 68);
+    const anchorFraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / plotW));
+    const oldVis = viewRef.current.visibleCount;
+    const factor = e.deltaY > 0 ? 1.12 : 0.89;
+    const nextVis = Math.max(15, Math.min(250, Math.round(oldVis * factor)));
+    if (nextVis !== oldVis) {
+      const deltaBars = nextVis - oldVis;
+      const offsetAdjust = Math.round(deltaBars * (1 - anchorFraction));
+      viewRef.current.visibleCount = nextVis;
+      viewRef.current.offset = Math.max(0, viewRef.current.offset - offsetAdjust);
+      maybeLoadOlderCandles();
+      drawChart();
+    }
   };
 
   const adjustLot = (delta: number) => {
@@ -833,9 +1072,125 @@ export const ChartsScreen: React.FC<Props> = ({
           ref={canvasRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
           className="w-full h-full block touch-none select-none cursor-crosshair"
         />
+
+        {/* Auto-scale reset pill when right price axis has been manually dragged */}
+        {isPriceScaled && (
+          <button
+            type="button"
+            onClick={resetAutoScale}
+            className="absolute bottom-8 right-20 z-20 px-2.5 py-1 rounded-full bg-[#151A24]/95 border border-[#2A3244] text-[10px] font-bold text-[#2196F3] flex items-center gap-1 shadow-lg cursor-pointer"
+          >
+            <Maximize2 className="w-3 h-3" /> Auto
+          </button>
+        )}
+
+        {/* Tap-Anywhere Circular MT5 Radial Navigation Ring */}
+        {radialMenu && (
+          <div
+            className="absolute inset-0 z-40"
+            onClick={() => setRadialMenu(null)}
+          >
+            <div
+              className="absolute w-[204px] h-[204px] -translate-x-1/2 -translate-y-1/2"
+              style={{ left: radialMenu.x, top: radialMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Outer ring backdrop */}
+              <div className="absolute inset-0 rounded-full bg-[#0D1017]/90 border border-[#262E3F] shadow-2xl backdrop-blur-sm" />
+              {/* Center hub: active timeframe / close */}
+              <button
+                type="button"
+                onClick={() => setRadialMenu(null)}
+                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-[#1A202D] border border-[#2D374A] text-[11px] font-bold text-white flex items-center justify-center cursor-pointer"
+                title="Close radial menu"
+              >
+                {timeframe}
+              </button>
+              {/* 9 Timeframes around the ring */}
+              {TIMEFRAMES.map((tf, i) => {
+                const angle = (i / TIMEFRAMES.length) * Math.PI * 2 - Math.PI / 2;
+                const radius = 78;
+                const lx = 102 + Math.cos(angle) * radius;
+                const ly = 102 + Math.sin(angle) * radius;
+                const active = tf === timeframe;
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => {
+                      onChangeTimeframe(tf);
+                      setRadialMenu(null);
+                    }}
+                    className={`absolute w-9 h-9 -translate-x-1/2 -translate-y-1/2 rounded-full text-[11px] font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#2196F3] text-white shadow'
+                        : 'text-slate-200 hover:bg-[#1E2636]'
+                    }`}
+                    style={{ left: lx, top: ly }}
+                  >
+                    {tf}
+                  </button>
+                );
+              })}
+              {/* Quick inner ring action icons */}
+              <button
+                type="button"
+                title="Crosshair"
+                onClick={() => {
+                  setCrosshairMode((v) => !v);
+                  setRadialMenu(null);
+                }}
+                className={`absolute w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full flex items-center justify-center cursor-pointer ${
+                  crosshairMode ? 'bg-[#2196F3] text-white' : 'bg-[#151A25] text-slate-300 hover:text-white'
+                }`}
+                style={{ left: 102, top: 62 }}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Indicators"
+                onClick={() => {
+                  setIndOpen(true);
+                  setRadialMenu(null);
+                }}
+                className="absolute w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#151A25] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                style={{ left: 142, top: 102 }}
+              >
+                <span className="font-serif italic text-sm font-bold leading-none">f</span>
+              </button>
+              <button
+                type="button"
+                title="Order Dock"
+                onClick={() => {
+                  setDockOpen(true);
+                  setRadialMenu(null);
+                }}
+                className="absolute w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#151A25] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                style={{ left: 102, top: 142 }}
+              >
+                <Clock className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Settings"
+                onClick={() => {
+                  onOpenSettings?.();
+                  setRadialMenu(null);
+                }}
+                className="absolute w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#151A25] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                style={{ left: 62, top: 102 }}
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Quick Symbol Dropdown */}
         {symDropOpen && (

@@ -180,6 +180,7 @@ export type TerminalView =
   | 'journal'
   | 'settings'
   | 'certificates'
+  | 'algo'
   | 'about'
   | 'guide'
   | 'login';

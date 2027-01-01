@@ -20,7 +20,11 @@ import {
   syncAllocationInTx,
   verifyAndDebitAllocationInTx,
 } from '../metat5/service.ts';
-import { syncTerminalAccountBalanceAfterTransfer } from '../terminal/engine.ts';
+import {
+  syncTerminalAccountBalanceAfterTransfer,
+  syncTerminalAccountBalanceInTx,
+  broadcastTerminalAccountBalanceSync,
+} from '../terminal/engine.ts';
 import {
   buildPhoneCandidates,
   calculateMpesaFeeKsh,
@@ -2673,6 +2677,29 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
       ]
     );
 
+    let syncedSourceTermId: number | null = null;
+    let syncedDestTermId: number | null = null;
+    if (sourceAccountRef) {
+      syncedSourceTermId = await syncTerminalAccountBalanceInTx(client, {
+        userId: req.user!.id,
+        accountRef: sourceAccountRef,
+        delta: -amt,
+        mode,
+        referenceId: ref,
+        comment: `Transfer out to ${bucketDisplayName(toBucket)}`,
+      });
+    }
+    if (destinationAccountRef) {
+      syncedDestTermId = await syncTerminalAccountBalanceInTx(client, {
+        userId: req.user!.id,
+        accountRef: destinationAccountRef,
+        delta: amt,
+        mode,
+        referenceId: ref,
+        comment: `Transfer in from ${bucketDisplayName(fromBucket)}`,
+      });
+    }
+
     await client.query('COMMIT');
     releaseClient();
     invalidateAuthUserCache(req.user!.id);
@@ -2690,24 +2717,32 @@ router.post('/cashier/transfer', requireDb, requireAuth, async (req: AuthRequest
     derivWs.emitUserEvent(req.user!.id, 'account_updated', { userId: req.user!.id });
 
     if (sourceAccountRef) {
-      void syncTerminalAccountBalanceAfterTransfer({
-        userId: req.user!.id,
-        accountRef: sourceAccountRef,
-        delta: -amt,
-        mode,
-        referenceId: ref,
-        comment: `Transfer out to ${bucketDisplayName(toBucket)}`,
-      });
+      if (syncedSourceTermId) {
+        void broadcastTerminalAccountBalanceSync(req.user!.id, syncedSourceTermId);
+      } else {
+        void syncTerminalAccountBalanceAfterTransfer({
+          userId: req.user!.id,
+          accountRef: sourceAccountRef,
+          delta: -amt,
+          mode,
+          referenceId: ref,
+          comment: `Transfer out to ${bucketDisplayName(toBucket)}`,
+        });
+      }
     }
     if (destinationAccountRef) {
-      void syncTerminalAccountBalanceAfterTransfer({
-        userId: req.user!.id,
-        accountRef: destinationAccountRef,
-        delta: amt,
-        mode,
-        referenceId: ref,
-        comment: `Transfer in from ${bucketDisplayName(fromBucket)}`,
-      });
+      if (syncedDestTermId) {
+        void broadcastTerminalAccountBalanceSync(req.user!.id, syncedDestTermId);
+      } else {
+        void syncTerminalAccountBalanceAfterTransfer({
+          userId: req.user!.id,
+          accountRef: destinationAccountRef,
+          delta: amt,
+          mode,
+          referenceId: ref,
+          comment: `Transfer in from ${bucketDisplayName(fromBucket)}`,
+        });
+      }
     }
 
     await addNotification(

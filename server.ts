@@ -54,6 +54,7 @@ import terminalRoutes from './server/routes/terminal.ts';
 import { derivFeed } from './server/terminal/deriv-feed.ts';
 import { initTerminalEngine } from './server/terminal/engine.ts';
 import { createTerminalWebSocketServer } from './server/terminal/ws-terminal.ts';
+import { startScalperBotWorker, stopScalperBotWorker } from './server/terminal/scalper-bot-engine.ts';
 import {
   getActiveExposureSymbols,
   getBrokerEngineStats,
@@ -1262,6 +1263,7 @@ async function bootstrapServer() {
     stopPendingWithdrawalScheduler();
     stopLogRetentionScheduler();
     shutdownMetaT5BrokerWebSocketServer();
+    stopScalperBotWorker();
     derivFeed.shutdown();
     derivWs.stopMarketFeed();
 
@@ -1316,6 +1318,7 @@ async function bootstrapServer() {
             derivFeed.init().catch((feedErr) => {
               console.warn('[Startup] Embedded terminal Deriv feed init deferred:', formatDatabaseErrorSummary(feedErr));
             });
+            startScalperBotWorker(4000);
             if (config.enableBackgroundStrategyEngine) {
               restoreBotRunsOnStartup().catch((botErr) => {
                 console.warn('[Startup] Optional bot run recovery deferred:', formatDatabaseErrorSummary(botErr));

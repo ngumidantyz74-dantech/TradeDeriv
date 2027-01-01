@@ -45,6 +45,61 @@ function generateDemoAccountNumber(): string {
   return String(crypto.randomInt(40_000_000, 49_999_999));
 }
 
+function generateNumericRealAccountNumber(): string {
+  return String(crypto.randomInt(10_000_000, 39_999_999));
+}
+
+export async function allocateUniqueNumericAccountNumber(
+  serverName: string,
+  classification: 'real' | 'demo',
+  preferredSeed?: string | number
+): Promise<string> {
+  if (preferredSeed !== undefined && preferredSeed !== null) {
+    const digitsOnly = String(preferredSeed).replace(/\D+/g, '');
+    if (digitsOnly.length >= 6 && digitsOnly.length <= 12) {
+      const candidate = digitsOnly.slice(-8).padStart(8, '1');
+      const taken = await queryOne<{ id: number }>(
+        `SELECT id FROM terminal_accounts WHERE LOWER(account_number) = LOWER($1) AND LOWER(server_name) = LOWER($2) LIMIT 1`,
+        [candidate, serverName]
+      );
+      if (!taken) return candidate;
+    }
+  }
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const candidate = classification === 'demo' ? generateDemoAccountNumber() : generateNumericRealAccountNumber();
+    const taken = await queryOne<{ id: number }>(
+      `SELECT id FROM terminal_accounts WHERE LOWER(account_number) = LOWER($1) AND LOWER(server_name) = LOWER($2) LIMIT 1`,
+      [candidate, serverName]
+    );
+    if (!taken) return candidate;
+  }
+  return String(crypto.randomInt(50_000_000, 89_999_999));
+}
+
+export function emitTerminalAccountSync(userId: number, accountId: number, overview: any): void {
+  terminalEvents.emit('trade:update', { userId, accountId, overview });
+  if (overview?.metrics) {
+    terminalEvents.emit('account:equity', {
+      userId,
+      accountId,
+      metrics: overview.metrics,
+      positions: overview.positions || [],
+    });
+    terminalEvents.emit('balance:update', {
+      userId,
+      accountId,
+      account: overview.account || null,
+      balance: overview.metrics.balance,
+      equity: overview.metrics.equity,
+      margin: overview.metrics.margin,
+      freeMargin: overview.metrics.freeMargin,
+      marginLevelPct: overview.metrics.marginLevelPct,
+      metrics: overview.metrics,
+      timestamp: Date.now(),
+    });
+  }
+}
+
 export function serializeTerminalAccount(row: any) {
   return {
     id: Number(row.id),
@@ -112,8 +167,8 @@ export async function ensureDemoTerminalAccount(userId: number, holderName?: str
       .toUpperCase();
   }
 
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const accNum = generateDemoAccountNumber();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const accNum = await allocateUniqueNumericAccountNumber('Deriv-Demo', 'demo');
     const row = await queryOne<any>(
       `INSERT INTO terminal_accounts (
          user_id, account_number, server_name, broker_code, broker_name, holder_name,
@@ -139,6 +194,44 @@ export async function ensureDemoTerminalAccount(userId: number, holderName?: str
     [userId]
   );
   return fallback ? serializeTerminalAccount(fallback) : null;
+}
+
+export async function createDemoTerminalAccount(
+  userId: number,
+  opts?: { holderName?: string; serverName?: string; leverage?: number; initialBalance?: number; currency?: string }
+) {
+  let resolvedHolder = (opts?.holderName || '').trim().toUpperCase();
+  if (!resolvedHolder) {
+    const u = await queryOne<any>('SELECT full_name, email FROM users WHERE id = $1', [userId]);
+    resolvedHolder = String(u?.full_name || u?.email?.split('@')[0] || 'DERIV TRADER')
+      .trim()
+      .toUpperCase();
+  }
+  const serverName = String(opts?.serverName || 'Deriv-Demo').trim() || 'Deriv-Demo';
+  const leverage = [100, 200, 500, 1000].includes(Number(opts?.leverage)) ? Number(opts?.leverage) : 1000;
+  const currency = ['USD', 'EUR', 'GBP'].includes(String(opts?.currency || 'USD').toUpperCase())
+    ? String(opts?.currency || 'USD').toUpperCase()
+    : 'USD';
+  const initialBalance = Math.max(100, Math.min(100000, Number(opts?.initialBalance ?? 10000)));
+  const accNum = await allocateUniqueNumericAccountNumber(serverName, 'demo');
+  const row = await queryOne<any>(
+    `INSERT INTO terminal_accounts (
+       user_id, account_number, server_name, broker_code, broker_name, holder_name,
+       classification, region, margin_mode, currency, leverage, balance, credit, trading_enabled, status
+     )
+     VALUES ($1, $2, $3, 'DerivSVG', 'Deriv (SVG) LLC', $4, 'demo', 'SVG', 'Hedging', $5, $6, $7, 0.00, TRUE, 'active')
+     RETURNING *`,
+    [userId, accNum, serverName, resolvedHolder, currency, leverage, initialBalance]
+  );
+  if (row) {
+    await appendJournalLog({
+      userId,
+      accountId: Number(row.id),
+      source: 'Accounts',
+      message: `Demo account ${accNum} opened on ${serverName} (${initialBalance.toFixed(2)} ${currency})`,
+    });
+  }
+  return row ? serializeTerminalAccount(row) : null;
 }
 
 function deriveEightDigitAccountNumber(seed: string, fallbackOffset = 0): string {
@@ -239,6 +332,7 @@ export async function syncUserTerminalAccountsFromAuthoritative(
           [ref, authBal, leverage, currency, unlinkedDemo.id, userId]
         );
       } else {
+        const uniqueNum = await allocateUniqueNumericAccountNumber(serverName, classification, accNum);
         await execute(
           `INSERT INTO terminal_accounts (
              user_id, account_number, server_name, broker_code, broker_name, holder_name,
@@ -251,7 +345,7 @@ export async function syncUserTerminalAccountsFromAuthoritative(
                  balance = EXCLUDED.balance,
                  leverage = EXCLUDED.leverage,
                  updated_at = NOW()`,
-          [userId, accNum, serverName, resolvedHolder, classification, currency, leverage, authBal, ref]
+          [userId, uniqueNum, serverName, resolvedHolder, classification, currency, leverage, authBal, ref]
         );
       }
     }
@@ -273,8 +367,78 @@ export async function syncUserTerminalAccountsFromAuthoritative(
 }
 
 /**
+ * Updates `terminal_accounts.balance` and appends a `balance` deal inside the SAME PostgreSQL
+ * transaction as a Wallet <-> CFD transfer, returning the touched `accountId` so callers can
+ * immediately broadcast `balance:update` + `account:equity` after COMMIT (zero polling delay).
+ */
+export async function syncTerminalAccountBalanceInTx(
+  client: any,
+  params: {
+    userId: number;
+    accountRef: string;
+    delta: number;
+    mode: 'real' | 'demo';
+    referenceId: string;
+    comment?: string;
+  }
+): Promise<number | null> {
+  if (!params.accountRef) return null;
+  const m5Res = await client.query(
+    `SELECT allocated_balance, external_login_id, leverage, currency, is_virtual
+     FROM metat5_accounts
+     WHERE metat5_account_ref = $1 AND user_id = $2
+     LIMIT 1`,
+    [params.accountRef, params.userId]
+  );
+  if (m5Res.rows.length === 0) return null;
+  const authBal = Number(m5Res.rows[0].allocated_balance ?? 0);
+
+  const termRes = await client.query(
+    `SELECT id, balance FROM terminal_accounts
+     WHERE user_id = $1 AND linked_metat5_ref = $2
+     FOR UPDATE`,
+    [params.userId, params.accountRef]
+  );
+  if (termRes.rows.length === 0) return null;
+  const termAccId = Number(termRes.rows[0].id);
+
+  await client.query(
+    `UPDATE terminal_accounts SET balance = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
+    [authBal, termAccId, params.userId]
+  );
+
+  if (Math.abs(params.delta) > 0.001) {
+    const ticket = generateTicketNumber();
+    await client.query(
+      `INSERT INTO terminal_history_deals (
+         deal_ticket, account_id, user_id, symbol, side, entry_type, volume, open_price, close_price, profit, comment
+       )
+       VALUES ($1,$2,$3,'BALANCE',$4,'balance',0,0,0,$5,$6)`,
+      [
+        ticket,
+        termAccId,
+        params.userId,
+        params.delta >= 0 ? 'buy' : 'sell',
+        Number(params.delta.toFixed(2)),
+        String(params.comment || `Transfer ${params.referenceId}`).slice(0, 120),
+      ]
+    );
+  }
+  return termAccId;
+}
+
+export async function broadcastTerminalAccountBalanceSync(userId: number, accountId: number): Promise<void> {
+  try {
+    const overview = await getAccountOverview(userId, accountId);
+    emitTerminalAccountSync(userId, accountId, overview);
+  } catch {
+    // non-fatal WS emit
+  }
+}
+
+/**
  * Mirrors an authoritative Wallet <-> CFD transfer immediately into `terminal_accounts`,
- * appends a `balance` deal in `terminal_history_deals`, and broadcasts `trade:update` on `/ws/terminal`.
+ * appends a `balance` deal in `terminal_history_deals`, and broadcasts `trade:update` + `balance:update` on `/ws/terminal`.
  */
 export async function syncTerminalAccountBalanceAfterTransfer(params: {
   userId: number;
@@ -312,11 +476,7 @@ export async function syncTerminalAccountBalanceAfterTransfer(params: {
     }
 
     const overview = await getAccountOverview(params.userId, Number(termAcc.id));
-    terminalEvents.emit('trade:update', {
-      userId: params.userId,
-      accountId: Number(termAcc.id),
-      overview,
-    });
+    emitTerminalAccountSync(params.userId, Number(termAcc.id), overview);
   } catch {
     // Non-fatal real-time broadcast sync
   }
@@ -768,7 +928,7 @@ export async function placeTerminalOrder(input: PlaceOrderInput) {
     });
 
     const overview = await getAccountOverview(input.userId, input.accountId);
-    terminalEvents.emit('trade:update', { userId: input.userId, accountId: input.accountId, overview });
+    emitTerminalAccountSync(input.userId, input.accountId, overview);
     return {
       order: serializeOrder(result.order),
       position: enrichPosition(result.position, currency, leverage),
@@ -1009,8 +1169,43 @@ export async function closeTerminalPosition(params: {
   });
 
   const overview = await getAccountOverview(ownerUserId, accountId);
-  terminalEvents.emit('trade:update', { userId: ownerUserId, accountId, overview });
+  emitTerminalAccountSync(ownerUserId, accountId, overview);
   return { deal: result.deal, realizedProfit: result.realizedProfit, newBalance: result.newBalance, overview };
+}
+
+export async function bulkCloseTerminalPositions(params: {
+  userId: number;
+  accountId: number;
+  scope: 'all' | 'profitable' | 'losing';
+}) {
+  const overviewBefore = await getAccountOverview(params.userId, params.accountId);
+  const targets = overviewBefore.positions.filter((p) => {
+    if (params.scope === 'profitable') return p.profit > 0;
+    if (params.scope === 'losing') return p.profit < 0;
+    return true;
+  });
+  let closedCount = 0;
+  let totalRealizedProfit = 0;
+  for (const pos of targets) {
+    try {
+      const r = await closeTerminalPosition({
+        userId: params.userId,
+        positionId: pos.id,
+        reason: params.scope === 'all' ? 'Close All' : params.scope === 'profitable' ? 'Close Profitable' : 'Close Losing',
+      });
+      closedCount++;
+      totalRealizedProfit += Number(r.realizedProfit || 0);
+    } catch {
+      // skip already closed positions
+    }
+  }
+  const overview = await getAccountOverview(params.userId, params.accountId);
+  emitTerminalAccountSync(params.userId, params.accountId, overview);
+  return {
+    closedCount,
+    totalRealizedProfit: Number(totalRealizedProfit.toFixed(2)),
+    overview,
+  };
 }
 
 export async function cancelTerminalOrder(params: {

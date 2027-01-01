@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Trash2, CheckCircle2, Mail, Newspaper, Calendar, BookOpen, Award, Info, HelpCircle } from 'lucide-react';
+import { Menu, Trash2, CheckCircle2, Mail, Newspaper, Calendar, BookOpen, Award, Info, HelpCircle, Send } from 'lucide-react';
 import { terminalFetch } from '../api';
-import type { TerminalPreferences, TerminalView } from '../types';
+import type { TerminalAccount, TerminalPreferences, TerminalView } from '../types';
 
 interface HeaderProps {
   title: string;
@@ -19,16 +19,19 @@ const ScreenHeader: React.FC<HeaderProps> = ({ title, onOpenMenu }) => (
 
 export const UtilityScreen: React.FC<{
   view: TerminalView;
+  account?: TerminalAccount | null;
   preferences: TerminalPreferences;
   onOpenMenu: () => void;
   onUpdatePreferences: (patch: Partial<TerminalPreferences>) => void;
   onUnreadChange: (count: number) => void;
-}> = ({ view, preferences, onOpenMenu, onUpdatePreferences, onUnreadChange }) => {
+}> = ({ view, account = null, preferences, onOpenMenu, onUpdatePreferences, onUnreadChange }) => {
   const [mailbox, setMailbox] = useState<any[]>([]);
   const [selectedMail, setSelectedMail] = useState<any | null>(null);
   const [news, setNews] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
+  const [algoBots, setAlgoBots] = useState<any[]>([]);
+  const [algoLoading, setAlgoLoading] = useState(false);
   const [lotInput, setLotInput] = useState(String(preferences.defaultLot));
 
   useEffect(() => {
@@ -50,8 +53,14 @@ export const UtilityScreen: React.FC<{
       terminalFetch('/api/terminal/calendar').then((r) => setEvents(r.events || [])).catch(() => {});
     } else if (view === 'journal') {
       terminalFetch('/api/terminal/journal').then((r) => setLogs(r.logs || [])).catch(() => {});
+    } else if (view === 'algo' && account?.id) {
+      setAlgoLoading(true);
+      terminalFetch(`/api/terminal/algo-bots?accountId=${account.id}`)
+        .then((r) => setAlgoBots(Array.isArray(r.bots) ? r.bots : []))
+        .catch(() => setAlgoBots([]))
+        .finally(() => setAlgoLoading(false));
     }
-  }, [view, onUnreadChange]);
+  }, [view, account?.id, onUnreadChange]);
 
   if (view === 'mailbox' || view === 'messages') {
     return (
@@ -254,6 +263,64 @@ export const UtilityScreen: React.FC<{
             <CheckCircle2 className="w-4 h-4 text-[#26A69A] shrink-0" />
             All chart timeframes, indicators, watchlists, and defaults sync to your account.
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === 'algo') {
+    const ccy = account?.currency || 'USD';
+    return (
+      <div className="h-full bg-[#000000] text-white flex flex-col">
+        <ScreenHeader title="MQL5 Algo Trading" onOpenMenu={onOpenMenu} />
+        <div className="flex-1 overflow-y-auto divide-y divide-[#141821]">
+          {algoLoading && (
+            <div className="py-10 text-center text-xs text-slate-500">Loading algorithms...</div>
+          )}
+          {!algoLoading && algoBots.map((bot) => {
+            const running = bot.status === 'Running';
+            const pnl = Number(bot.totalProfit ?? 0);
+            return (
+              <div key={bot.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0 flex items-start gap-3">
+                  <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${running ? 'bg-[#26A69A]/15 text-[#26A69A]' : 'bg-[#1A1F2B] text-slate-400'}`}>
+                    <Send className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{bot.botName}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {bot.symbol} · {bot.timeframe} · {Number(bot.lotSize)} lot
+                    </div>
+                    <div className="text-[11px] terminal-mono text-slate-500 mt-0.5">
+                      {Number(bot.totalTrades || 0)} trades
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0 space-y-1">
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      running ? 'bg-[#26A69A]/20 text-[#26A69A]' : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {running ? 'Running' : 'Paused'}
+                  </span>
+                  <div className={`text-xs font-bold terminal-mono ${pnl >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                    {pnl >= 0 ? '+' : ''}
+                    {pnl.toFixed(2)} {ccy}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {!algoLoading && algoBots.length === 0 && (
+            <div className="py-16 px-6 text-center space-y-2">
+              <Send className="w-8 h-8 text-slate-600 mx-auto" />
+              <div className="text-sm font-semibold text-slate-300">No active algorithms</div>
+              <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                No automated trading algorithms are currently assigned to this account.
+              </p>
+            </div>
+          )}
         </div>
       </div>
     );

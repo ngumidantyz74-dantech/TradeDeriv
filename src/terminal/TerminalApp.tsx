@@ -86,6 +86,9 @@ export const TerminalApp: React.FC = () => {
   const [orderModalSymbol, setOrderModalSymbol] = useState('Step Index');
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
 
+  const [candleCount, setCandleCount] = useState(200);
+  const [promptLoginGate, setPromptLoginGate] = useState(false);
+
   const wsRef = useRef<WebSocket | null>(null);
 
   const showToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
@@ -98,6 +101,7 @@ export const TerminalApp: React.FC = () => {
   const initialSrvParam = urlParams.get('server') || '';
   const initialModeParam = urlParams.get('mode') || '';
   const initialRefParam = urlParams.get('accountRef') || '';
+  const promptLoginParam = urlParams.get('promptLogin') === '1';
 
   const loadOverview = useCallback(async (accountId: number) => {
     try {
@@ -111,10 +115,10 @@ export const TerminalApp: React.FC = () => {
     }
   }, []);
 
-  const loadCandles = useCallback(async (sym: string, tf: string) => {
+  const loadCandles = useCallback(async (sym: string, tf: string, count = 200) => {
     try {
       const res = await terminalFetch(
-        `/api/terminal/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&count=200`
+        `/api/terminal/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&count=${count}`
       );
       if (Array.isArray(res.candles)) setCandles(res.candles);
       if (res.quote) {
@@ -146,6 +150,13 @@ export const TerminalApp: React.FC = () => {
         setServers(brokerRes.servers || []);
         setInstruments(instRes.instruments || []);
 
+        if (promptLoginParam && initialAccParam) {
+          setPromptLoginGate(true);
+          setAuthenticated(false);
+          setView('login');
+          return;
+        }
+
         if (sessRes?.authenticated && sessRes.activeAccount) {
           setAuthenticated(true);
           setAccounts(sessRes.accounts || []);
@@ -169,7 +180,7 @@ export const TerminalApp: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [initialAccParam, initialSrvParam, initialModeParam, initialRefParam, loadOverview]);
+  }, [initialAccParam, initialSrvParam, initialModeParam, initialRefParam, promptLoginParam, loadOverview]);
 
   // Initial quotes snapshot + candle fetch
   useEffect(() => {
@@ -186,9 +197,17 @@ export const TerminalApp: React.FC = () => {
   }, [authenticated]);
 
   useEffect(() => {
+    setCandleCount(200);
+  }, [chartSymbol, preferences.timeframe]);
+
+  useEffect(() => {
     if (!authenticated || !chartSymbol) return;
-    void loadCandles(chartSymbol, preferences.timeframe);
-  }, [authenticated, chartSymbol, preferences.timeframe, loadCandles]);
+    void loadCandles(chartSymbol, preferences.timeframe, candleCount);
+  }, [authenticated, chartSymbol, preferences.timeframe, candleCount, loadCandles]);
+
+  const handleLoadMoreCandles = useCallback(() => {
+    setCandleCount((c) => Math.min(500, c + 120));
+  }, []);
 
   // WebSocket real-time ticks & account updates
   useEffect(() => {
@@ -229,6 +248,13 @@ export const TerminalApp: React.FC = () => {
         } else if (msg.type === 'account:equity' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
+        } else if (msg.type === 'balance:update' && msg.data) {
+          if (msg.data.metrics) setMetrics(msg.data.metrics);
+          if (msg.data.account) {
+            setActiveAccount(msg.data.account);
+          } else if (typeof msg.data.balance === 'number') {
+            setActiveAccount((prev) => (prev ? { ...prev, balance: msg.data.balance } : prev));
+          }
         }
       };
 
@@ -283,6 +309,7 @@ export const TerminalApp: React.FC = () => {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    setPromptLoginGate(false);
     setAuthenticated(true);
     setAccounts(res.accounts || []);
     setActiveAccount(res.activeAccount || null);
@@ -294,6 +321,22 @@ export const TerminalApp: React.FC = () => {
     }
     setView('quotes');
     showToast('Connected to Deriv (SVG) LLC');
+  };
+
+  const handleOpenDemo = async (opts: { holderName: string; deposit: number; leverage: number }) => {
+    const res = await terminalFetch('/api/terminal/accounts/demo/open', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+    if (res.account) {
+      setAccounts(Array.isArray(res.accounts) ? res.accounts : [res.account]);
+      setActiveAccount(res.account);
+      setAuthenticated(true);
+      setPromptLoginGate(false);
+      await loadOverview(res.account.id);
+      setView('quotes');
+      showToast(`Demo ${res.account.accountNumber} opened`);
+    }
   };
 
   const handleSelectAccount = async (acc: TerminalAccount) => {
@@ -362,6 +405,36 @@ export const TerminalApp: React.FC = () => {
     comment?: string;
   }) => {
     if (!activeAccount) throw new Error('No active account');
+    const tempId = -Date.now();
+    const prevPositions = positions;
+    const liveQ = quotes[payload.symbol];
+    if (payload.type === 'market' && liveQ) {
+      const entry = payload.side === 'buy' ? liveQ.ask : liveQ.bid;
+      const inst = instruments.find((i) => i.symbol === payload.symbol);
+      setPositions((cur) => [
+        {
+          id: tempId,
+          ticketNumber: 'PENDING',
+          accountId: activeAccount.id,
+          symbol: payload.symbol,
+          side: payload.side,
+          volume: payload.volume,
+          openPrice: entry,
+          currentPrice: payload.side === 'buy' ? liveQ.bid : liveQ.ask,
+          stopLoss: payload.stopLoss ?? null,
+          takeProfit: payload.takeProfit ?? null,
+          swap: 0,
+          commission: 0,
+          profit: 0,
+          margin: 0,
+          digits: liveQ.digits ?? inst?.digits ?? 2,
+          volumeStep: inst?.volumeStep ?? 0.01,
+          comment: '',
+          openedAt: new Date().toISOString(),
+        },
+        ...cur,
+      ]);
+    }
     try {
       const res = await terminalFetch('/api/terminal/orders', {
         method: 'POST',
@@ -370,14 +443,19 @@ export const TerminalApp: React.FC = () => {
       if (res.overview?.metrics) setMetrics(res.overview.metrics);
       if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
       if (Array.isArray(res.overview?.pendingOrders)) setPendingOrders(res.overview.pendingOrders);
-      showToast(`${payload.side.toUpperCase()} ${payload.volume} ${payload.symbol} submitted`);
+      showToast(`${payload.side.toUpperCase()} ${payload.volume} ${payload.symbol} executed`);
     } catch (err: any) {
+      if (payload.type === 'market' && liveQ) setPositions(prevPositions);
       showToast(err?.message || 'Order failed', 'err');
       throw err;
     }
   };
 
   const handleClosePosition = async (positionId: number, volume?: number) => {
+    const prevPositions = positions;
+    if (!volume) {
+      setPositions((cur) => cur.filter((p) => p.id !== positionId));
+    }
     try {
       const res = await terminalFetch(`/api/terminal/positions/${positionId}/close`, {
         method: 'POST',
@@ -388,7 +466,33 @@ export const TerminalApp: React.FC = () => {
       if (res.overview?.account) setActiveAccount(res.overview.account);
       showToast(`Position closed (${Number(res.realizedProfit || 0).toFixed(2)})`);
     } catch (err: any) {
+      setPositions(prevPositions);
       showToast(err?.message || 'Close failed', 'err');
+    }
+  };
+
+  const handleBulkClose = async (scope: 'all' | 'profitable' | 'losing') => {
+    if (!activeAccount) return;
+    const prevPositions = positions;
+    setPositions((cur) =>
+      cur.filter((p) => {
+        if (scope === 'profitable') return p.profit <= 0;
+        if (scope === 'losing') return p.profit >= 0;
+        return false;
+      })
+    );
+    try {
+      const res = await terminalFetch('/api/terminal/positions/bulk-close', {
+        method: 'POST',
+        body: JSON.stringify({ accountId: activeAccount.id, scope }),
+      });
+      if (res.overview?.metrics) setMetrics(res.overview.metrics);
+      if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
+      if (res.overview?.account) setActiveAccount(res.overview.account);
+      showToast(`Closed ${Number(res.closedCount || 0)} position(s) (${Number(res.totalRealizedProfit || 0).toFixed(2)})`);
+    } catch (err: any) {
+      setPositions(prevPositions);
+      showToast(err?.message || 'Bulk close failed', 'err');
     }
   };
 
@@ -406,11 +510,14 @@ export const TerminalApp: React.FC = () => {
   };
 
   const handleCancelOrder = async (orderId: number) => {
+    const prevOrders = pendingOrders;
+    setPendingOrders((cur) => cur.filter((o) => o.id !== orderId));
     try {
       const res = await terminalFetch(`/api/terminal/orders/${orderId}`, { method: 'DELETE' });
       if (Array.isArray(res.overview?.pendingOrders)) setPendingOrders(res.overview.pendingOrders);
       showToast('Pending order cancelled');
     } catch (err: any) {
+      setPendingOrders(prevOrders);
       showToast(err?.message || 'Cancel failed', 'err');
     }
   };
@@ -431,9 +538,12 @@ export const TerminalApp: React.FC = () => {
           servers={servers}
           initialAccountNumber={initialAccParam}
           initialServer={initialSrvParam || 'Deriv-Demo'}
+          initialMode={initialModeParam}
+          lockAccount={promptLoginGate || promptLoginParam}
           canGoBack={authenticated}
           onBack={() => setView('accounts')}
           onLogin={handleLogin}
+          onOpenDemo={authenticated ? handleOpenDemo : undefined}
         />
       </div>
     );
@@ -478,6 +588,8 @@ export const TerminalApp: React.FC = () => {
             onChangeSymbol={setChartSymbol}
             onChangeTimeframe={(tf) => updatePreferences({ timeframe: tf })}
             onUpdateIndicators={(ind: IndicatorConfig[]) => updatePreferences({ indicators: ind })}
+            onLoadMoreCandles={handleLoadMoreCandles}
+            onOpenSettings={() => setView('settings')}
             onQuickOrder={handlePlaceOrder}
             onOpenOrderModal={(sym) => {
               setOrderModalSymbol(sym);
@@ -502,6 +614,7 @@ export const TerminalApp: React.FC = () => {
               setView('charts');
             }}
             onClosePosition={handleClosePosition}
+            onBulkClose={handleBulkClose}
             onModifyPosition={handleModifyPosition}
             onCancelOrder={handleCancelOrder}
           />
@@ -525,6 +638,7 @@ export const TerminalApp: React.FC = () => {
         return (
           <UtilityScreen
             view={target}
+            account={activeAccount}
             preferences={preferences}
             onOpenMenu={() => setDrawerOpen(true)}
             onUpdatePreferences={updatePreferences}
@@ -588,7 +702,21 @@ export const TerminalApp: React.FC = () => {
                     }`}
                   >
                     <Icon className="w-4 h-4" />
-                    <span>{n.label}</span>
+                    {n.view === 'trade' ? (
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[9px] terminal-mono font-bold leading-tight ${
+                          metrics.floatingPnl !== 0
+                            ? metrics.floatingPnl >= 0
+                              ? 'bg-[#2196F3]/20 text-[#2196F3]'
+                              : 'bg-[#EF5350]/20 text-[#EF5350]'
+                            : 'bg-[#1D2432] text-slate-300'
+                        }`}
+                      >
+                        {(metrics.floatingPnl !== 0 ? metrics.floatingPnl : metrics.balance).toFixed(2)}
+                      </span>
+                    ) : (
+                      <span>{n.label}</span>
+                    )}
                   </button>
                 );
               })}
@@ -614,7 +742,21 @@ export const TerminalApp: React.FC = () => {
                     }`}
                   >
                     <Icon className="w-4 h-4" />
-                    <span>{n.label}</span>
+                    {n.view === 'trade' ? (
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[9px] terminal-mono font-bold leading-tight ${
+                          metrics.floatingPnl !== 0
+                            ? metrics.floatingPnl >= 0
+                              ? 'bg-[#2196F3]/20 text-[#2196F3]'
+                              : 'bg-[#EF5350]/20 text-[#EF5350]'
+                            : 'bg-[#1D2432] text-slate-300'
+                        }`}
+                      >
+                        {(metrics.floatingPnl !== 0 ? metrics.floatingPnl : metrics.balance).toFixed(2)}
+                      </span>
+                    ) : (
+                      <span>{n.label}</span>
+                    )}
                     {n.badge && n.badge > 0 ? (
                       <span className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[#EF5350]" />
                     ) : null}

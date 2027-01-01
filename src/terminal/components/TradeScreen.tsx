@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Menu, Plus, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Menu, Plus, X, ArrowUpDown, ArrowUp, ArrowDown, Layers } from 'lucide-react';
 import type { TerminalAccount, TerminalMetrics, TerminalOrder, TerminalPosition } from '../types';
 
 interface Props {
@@ -11,6 +11,7 @@ interface Props {
   onOpenNewOrder: (symbol?: string) => void;
   onOpenChart: (symbol: string) => void;
   onClosePosition: (positionId: number, volume?: number) => Promise<void>;
+  onBulkClose?: (scope: 'all' | 'profitable' | 'losing') => Promise<void>;
   onModifyPosition: (positionId: number, sl: number | null, tp: number | null) => Promise<void>;
   onCancelOrder: (orderId: number) => Promise<void>;
 }
@@ -34,6 +35,7 @@ export const TradeScreen: React.FC<Props> = ({
   onOpenNewOrder,
   onOpenChart,
   onClosePosition,
+  onBulkClose,
   onModifyPosition,
   onCancelOrder,
 }) => {
@@ -43,6 +45,31 @@ export const TradeScreen: React.FC<Props> = ({
   const [tpInput, setTpInput] = useState('');
   const [closePos, setClosePos] = useState<TerminalPosition | null>(null);
   const [closeVol, setCloseVol] = useState('');
+  const [sortOpen, setSortOpen] = useState(false);
+  const [sortBy, setSortBy] = useState<'order' | 'time' | 'symbol' | 'profit'>('time');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [bulkOpen, setBulkOpen] = useState(false);
+
+  const sortedPositions = useMemo(() => {
+    const arr = [...positions];
+    const mult = sortDir === 'asc' ? 1 : -1;
+    arr.sort((a, b) => {
+      if (sortBy === 'symbol') return a.symbol.localeCompare(b.symbol) * mult;
+      if (sortBy === 'profit') return (a.profit - b.profit) * mult;
+      if (sortBy === 'order') return (Number(a.ticketNumber) - Number(b.ticketNumber)) * mult;
+      return (new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime()) * mult;
+    });
+    return arr;
+  }, [positions, sortBy, sortDir]);
+
+  const selectSort = (field: 'order' | 'time' | 'symbol' | 'profit') => {
+    if (sortBy === field) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortBy(field);
+      setSortDir(field === 'profit' ? 'desc' : 'asc');
+    }
+    setSortOpen(false);
+  };
 
   const ccy = account?.currency || 'USD';
   const pnlColor = metrics.floatingPnl >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]';
@@ -59,7 +86,7 @@ export const TradeScreen: React.FC<Props> = ({
   };
 
   return (
-    <div className="h-full bg-[#000000] text-white flex flex-col">
+    <div className="relative h-full bg-[#000000] text-white flex flex-col">
       <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button type="button" onClick={onOpenMenu} className="p-2 text-slate-300 hover:text-white cursor-pointer">
@@ -68,19 +95,64 @@ export const TradeScreen: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="text-[11px] text-slate-400 leading-none">Trade</div>
             <div className={`text-[15px] font-bold terminal-mono leading-tight ${pnlColor}`}>
-              {metrics.floatingPnl >= 0 ? '' : ''}
               {metrics.floatingPnl.toFixed(2)} {ccy}
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onOpenNewOrder()}
-          className="p-2 text-slate-300 hover:text-white cursor-pointer"
-          title="New order"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-1 relative">
+          {positions.length > 0 && onBulkClose && (
+            <button
+              type="button"
+              onClick={() => setBulkOpen(true)}
+              className="p-2 text-slate-300 hover:text-white cursor-pointer"
+              title="Bulk operations"
+            >
+              <Layers className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSortOpen((v) => !v)}
+            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            title="Sort positions"
+          >
+            <ArrowUpDown className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenNewOrder()}
+            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            title="New order"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+
+          {sortOpen && (
+            <div className="absolute right-8 top-12 z-40 w-36 rounded-xl bg-[#1A1E26] border border-[#2A3140] shadow-2xl overflow-hidden py-1">
+              {([
+                ['order', 'Order'],
+                ['time', 'Time'],
+                ['symbol', 'Symbol'],
+                ['profit', 'Profit'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => selectSort(key)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs text-slate-200 hover:bg-[#252B36] cursor-pointer"
+                >
+                  <span>{label}</span>
+                  {sortBy === key &&
+                    (sortDir === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5 text-[#2196F3]" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5 text-[#2196F3]" />
+                    ))}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto">
@@ -104,7 +176,7 @@ export const TradeScreen: React.FC<Props> = ({
               Positions ({positions.length})
             </div>
             <div className="divide-y divide-[#141821]">
-              {positions.map((pos) => {
+              {sortedPositions.map((pos) => {
                 const isBuy = pos.side === 'buy';
                 const expanded = expandedId === pos.id;
                 return (
@@ -302,6 +374,51 @@ export const TradeScreen: React.FC<Props> = ({
               className="w-full py-2.5 rounded-lg bg-[#EF5350] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
             >
               Close Position
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Operations Bottom Sheet */}
+      {bulkOpen && onBulkClose && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setBulkOpen(false)}>
+          <div
+            className="w-full sm:max-w-xs rounded-t-2xl sm:rounded-2xl bg-[#141820] border border-[#232A38] p-4 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-[#232A38]">
+              <span className="text-sm font-bold">Bulk operations</span>
+              <button type="button" onClick={() => setBulkOpen(false)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                setBulkOpen(false);
+                await onBulkClose('all');
+              }}
+              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-white hover:bg-[#1E2430] cursor-pointer"
+            >
+              Close All Positions ({positions.length})
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setBulkOpen(false);
+                await onBulkClose('profitable');
+              }}
+              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-[#2196F3] hover:bg-[#1E2430] cursor-pointer"
+            >
+              Close Profitable Positions ({positions.filter((p) => p.profit > 0).length})
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setBulkOpen(false);
+                await onBulkClose('losing');
+              }}
+              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-[#EF5350] hover:bg-[#1E2430] cursor-pointer"
+            >
+              Close Losing Positions ({positions.filter((p) => p.profit < 0).length})
             </button>
           </div>
         </div>

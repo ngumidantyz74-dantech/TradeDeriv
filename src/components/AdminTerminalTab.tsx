@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Plus, Trash2, Radio, ShieldCheck, X } from 'lucide-react';
+import { AdminScalperBotsTab } from './AdminScalperBotsTab';
 
 interface Props {
   adminFetch: (url: string, opts?: RequestInit) => Promise<any>;
   flash: (msg: string, type?: 'ok' | 'err') => void;
 }
 
-type SubTab = 'feed' | 'brokers' | 'instruments' | 'accounts' | 'positions' | 'deals' | 'content' | 'journal';
+type SubTab = 'feed' | 'brokers' | 'instruments' | 'accounts' | 'positions' | 'deals' | 'content' | 'journal' | 'scalper';
 
 export const AdminTerminalTab: React.FC<Props> = ({ adminFetch, flash }) => {
   const [sub, setSub] = useState<SubTab>('accounts');
@@ -73,6 +74,13 @@ export const AdminTerminalTab: React.FC<Props> = ({ adminFetch, flash }) => {
         const r = await adminFetch('/api/admin/terminal/journal');
         setJournal(r.logs || []);
         setFeedStatus(r.feedStatus || null);
+      } else if (tab === 'scalper') {
+        const [a, i] = await Promise.all([
+          adminFetch('/api/admin/terminal/accounts'),
+          adminFetch('/api/admin/terminal/instruments'),
+        ]);
+        setAccounts(a.accounts || []);
+        setInstruments(i.instruments || []);
       }
     } catch (err: any) {
       flash(err?.message || 'Failed to load terminal admin data', 'err');
@@ -94,6 +102,7 @@ export const AdminTerminalTab: React.FC<Props> = ({ adminFetch, flash }) => {
     { id: 'content', label: 'Mailbox / News / Cal' },
     { id: 'journal', label: 'Journal' },
     { id: 'feed', label: 'Live Feed' },
+    { id: 'scalper', label: 'Scalper Bots' },
   ];
 
   return (
@@ -522,6 +531,17 @@ export const AdminTerminalTab: React.FC<Props> = ({ adminFetch, flash }) => {
             </div>
           ))}
         </div>
+      )}
+
+      {/* Internal Scalper Bots */}
+      {sub === 'scalper' && (
+        <AdminScalperBotsTab
+          adminFetch={adminFetch}
+          flash={flash}
+          accounts={accounts}
+          instruments={instruments}
+          onRefreshParents={() => void loadTab('scalper')}
+        />
       )}
 
       {/* Adjust Account Modal */}

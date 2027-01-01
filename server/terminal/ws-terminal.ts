@@ -81,6 +81,15 @@ export function createTerminalWebSocketServer(): WebSocketServer {
     }
   });
 
+  terminalEvents.on('balance:update', (payload) => {
+    const { userId, accountId, ...data } = payload || {};
+    for (const c of clients) {
+      if (c.userId === userId && (!c.accountId || c.accountId === accountId)) {
+        safeSend(c.ws, { type: 'balance:update', accountId, data });
+      }
+    }
+  });
+
   const heartbeat = setInterval(() => {
     for (const c of clients) {
       if (!c.isAlive) {

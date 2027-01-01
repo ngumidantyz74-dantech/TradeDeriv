@@ -16,8 +16,10 @@ import { derivFeed } from '../terminal/deriv-feed.ts';
 import {
   appendJournalLog,
   assertOwnedAccount,
+  bulkCloseTerminalPositions,
   cancelTerminalOrder,
   closeTerminalPosition,
+  createDemoTerminalAccount,
   ensureDemoTerminalAccount,
   ensureUserPreferences,
   getAccountOverview,
@@ -106,7 +108,7 @@ router.get('/terminal/brokers', requireDb, async (_req, res) => {
 // Direct Login (Account Number + Server + Password OR Email + Password)
 router.post('/terminal/auth/login', requireDb, async (req, res) => {
   try {
-    const { accountNumber, serverName, email, password } = req.body || {};
+    const { accountNumber, serverName, email, password, savePassword = true } = req.body || {};
     const rawPassword = String(password || '');
     if (!rawPassword) {
       res.status(400).json({ error: 'Password is required' });
@@ -118,16 +120,20 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
 
     if (accountNumber && String(accountNumber).trim()) {
       const cleanAcc = String(accountNumber).trim();
+      if (!/^\d{6,12}$/.test(cleanAcc)) {
+        res.status(400).json({ error: 'Enter a valid numeric account number' });
+        return;
+      }
       const cleanSrv = String(serverName || '').trim();
       const accRow = cleanSrv
         ? await queryOne<any>(
             `SELECT * FROM terminal_accounts
-             WHERE LOWER(account_number) = LOWER($1) AND LOWER(server_name) = LOWER($2)
+             WHERE account_number = $1 AND LOWER(server_name) = LOWER($2)
              LIMIT 1`,
             [cleanAcc, cleanSrv]
           )
         : await queryOne<any>(
-            `SELECT * FROM terminal_accounts WHERE LOWER(account_number) = LOWER($1) LIMIT 1`,
+            `SELECT * FROM terminal_accounts WHERE account_number = $1 LIMIT 1`,
             [cleanAcc]
           );
 
@@ -144,18 +150,22 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
         return;
       }
 
-      // Verify per-account password hash first (if set), else fall back to owning user's password hash
+      // Verify exact main login password (Argon2id/bcrypt) first; fall back to dedicated account password_hash if explicitly set
       let valid = false;
-      if (accRow.password_hash) {
+      if (userRow.password_hash) {
+        const check = await verifyPasswordHash(rawPassword, String(userRow.password_hash));
+        valid = check.valid;
+        if (check.valid && check.needsRehash) {
+          const upgraded = await hashPasswordArgon2id(rawPassword);
+          await execute('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, userRow.id]);
+        }
+      }
+      if (!valid && accRow.password_hash) {
         const check = await verifyPasswordHash(rawPassword, String(accRow.password_hash));
         valid = check.valid;
       }
-      if (!valid && userRow.password_hash) {
-        const check = await verifyPasswordHash(rawPassword, String(userRow.password_hash));
-        valid = check.valid;
-      }
       if (!valid) {
-        res.status(401).json({ error: 'Invalid trading password' });
+        res.status(401).json({ error: 'Invalid login password' });
         return;
       }
       targetAccount = accRow;
@@ -192,9 +202,16 @@ router.post('/terminal/auth/login', requireDb, async (req, res) => {
       targetAccount = accounts.find((a: any) => Number(a.id) === Number(targetAccount.id)) || targetAccount;
     }
 
-    const token = signUserToken({ id: userId, email: userRow.email, role: userRow.role }, '7d');
-    res.cookie(TERMINAL_SESSION_COOKIE, token, getTerminalCookieOptions(req));
-    res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
+    const persist = savePassword !== false;
+    const token = signUserToken({ id: userId, email: userRow.email, role: userRow.role }, persist ? '7d' : '12h');
+    const termCookieOpts = getTerminalCookieOptions(req);
+    if (!persist) {
+      delete (termCookieOpts as any).maxAge;
+    }
+    res.cookie(TERMINAL_SESSION_COOKIE, token, termCookieOpts);
+    if (persist) {
+      res.cookie(USER_SESSION_COOKIE, token, getUserCookieOptions(req));
+    }
 
     const prefs = await ensureUserPreferences(userId);
 
@@ -320,6 +337,27 @@ router.post('/terminal/accounts/demo/ensure', requireDb, requireTerminalUser, as
       [user.id]
     );
     res.json({ ok: true, account, accounts: rows.map(serializeTerminalAccount) });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/accounts/demo/open', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const { serverName = 'Deriv-Demo', leverage = 1000, initialBalance = 10000, currency = 'USD' } = req.body || {};
+    const account = await createDemoTerminalAccount(user.id, {
+      holderName: user.fullName,
+      serverName: String(serverName),
+      leverage: Number(leverage),
+      initialBalance: Number(initialBalance),
+      currency: String(currency),
+    });
+    const rows = await query<any>(
+      `SELECT * FROM terminal_accounts WHERE user_id = $1 ORDER BY (classification = 'demo') ASC, id ASC`,
+      [user.id]
+    );
+    res.status(201).json({ ok: true, account, accounts: rows.map(serializeTerminalAccount) });
   } catch (err) {
     handleErr(res, err);
   }
@@ -495,6 +533,25 @@ router.post('/terminal/positions/:id/close', requireDb, requireTerminalUser, asy
     const posId = Number(req.params.id);
     const vol = req.body?.volume !== undefined && Number(req.body.volume) > 0 ? Number(req.body.volume) : undefined;
     const result = await closeTerminalPosition({ userId: user.id, positionId: posId, volume: vol, reason: 'Manual Close' });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/positions/bulk-close', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const requestedId = req.body?.accountId ? Number(req.body.accountId) : null;
+    const acc = await resolveActiveUserAccount(user.id, requestedId);
+    const scopeRaw = String(req.body?.scope || 'all').toLowerCase();
+    const scope: 'all' | 'profitable' | 'losing' =
+      scopeRaw === 'profitable' ? 'profitable' : scopeRaw === 'losing' ? 'losing' : 'all';
+    const result = await bulkCloseTerminalPositions({
+      userId: user.id,
+      accountId: Number(acc.id),
+      scope,
+    });
     res.json({ ok: true, ...result });
   } catch (err) {
     handleErr(res, err);
@@ -678,6 +735,50 @@ router.get('/terminal/journal', requireDb, requireTerminalUser, async (req: Auth
       [user.id]
     );
     res.json({ ok: true, logs: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+// MQL5 Algo Trading view: strictly exposes ONLY clean assigned bot status/summary.
+// NEVER selects or serializes target_win_rate_pct, profit bounds, or internal config.
+router.get('/terminal/algo-bots', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const requestedId = req.query.accountId ? Number(req.query.accountId) : null;
+    const acc = await resolveActiveUserAccount(user.id, requestedId);
+    const rows = await query<any>(
+      `SELECT
+         b.id,
+         b.name AS bot_name,
+         b.symbol,
+         b.timeframe,
+         b.status AS bot_status,
+         COALESCE(ba.custom_lot_size, b.lot_size) AS lot_size,
+         ba.is_enabled,
+         ba.total_trades,
+         ba.total_profit,
+         ba.last_trade_at
+       FROM terminal_scalper_bot_accounts ba
+       INNER JOIN terminal_scalper_bots b ON b.id = ba.bot_id
+       WHERE ba.account_id = $1
+       ORDER BY ba.id DESC`,
+      [Number(acc.id)]
+    );
+    res.json({
+      ok: true,
+      bots: rows.map((r: any) => ({
+        id: Number(r.id),
+        botName: String(r.bot_name),
+        symbol: String(r.symbol),
+        timeframe: String(r.timeframe),
+        status: r.bot_status === 'active' && r.is_enabled ? 'Running' : 'Paused',
+        lotSize: Number(r.lot_size),
+        totalTrades: Number(r.total_trades || 0),
+        totalProfit: Number(r.total_profit || 0),
+        lastTradeAt: r.last_trade_at || null,
+      })),
+    });
   } catch (err) {
     handleErr(res, err);
   }

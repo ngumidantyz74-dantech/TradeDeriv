@@ -9,6 +9,7 @@ import {
   closeTerminalPosition,
   serializeTerminalAccount,
 } from '../terminal/engine.ts';
+import { runScalperBotTick } from '../terminal/scalper-bot-engine.ts';
 
 const router = Router();
 
@@ -646,6 +647,392 @@ router.post('/admin/terminal/feed/reconnect', requireDb, requireAdmin, async (re
   derivFeed.forceReconnect();
   await logAdminAction(adminId(req), 'terminal_feed_reconnect', 'terminal_feed', 'deriv_ws', {});
   res.json({ ok: true, feedStatus: derivFeed.getStatus() });
+});
+
+// ---------- Internal Scalper Bots (ADMIN ONLY - target_win_rate_pct never exposed to non-admin APIs) ----------
+const VALID_BOT_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']);
+const VALID_BOT_STATUS = new Set(['active', 'paused', 'stopped']);
+
+router.get('/admin/terminal/scalper-bots', requireDb, requireAdmin, async (_req, res) => {
+  try {
+    const bots = await query<any>(
+      `SELECT b.*,
+              COALESCE((SELECT COUNT(*) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id), 0)::int AS assigned_count,
+              COALESCE((SELECT COUNT(*) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id AND ba.is_enabled = TRUE), 0)::int AS active_assigned_count,
+              COALESCE((SELECT SUM(ba.total_trades) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id), 0)::int AS total_trades,
+              COALESCE((SELECT SUM(ba.winning_trades) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id), 0)::int AS winning_trades,
+              COALESCE((SELECT SUM(ba.losing_trades) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id), 0)::int AS losing_trades,
+              COALESCE((SELECT SUM(ba.total_profit) FROM terminal_scalper_bot_accounts ba WHERE ba.bot_id = b.id), 0)::numeric(18,2) AS total_profit
+       FROM terminal_scalper_bots b
+       ORDER BY b.id DESC`
+    );
+    res.json({ ok: true, bots });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/admin/terminal/scalper-bots', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    const symbol = String(b.symbol || 'Volatility 75 Index').trim();
+    const timeframe = VALID_BOT_TIMEFRAMES.has(String(b.timeframe || 'M1').toUpperCase())
+      ? String(b.timeframe || 'M1').toUpperCase()
+      : 'M1';
+    const lotSize = Number(b.lot_size ?? 0.001);
+    const slPoints = Math.max(0, Number(b.sl_points ?? 0));
+    const tpPoints = Math.max(0, Number(b.tp_points ?? 0));
+    const maxConcurrent = Math.max(1, Math.min(50, Math.round(Number(b.max_concurrent_trades ?? 1))));
+    const intervalSec = Math.max(1, Math.min(86400, Math.round(Number(b.trade_interval_seconds ?? 30))));
+    const targetWinRate = Number(b.target_win_rate_pct ?? 75);
+    const minProfit = Math.max(0, Number(b.min_profit_usd ?? 0.5));
+    const maxProfit = Math.max(minProfit, Number(b.max_profit_usd ?? 5));
+    const status = VALID_BOT_STATUS.has(String(b.status)) ? String(b.status) : 'paused';
+
+    if (!name) {
+      res.status(400).json({ error: 'Bot name is required' });
+      return;
+    }
+    if (!Number.isFinite(lotSize) || lotSize <= 0) {
+      res.status(400).json({ error: 'lot_size must be greater than 0' });
+      return;
+    }
+    if (!Number.isFinite(targetWinRate) || targetWinRate < 0 || targetWinRate > 100) {
+      res.status(400).json({ error: 'target_win_rate_pct must be between 0 and 100' });
+      return;
+    }
+    const spec = derivFeed.getInstrument(symbol);
+    if (!spec) {
+      res.status(400).json({ error: `Unknown instrument symbol: ${symbol}` });
+      return;
+    }
+
+    const row = await queryOne<any>(
+      `INSERT INTO terminal_scalper_bots (
+         name, description, symbol, timeframe, lot_size, sl_points, tp_points,
+         max_concurrent_trades, trade_interval_seconds, target_win_rate_pct,
+         min_profit_usd, max_profit_usd, status, created_by
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       RETURNING *`,
+      [
+        name.slice(0, 80),
+        String(b.description || '').slice(0, 300),
+        spec.symbol,
+        timeframe,
+        lotSize,
+        slPoints,
+        tpPoints,
+        maxConcurrent,
+        intervalSec,
+        targetWinRate,
+        minProfit,
+        maxProfit,
+        status,
+        adminId(req) || null,
+      ]
+    );
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_create', 'terminal_scalper_bots', String(row.id), {
+      name: row.name,
+      symbol: row.symbol,
+      status: row.status,
+    });
+    res.status(201).json({ ok: true, bot: row });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.put('/admin/terminal/scalper-bots/:id', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    if (b.symbol !== undefined && !derivFeed.getInstrument(String(b.symbol).trim())) {
+      res.status(400).json({ error: `Unknown instrument symbol: ${b.symbol}` });
+      return;
+    }
+    if (b.target_win_rate_pct !== undefined) {
+      const wr = Number(b.target_win_rate_pct);
+      if (!Number.isFinite(wr) || wr < 0 || wr > 100) {
+        res.status(400).json({ error: 'target_win_rate_pct must be between 0 and 100' });
+        return;
+      }
+    }
+    if (b.lot_size !== undefined && (!Number.isFinite(Number(b.lot_size)) || Number(b.lot_size) <= 0)) {
+      res.status(400).json({ error: 'lot_size must be greater than 0' });
+      return;
+    }
+    const tf = b.timeframe !== undefined ? String(b.timeframe).toUpperCase() : null;
+    if (tf !== null && !VALID_BOT_TIMEFRAMES.has(tf)) {
+      res.status(400).json({ error: 'Invalid timeframe' });
+      return;
+    }
+    const st = b.status !== undefined ? String(b.status) : null;
+    if (st !== null && !VALID_BOT_STATUS.has(st)) {
+      res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    const row = await queryOne<any>(
+      `UPDATE terminal_scalper_bots
+       SET name = COALESCE($1, name),
+           description = COALESCE($2, description),
+           symbol = COALESCE($3, symbol),
+           timeframe = COALESCE($4, timeframe),
+           lot_size = COALESCE($5, lot_size),
+           sl_points = COALESCE($6, sl_points),
+           tp_points = COALESCE($7, tp_points),
+           max_concurrent_trades = COALESCE($8, max_concurrent_trades),
+           trade_interval_seconds = COALESCE($9, trade_interval_seconds),
+           target_win_rate_pct = COALESCE($10, target_win_rate_pct),
+           min_profit_usd = COALESCE($11, min_profit_usd),
+           max_profit_usd = COALESCE($12, max_profit_usd),
+           status = COALESCE($13, status),
+           updated_at = NOW()
+       WHERE id = $14
+       RETURNING *`,
+      [
+        b.name !== undefined ? String(b.name).trim().slice(0, 80) : null,
+        b.description !== undefined ? String(b.description).slice(0, 300) : null,
+        b.symbol !== undefined ? String(b.symbol).trim() : null,
+        tf,
+        b.lot_size !== undefined ? Number(b.lot_size) : null,
+        b.sl_points !== undefined ? Math.max(0, Number(b.sl_points)) : null,
+        b.tp_points !== undefined ? Math.max(0, Number(b.tp_points)) : null,
+        b.max_concurrent_trades !== undefined ? Math.max(1, Math.min(50, Math.round(Number(b.max_concurrent_trades)))) : null,
+        b.trade_interval_seconds !== undefined ? Math.max(1, Math.min(86400, Math.round(Number(b.trade_interval_seconds)))) : null,
+        b.target_win_rate_pct !== undefined ? Number(b.target_win_rate_pct) : null,
+        b.min_profit_usd !== undefined ? Math.max(0, Number(b.min_profit_usd)) : null,
+        b.max_profit_usd !== undefined ? Math.max(0, Number(b.max_profit_usd)) : null,
+        st,
+        id,
+      ]
+    );
+    if (!row) {
+      res.status(404).json({ error: 'Scalper bot not found' });
+      return;
+    }
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_update', 'terminal_scalper_bots', String(id), {
+      name: row.name,
+      status: row.status,
+    });
+    res.json({ ok: true, bot: row });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.delete('/admin/terminal/scalper-bots/:id', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    await execute('DELETE FROM terminal_scalper_bots WHERE id = $1', [id]);
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_delete', 'terminal_scalper_bots', String(id), {});
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/admin/terminal/scalper-bots/:id/status', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || '').toLowerCase();
+    if (!VALID_BOT_STATUS.has(status)) {
+      res.status(400).json({ error: 'status must be active, paused, or stopped' });
+      return;
+    }
+    const row = await queryOne<any>(
+      'UPDATE terminal_scalper_bots SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+      [status, id]
+    );
+    if (!row) {
+      res.status(404).json({ error: 'Scalper bot not found' });
+      return;
+    }
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_status', 'terminal_scalper_bots', String(id), { status });
+    res.json({ ok: true, bot: row });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/admin/terminal/scalper-bots/:id/accounts', requireDb, requireAdmin, async (req, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const rows = await query<any>(
+      `SELECT ba.*, a.account_number, a.server_name, a.classification, a.balance, a.currency,
+              a.holder_name, u.email AS user_email
+       FROM terminal_scalper_bot_accounts ba
+       INNER JOIN terminal_accounts a ON a.id = ba.account_id
+       LEFT JOIN users u ON u.id = a.user_id
+       WHERE ba.bot_id = $1
+       ORDER BY ba.id DESC`,
+      [botId]
+    );
+    res.json({ ok: true, accounts: rows });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/admin/terminal/scalper-bots/:id/accounts', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const accountId = Number(req.body?.account_id);
+    const isEnabled = req.body?.is_enabled !== false;
+    const customLot =
+      req.body?.custom_lot_size !== undefined && req.body?.custom_lot_size !== null && req.body?.custom_lot_size !== ''
+        ? Number(req.body.custom_lot_size)
+        : null;
+    const dailyTarget =
+      req.body?.daily_profit_target !== undefined &&
+      req.body?.daily_profit_target !== null &&
+      req.body?.daily_profit_target !== ''
+        ? Number(req.body.daily_profit_target)
+        : null;
+
+    if (!Number.isFinite(accountId) || accountId <= 0) {
+      res.status(400).json({ error: 'Valid account_id is required' });
+      return;
+    }
+    if (customLot !== null && (!Number.isFinite(customLot) || customLot <= 0)) {
+      res.status(400).json({ error: 'custom_lot_size must be greater than 0' });
+      return;
+    }
+    const botExists = await queryOne<any>('SELECT id FROM terminal_scalper_bots WHERE id = $1', [botId]);
+    if (!botExists) {
+      res.status(404).json({ error: 'Scalper bot not found' });
+      return;
+    }
+    const accExists = await queryOne<any>(
+      'SELECT id, account_number, server_name, classification FROM terminal_accounts WHERE id = $1',
+      [accountId]
+    );
+    if (!accExists) {
+      res.status(404).json({ error: 'Target trading account not found' });
+      return;
+    }
+
+    const row = await queryOne<any>(
+      `INSERT INTO terminal_scalper_bot_accounts (bot_id, account_id, is_enabled, custom_lot_size, daily_profit_target)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (bot_id, account_id) DO UPDATE SET
+         is_enabled = EXCLUDED.is_enabled,
+         custom_lot_size = EXCLUDED.custom_lot_size,
+         daily_profit_target = EXCLUDED.daily_profit_target,
+         updated_at = NOW()
+       RETURNING *`,
+      [botId, accountId, isEnabled, customLot, dailyTarget]
+    );
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_assign', 'terminal_scalper_bot_accounts', String(row.id), {
+      botId,
+      accountId,
+      accountNumber: accExists.account_number,
+      isEnabled,
+    });
+    res.status(201).json({ ok: true, assignment: row });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.put('/admin/terminal/scalper-bots/:id/accounts/:assignmentId', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const assignmentId = Number(req.params.assignmentId);
+    const b = req.body || {};
+    const customLot =
+      b.custom_lot_size === '' || b.custom_lot_size === null
+        ? null
+        : b.custom_lot_size !== undefined
+          ? Number(b.custom_lot_size)
+          : undefined;
+    const dailyTarget =
+      b.daily_profit_target === '' || b.daily_profit_target === null
+        ? null
+        : b.daily_profit_target !== undefined
+          ? Number(b.daily_profit_target)
+          : undefined;
+    const row = await queryOne<any>(
+      `UPDATE terminal_scalper_bot_accounts
+       SET is_enabled = COALESCE($1, is_enabled),
+           custom_lot_size = CASE WHEN $2 THEN $3 ELSE custom_lot_size END,
+           daily_profit_target = CASE WHEN $4 THEN $5 ELSE daily_profit_target END,
+           updated_at = NOW()
+       WHERE id = $6 AND bot_id = $7
+       RETURNING *`,
+      [
+        b.is_enabled !== undefined ? Boolean(b.is_enabled) : null,
+        customLot !== undefined,
+        customLot ?? null,
+        dailyTarget !== undefined,
+        dailyTarget ?? null,
+        assignmentId,
+        botId,
+      ]
+    );
+    if (!row) {
+      res.status(404).json({ error: 'Assignment not found' });
+      return;
+    }
+    res.json({ ok: true, assignment: row });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.delete('/admin/terminal/scalper-bots/:id/accounts/:assignmentId', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const assignmentId = Number(req.params.assignmentId);
+    await execute('DELETE FROM terminal_scalper_bot_accounts WHERE id = $1 AND bot_id = $2', [assignmentId, botId]);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.get('/admin/terminal/scalper-bots/:id/logs', requireDb, requireAdmin, async (req, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const logs = await query<any>(
+      `SELECT l.*, a.account_number, a.server_name, a.classification
+       FROM terminal_scalper_bot_logs l
+       LEFT JOIN terminal_accounts a ON a.id = l.account_id
+       WHERE l.bot_id = $1
+       ORDER BY l.id DESC
+       LIMIT 200`,
+      [botId]
+    );
+    const summary = await queryOne<any>(
+      `SELECT
+         COUNT(*) FILTER (WHERE action = 'close')::int AS total_closed,
+         COUNT(*) FILTER (WHERE action = 'close' AND outcome = 'win')::int AS wins,
+         COUNT(*) FILTER (WHERE action = 'close' AND outcome = 'loss')::int AS losses,
+         COALESCE(SUM(profit) FILTER (WHERE action = 'close'), 0)::numeric(18,2) AS total_profit
+       FROM terminal_scalper_bot_logs
+       WHERE bot_id = $1`,
+      [botId]
+    );
+    res.json({ ok: true, logs, summary });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/admin/terminal/scalper-bots/:id/run-tick', requireDb, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const botId = Number(req.params.id);
+    const result = await runScalperBotTick({
+      botId,
+      forceOpen: Boolean(req.body?.forceOpen),
+      forceCloseAll: Boolean(req.body?.forceCloseAll),
+    });
+    await logAdminAction(adminId(req), 'terminal_scalper_bot_tick', 'terminal_scalper_bots', String(botId), { ...result });
+    res.json({ ok: true, result });
+  } catch (err) {
+    handleErr(res, err);
+  }
 });
 
 export default router;

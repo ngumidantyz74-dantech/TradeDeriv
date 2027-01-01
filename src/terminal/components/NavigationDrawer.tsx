@@ -10,6 +10,7 @@ import {
   Info,
   HelpCircle,
   MessageSquare,
+  Send,
   X,
 } from 'lucide-react';
 import type { TerminalAccount, TerminalView } from '../types';
@@ -39,6 +40,7 @@ export const NavigationDrawer: React.FC<Props> = ({
     { label: 'Settings', view: 'settings', icon: Settings },
     { label: 'Economic Calendar', view: 'calendar', icon: Calendar },
     { label: 'Messages', view: 'messages', icon: MessageSquare },
+    { label: 'MQL5 Algo Trading', view: 'algo', icon: Send },
     { label: 'Certificates', view: 'certificates', icon: Award },
     { label: 'User Guide', view: 'guide', icon: HelpCircle },
     { label: 'About', view: 'about', icon: Info },
@@ -51,12 +53,17 @@ export const NavigationDrawer: React.FC<Props> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with active account */}
-        <div className="p-4 border-b border-[#1A1F2B] space-y-3">
+        <div className="relative overflow-hidden p-4 border-b border-[#1A1F2B] space-y-3">
+          {activeAccount?.classification === 'demo' && (
+            <div className="pointer-events-none absolute top-[14px] -right-[28px] w-[100px] rotate-45 bg-[#29B31E] text-white text-[10px] font-bold tracking-wide text-center py-0.5 shadow">
+              Demo
+            </div>
+          )}
           <div className="flex items-start justify-between">
             <div className="w-11 h-11 rounded-full bg-[#FF444F] flex items-center justify-center">
               <span className="text-2xl font-black italic text-white leading-none -mt-0.5">d</span>
             </div>
-            <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white cursor-pointer">
+            <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white cursor-pointer relative z-10">
               <X className="w-4 h-4" />
             </button>
           </div>
