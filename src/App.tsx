@@ -27,6 +27,26 @@ const AskAmyModal = lazy(() => import('./components/AskAmyModal').then((m) => ({
 const MpesaMessagesModal = lazy(() =>
   import('./components/MpesaMessagesModal').then((m) => ({ default: m.MpesaMessagesModal }))
 );
+const Mt5TerminalApp = lazy(() =>
+  import('./components/mt5-terminal/Mt5TerminalApp').then((m) => ({ default: m.Mt5TerminalApp }))
+);
+
+const isMt5Host = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  if ((window as unknown as { __MT5_HOST__?: boolean }).__MT5_HOST__ === true) {
+    return true;
+  }
+  const h = window.location.hostname.toLowerCase();
+  return h.startsWith('mt5.');
+};
+
+const isMt5Path = (): boolean => {
+  if (isMt5Host()) return true;
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  const h = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+  return p === 'mt5' || p.startsWith('mt5/') || h === 'mt5' || h.startsWith('mt5/');
+};
 
 const isIsolatedQuantumHost = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -324,6 +344,7 @@ const MainRouter: React.FC = () => {
   });
 
   const [isQuantumRoute, setIsQuantumRoute] = useState<boolean>(() => isQuantumPath());
+  const [isMt5Route, setIsMt5Route] = useState<boolean>(() => isMt5Path());
 
   useEffect(() => {
     const checkRoute = () => {
@@ -348,6 +369,7 @@ const MainRouter: React.FC = () => {
           h === 'admin'
       );
       setIsQuantumRoute(isQuantumPath());
+      setIsMt5Route(isMt5Path());
     };
     checkRoute();
     window.addEventListener('popstate', checkRoute);
@@ -440,6 +462,14 @@ const MainRouter: React.FC = () => {
     setMinisiteLoading(false);
     return undefined;
   }, [activeTab]);
+
+  if (!quantumHostLocked && isMt5Route) {
+    return (
+      <Suspense fallback={<div className="min-h-screen w-full bg-[#0B0E11]" />}>
+        <Mt5TerminalApp />
+      </Suspense>
+    );
+  }
 
   if (!quantumHostLocked && (isAdminRoute || adminGateOpen)) {
     return (

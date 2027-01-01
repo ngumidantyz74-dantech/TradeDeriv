@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 11);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 13);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {
@@ -1446,6 +1446,128 @@ async function main() {
     } finally {
       await pg011.close();
       fs.rmSync(tmp011Enum, { recursive: true, force: true });
+    }
+  });
+
+  await test('012 reconciles stale non-null metat5_accounts.account_mode safely (text + ENUM + cross-env guard)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp012 = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig012-text-'));
+    const pg012 = new PGlite(tmp012);
+    try {
+      await pg012.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TABLE connected_accounts (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          is_virtual BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          metat5_account_ref TEXT NOT NULL,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          connected_account_id INTEGER REFERENCES connected_accounts(id),
+          is_virtual BOOLEAN NOT NULL DEFAULT FALSE,
+          account_mode TEXT NOT NULL DEFAULT 'real',
+          allocated_balance NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+          account_event_seq BIGINT
+        );
+        INSERT INTO users (email) VALUES ('mig012@example.com');
+        INSERT INTO connected_accounts (user_id, is_virtual) VALUES
+          (1, TRUE),  -- id 1: demo
+          (1, FALSE), -- id 2: real
+          (1, FALSE); -- id 3: real (deliberate cross-env mismatch target)
+        INSERT INTO metat5_accounts (metat5_account_ref, user_id, connected_account_id, is_virtual, account_mode, allocated_balance, account_event_seq)
+          VALUES
+            ('MT5A_3B7623A62B26C58C', 1, 1, TRUE, 'real', 10000.00, NULL),
+            ('MT5A_3B7623A62B26C58D', 1, 2, FALSE, 'demo', 2.50, 4),
+            ('MT5A_3B7623A62B26C58E', 1, 3, TRUE, 'real', 50.00, 0),
+            ('MT5A_3B7623A62B26C58F', 1, NULL, TRUE, 'custom_legacy', 0.00, 0);
+      `);
+
+      const mig012Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '012_metat5_accounts_mode_reconcile.sql'),
+        'utf8'
+      );
+      await pg012.exec(mig012Sql);
+      await pg012.exec(mig012Sql);
+
+      const rows = await pg012.query<{
+        metat5_account_ref: string;
+        is_virtual: boolean;
+        account_mode: string;
+        allocated_balance: string;
+        account_event_seq: string;
+      }>(
+        `SELECT metat5_account_ref, is_virtual, account_mode, allocated_balance::text, account_event_seq::text
+           FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(rows.rows.length, 4);
+      assert.equal(rows.rows[0].metat5_account_ref, 'MT5A_3B7623A62B26C58C');
+      assert.equal(rows.rows[0].account_mode, 'demo');
+      assert.equal(rows.rows[0].is_virtual, true);
+      assert.equal(rows.rows[0].allocated_balance, '10000.00');
+      assert.equal(rows.rows[0].account_event_seq, '0');
+      assert.equal(rows.rows[1].account_mode, 'real');
+      assert.equal(rows.rows[1].is_virtual, false);
+      assert.equal(rows.rows[1].allocated_balance, '2.50');
+      assert.equal(rows.rows[1].account_event_seq, '4');
+      assert.equal(rows.rows[2].account_mode, 'real');
+      assert.equal(rows.rows[2].allocated_balance, '50.00');
+      assert.equal(rows.rows[3].account_mode, 'custom_legacy');
+
+      const migRow = await pg012.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '012_metat5_accounts_mode_reconcile.sql'`
+      );
+      assert.equal(migRow.rows.length, 1);
+
+      const uqIdx = await pg012.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE tablename = 'metat5_accounts' AND indexname = 'idx_metat5_accounts_ref_uq'`
+      );
+      assert.equal(uqIdx.rows.length, 1);
+    } finally {
+      await pg012.close();
+      fs.rmSync(tmp012, { recursive: true, force: true });
+    }
+  });
+
+  await test('012 reconciles stale non-null metat5_accounts.account_mode (uppercase ENUM variant)', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const tmp012Enum = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mig012-enum-'));
+    const pg012 = new PGlite(tmp012Enum);
+    try {
+      await pg012.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+        CREATE TYPE legacy_mode_012 AS ENUM ('DEMO', 'REAL');
+        CREATE TABLE metat5_accounts (
+          id SERIAL PRIMARY KEY,
+          metat5_account_ref TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          is_virtual BOOLEAN NOT NULL DEFAULT FALSE,
+          account_mode legacy_mode_012 NOT NULL DEFAULT 'REAL'
+        );
+        INSERT INTO users (email) VALUES ('mig012.enum@example.com');
+        INSERT INTO metat5_accounts (metat5_account_ref, user_id, is_virtual, account_mode)
+          VALUES
+            ('MT5A_ENUM01200001', 1, TRUE, 'REAL'),
+            ('MT5A_ENUM01200002', 1, FALSE, 'DEMO');
+      `);
+
+      const mig012Sql = fs.readFileSync(
+        path.resolve(process.cwd(), 'server', 'migrations', '012_metat5_accounts_mode_reconcile.sql'),
+        'utf8'
+      );
+      await pg012.exec(mig012Sql);
+
+      const rows = await pg012.query<{ account_mode: string }>(
+        `SELECT account_mode::text AS account_mode FROM metat5_accounts ORDER BY id ASC`
+      );
+      assert.equal(rows.rows[0].account_mode, 'DEMO');
+      assert.equal(rows.rows[1].account_mode, 'REAL');
+    } finally {
+      await pg012.close();
+      fs.rmSync(tmp012Enum, { recursive: true, force: true });
     }
   });
 

@@ -42,6 +42,14 @@ let cachedSsoJtiKind: LegacyColumnKind | null = null;
 let cachedSsoCodeHashKind: LegacyColumnKind | null = null;
 let cachedSsoAccountRefKind: LegacyColumnKind | null = null;
 
+export function resetMetaT5SchemaCaches(): void {
+  cachedAccountUidKind = null;
+  cachedSsoJtiKind = null;
+  cachedSsoCodeHashKind = null;
+  cachedSsoAccountRefKind = null;
+  cachedAccountModeConfig = null;
+}
+
 async function resolveLegacyColumnKind(
   client: PoolClient,
   tableName: 'metat5_accounts' | 'metat5_sso_tickets',
@@ -585,9 +593,36 @@ export async function appendMetaT5AuditLog(
     } else {
       await execute(sql, values);
     }
-  } catch {
+  } catch (err: any) {
     // Do not mask primary financial/auth errors if audit log write experiences transient issue inside non-tx context
-    if (client) throw new Error('Failed to write required METAT5 audit log record');
+    if (client) {
+      console.error('[METAT5] Audit log write failed inside transaction:', {
+        eventType: params.eventType.slice(0, 80),
+        actorType: params.actorType,
+        outcome: params.outcome,
+        pgCode: typeof err?.code === 'string' ? err.code : null,
+        table: typeof err?.table === 'string' ? err.table : null,
+        column: typeof err?.column === 'string' ? err.column : null,
+        constraint: typeof err?.constraint === 'string' ? err.constraint : null,
+      });
+      const wrapped = new Error('Failed to write required METAT5 audit log record') as Error & {
+        code?: string;
+        table?: string;
+        column?: string;
+        constraint?: string;
+        detail?: string;
+        hint?: string;
+        cause?: unknown;
+      };
+      if (typeof err?.code === 'string') wrapped.code = err.code;
+      if (typeof err?.table === 'string') wrapped.table = err.table;
+      if (typeof err?.column === 'string') wrapped.column = err.column;
+      if (typeof err?.constraint === 'string') wrapped.constraint = err.constraint;
+      if (typeof err?.detail === 'string') wrapped.detail = err.detail;
+      if (typeof err?.hint === 'string') wrapped.hint = err.hint;
+      wrapped.cause = err;
+      throw wrapped;
+    }
   }
 }
 
@@ -623,6 +658,46 @@ export function assertUserCanTransact(user: {
   }
 }
 
+function assertAccountModeConsistent(params: {
+  account: MetaT5AccountRow;
+  endpoint: 'sso/tickets' | 'auth/verify-credentials';
+  userId: number;
+  keyId?: string | null;
+  ipAddress?: string | null;
+}): void {
+  const rowAccountModeRaw = String((params.account as unknown as { account_mode?: unknown }).account_mode ?? '')
+    .trim()
+    .toLowerCase();
+  const rowModeIsVirtual =
+    rowAccountModeRaw === 'demo' || rowAccountModeRaw === 'virtual' || rowAccountModeRaw === 'paper'
+      ? true
+      : rowAccountModeRaw === 'real' || rowAccountModeRaw === 'live'
+        ? false
+        : undefined;
+  const effectiveIsVirtual = Boolean(params.account.is_virtual);
+  if (rowModeIsVirtual !== undefined && rowModeIsVirtual !== effectiveIsVirtual) {
+    logMetaT5AuthRejection({
+      endpoint: params.endpoint,
+      code: 'ACCOUNT_MODE_CONFLICT',
+      keyId: params.keyId ?? null,
+      userId: params.userId,
+      accountRef: params.account.metat5_account_ref,
+      ipAddress: params.ipAddress ?? null,
+      detail: `account_mode_conflict mode=${rowAccountModeRaw} isVirtual=${effectiveIsVirtual}`,
+    });
+    throw new MetaT5Error(
+      409,
+      'ACCOUNT_MODE_CONFLICT',
+      `Account ${params.account.metat5_account_ref} has conflicting account_mode metadata (mode=${rowAccountModeRaw}, environment=${effectiveIsVirtual ? 'demo' : 'real'}).`,
+      {
+        accountRef: params.account.metat5_account_ref,
+        accountMode: rowAccountModeRaw,
+        isVirtual: effectiveIsVirtual,
+      }
+    );
+  }
+}
+
 export async function resolveOrCreateMappingTx(
   client: PoolClient,
   userId: number,
@@ -638,6 +713,13 @@ export async function resolveOrCreateMappingTx(
       'SELECT * FROM metat5_accounts WHERE metat5_account_ref = $1 FOR UPDATE',
       [opts.accountRef]
     );
+    if (existingRes.rows.length > 1) {
+      throw new MetaT5Error(
+        409,
+        'DUPLICATE_ACCOUNT_REFERENCE',
+        `Multiple account records share reference ${opts.accountRef}. Manual reconciliation is required.`
+      );
+    }
     const existing = existingRes.rows[0];
     if (!existing) {
       throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
@@ -645,14 +727,52 @@ export async function resolveOrCreateMappingTx(
     if (Number(existing.user_id) !== userId) {
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
     }
+    if (
+      opts.connectedAccountId &&
+      opts.connectedAccountId > 0 &&
+      Number(existing.connected_account_id) !== Number(opts.connectedAccountId)
+    ) {
+      throw new MetaT5Error(
+        409,
+        'ACCOUNT_MAPPING_CONFLICT',
+        `Account reference ${opts.accountRef} does not match connected CFD account ID ${opts.connectedAccountId}.`
+      );
+    }
     assertValidPersistedAccountRef(existing, 'account lookup');
     let locked = false;
     if (existing.connected_account_id) {
-      const caRes = await client.query<{ balance_locked_by_admin: boolean }>(
-        'SELECT COALESCE(balance_locked_by_admin, FALSE) AS balance_locked_by_admin FROM connected_accounts WHERE id = $1',
+      const caRes = await client.query<{
+        id: number;
+        user_id: number;
+        is_virtual: boolean;
+        balance_locked_by_admin: boolean;
+      }>(
+        'SELECT id, user_id, COALESCE(is_virtual, FALSE) AS is_virtual, COALESCE(balance_locked_by_admin, FALSE) AS balance_locked_by_admin FROM connected_accounts WHERE id = $1',
         [existing.connected_account_id]
       );
-      locked = Boolean(caRes.rows[0]?.balance_locked_by_admin);
+      const caRow = caRes.rows[0];
+      if (caRow) {
+        if (Number(caRow.user_id) !== userId) {
+          throw new MetaT5Error(
+            403,
+            'ACCOUNT_OWNERSHIP_MISMATCH',
+            'Linked CFD account does not belong to the authenticated user.'
+          );
+        }
+        if (Boolean(caRow.is_virtual) !== Boolean(existing.is_virtual)) {
+          throw new MetaT5Error(
+            409,
+            'ACCOUNT_ENVIRONMENT_CONFLICT',
+            `Account ${existing.metat5_account_ref} has conflicting environment state with its linked CFD account.`,
+            {
+              accountRef: existing.metat5_account_ref,
+              accountIsVirtual: Boolean(existing.is_virtual),
+              connectedAccountIsVirtual: Boolean(caRow.is_virtual),
+            }
+          );
+        }
+        locked = Boolean(caRow.balance_locked_by_admin);
+      }
     }
     return { account: existing, balanceLockedByAdmin: locked };
   }
@@ -689,20 +809,32 @@ export async function resolveOrCreateMappingTx(
            OR LOWER(account_type) LIKE '%zero%'
            OR LOWER(account_type) LIKE '%fin%'
          )
-       ORDER BY id ASC LIMIT 1
+       ORDER BY id ASC
        FOR UPDATE`,
       [userId, wantVirtual]
     );
-    connectedRow = caRes.rows[0] || null;
+    if (opts.preferredBucket && caRes.rows.length > 0) {
+      connectedRow =
+        caRes.rows.find((row) => bucketForCfdAccount(row.account_type, row.platform) === opts.preferredBucket) ||
+        caRes.rows[0];
+    } else {
+      connectedRow = caRes.rows[0] || null;
+    }
 
     if (!connectedRow) {
       // Check if user already has a mapped metat5_account with matching mode (without fabricating capital)
       const existingMapRes = await client.query<MetaT5AccountRow>(
-        `SELECT * FROM metat5_accounts
-         WHERE user_id = $1 AND is_virtual = $2
-         ORDER BY id ASC LIMIT 1
-         FOR UPDATE`,
-        [userId, wantVirtual]
+        opts.preferredBucket
+          ? `SELECT * FROM metat5_accounts
+             WHERE user_id = $1 AND is_virtual = $2
+             ORDER BY CASE WHEN wallet_bucket = $3 THEN 0 ELSE 1 END, id ASC
+             LIMIT 1
+             FOR UPDATE`
+          : `SELECT * FROM metat5_accounts
+             WHERE user_id = $1 AND is_virtual = $2
+             ORDER BY id ASC LIMIT 1
+             FOR UPDATE`,
+        opts.preferredBucket ? [userId, wantVirtual, opts.preferredBucket] : [userId, wantVirtual]
       );
       if (existingMapRes.rows[0]) {
         assertValidPersistedAccountRef(existingMapRes.rows[0], 'account resolution');
@@ -731,9 +863,28 @@ export async function resolveOrCreateMappingTx(
     'SELECT * FROM metat5_accounts WHERE connected_account_id = $1 FOR UPDATE',
     [connectedRow.id]
   );
+  if (mappedRes.rows.length > 1) {
+    throw new MetaT5Error(
+      409,
+      'DUPLICATE_ACCOUNT_MAPPING',
+      `Multiple METAT5 account mappings exist for CFD account ID ${connectedRow.id}. Manual reconciliation is required.`
+    );
+  }
   if (mappedRes.rows[0]) {
     if (Number(mappedRes.rows[0].user_id) !== userId) {
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Mapped METAT5 account does not belong to the authenticated user.');
+    }
+    if (Boolean(connectedRow.is_virtual) !== Boolean(mappedRes.rows[0].is_virtual)) {
+      throw new MetaT5Error(
+        409,
+        'ACCOUNT_ENVIRONMENT_CONFLICT',
+        `Account ${mappedRes.rows[0].metat5_account_ref} has conflicting environment state with its linked CFD account.`,
+        {
+          accountRef: mappedRes.rows[0].metat5_account_ref,
+          accountIsVirtual: Boolean(mappedRes.rows[0].is_virtual),
+          connectedAccountIsVirtual: Boolean(connectedRow.is_virtual),
+        }
+      );
     }
     assertValidPersistedAccountRef(mappedRes.rows[0], 'connected account mapping');
     return {
@@ -787,14 +938,26 @@ export async function resolveOrCreateMappingTx(
   );
 
   const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(', ');
-  const inserted = await client.query<MetaT5AccountRow>(
-    `INSERT INTO metat5_accounts (
-      ${insertCols.join(', ')},
-      allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
-    ) VALUES (${placeholders}, 0.00, 0.00, 0.00, 0.00, 0)
-    RETURNING *`,
-    insertVals
-  );
+  let inserted;
+  try {
+    inserted = await client.query<MetaT5AccountRow>(
+      `INSERT INTO metat5_accounts (
+        ${insertCols.join(', ')},
+        allocated_balance, reserved_margin, unrealized_pnl, equity, sync_sequence
+      ) VALUES (${placeholders}, 0.00, 0.00, 0.00, 0.00, 0)
+      RETURNING *`,
+      insertVals
+    );
+  } catch (err: any) {
+    if (String(err?.code || '') === '23505') {
+      throw new MetaT5Error(
+        409,
+        'ACCOUNT_MAPPING_CONFLICT',
+        'A concurrent or duplicate account mapping conflict occurred. Please retry.'
+      );
+    }
+    throw err;
+  }
 
   invalidateMetaT5AccountCaches({ userId, accountRef });
 
@@ -818,6 +981,7 @@ export async function ensureDemoMetaT5AccountTx(
   userId: number,
   opts?: { seedDefaultBalance?: boolean; defaultBalance?: number }
 ): Promise<{ account: MetaT5AccountRow; created: boolean; event?: PublishedBrokerEvent }> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`demo_ensure:${userId}`]);
   const existingRes = await client.query<MetaT5AccountRow>(
     `SELECT * FROM metat5_accounts
      WHERE user_id = $1 AND is_virtual = TRUE
@@ -980,7 +1144,7 @@ export async function getMetaT5AccountByRef(accountRef: string): Promise<Account
   const existing = accountByRefInFlight.get(key);
   if (existing) return existing;
 
-  const task = queryOne<
+  const task = query<
     MetaT5AccountRow & {
       u_email: string;
       u_full_name: string;
@@ -1001,7 +1165,15 @@ export async function getMetaT5AccountByRef(accountRef: string): Promise<Account
      WHERE m.metat5_account_ref = $1`,
     [key]
   )
-    .then((row) => {
+    .then((rows) => {
+      if (rows.length > 1) {
+        throw new MetaT5Error(
+          409,
+          'DUPLICATE_ACCOUNT_REFERENCE',
+          `Multiple account records share reference ${key}. Manual reconciliation is required.`
+        );
+      }
+      const row = rows[0];
       if (!row) {
         throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', 'Mapped METAT5 account not found.');
       }
@@ -1101,31 +1273,13 @@ export async function issueMetaT5SsoTicket(params: {
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
     }
 
-    const rowAccountModeRaw = String((account as unknown as { account_mode?: unknown }).account_mode ?? '')
-      .trim()
-      .toLowerCase();
-    const rowModeIsVirtual =
-      rowAccountModeRaw === 'demo' || rowAccountModeRaw === 'virtual' || rowAccountModeRaw === 'paper'
-        ? true
-        : rowAccountModeRaw === 'real' || rowAccountModeRaw === 'live'
-          ? false
-          : undefined;
     const effectiveIsVirtual = Boolean(account.is_virtual);
-    if (rowModeIsVirtual !== undefined && rowModeIsVirtual !== effectiveIsVirtual) {
-      logMetaT5AuthRejection({
-        endpoint: 'sso/tickets',
-        code: 'ACCOUNT_OWNERSHIP_MISMATCH',
-        userId: params.userId,
-        accountRef: account.metat5_account_ref,
-        ipAddress: params.originIp,
-        detail: `account_mode_conflict mode=${rowAccountModeRaw} isVirtual=${effectiveIsVirtual}`,
-      });
-      throw new MetaT5Error(
-        403,
-        'ACCOUNT_OWNERSHIP_MISMATCH',
-        `Account ${account.metat5_account_ref} has conflicting account_mode metadata.`
-      );
-    }
+    assertAccountModeConsistent({
+      account,
+      endpoint: 'sso/tickets',
+      userId: params.userId,
+      ipAddress: params.originIp,
+    });
 
     if (params.expectedIsVirtual !== undefined && effectiveIsVirtual !== params.expectedIsVirtual) {
       logMetaT5AuthRejection({
@@ -2301,10 +2455,30 @@ export async function transferBetweenMetaT5Accounts(params: {
     // Resolve row IDs first without locking so we can lock accounts in deterministic ASC id order (deadlock-free)
     const lookupAcct = async (ref: string | null, connId?: number | null, label = 'account') => {
       const r = ref
-        ? await client.query<{ id: number; user_id: number }>('SELECT id, user_id FROM metat5_accounts WHERE metat5_account_ref = $1', [ref])
-        : await client.query<{ id: number; user_id: number }>('SELECT id, user_id FROM metat5_accounts WHERE connected_account_id = $1', [connId]);
+        ? await client.query<{ id: number; user_id: number; connected_account_id: number | null }>(
+            'SELECT id, user_id, connected_account_id FROM metat5_accounts WHERE metat5_account_ref = $1',
+            [ref]
+          )
+        : await client.query<{ id: number; user_id: number; connected_account_id: number | null }>(
+            'SELECT id, user_id, connected_account_id FROM metat5_accounts WHERE connected_account_id = $1',
+            [connId]
+          );
+      if (r.rows.length > 1) {
+        throw new MetaT5Error(
+          409,
+          ref ? 'DUPLICATE_ACCOUNT_REFERENCE' : 'DUPLICATE_ACCOUNT_MAPPING',
+          `Multiple METAT5 ${label} account records match the requested identifier. Manual reconciliation is required.`
+        );
+      }
       if (!r.rows[0]) {
         throw new MetaT5Error(404, 'ACCOUNT_NOT_FOUND', `Mapped METAT5 ${label} account not found.`);
+      }
+      if (ref && connId && connId > 0 && Number(r.rows[0].connected_account_id) !== Number(connId)) {
+        throw new MetaT5Error(
+          409,
+          'ACCOUNT_MAPPING_CONFLICT',
+          `Account reference ${ref} does not match connected CFD account ID ${connId}.`
+        );
       }
       return r.rows[0];
     };
@@ -3147,6 +3321,14 @@ export async function verifyMetaT5DirectLogin(params: {
       });
       throw new MetaT5Error(403, 'ACCOUNT_OWNERSHIP_MISMATCH', 'Account does not belong to the authenticated user.');
     }
+
+    assertAccountModeConsistent({
+      account: primaryRow,
+      endpoint: 'auth/verify-credentials',
+      userId: Number(user.id),
+      keyId: params.keyId,
+      ipAddress: params.ipAddress,
+    });
 
     // Ensure every user also has a Deriv-Demo account visible in the account switcher
     const demoEnsured = await ensureDemoMetaT5AccountTx(client, Number(user.id), {

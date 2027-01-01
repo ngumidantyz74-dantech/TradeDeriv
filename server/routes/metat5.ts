@@ -104,12 +104,20 @@ function parseWalletBucket(raw: unknown, fallback: MetaT5WalletBucket): MetaT5Wa
   return fallback;
 }
 
+function getRequestId(res: Response): string {
+  const existing = res.locals?.requestId;
+  if (typeof existing === 'string' && existing) return existing;
+  return crypto.randomUUID();
+}
+
 function sendMetaT5Error(res: Response, err: unknown): void {
+  const requestId = getRequestId(res);
   if (err instanceof MetaT5Error) {
     res.status(err.status).json({
       ok: false,
       error: err.message,
       code: err.code,
+      requestId,
       ...(err.details ? { details: err.details } : {}),
     });
     return;
@@ -117,6 +125,7 @@ function sendMetaT5Error(res: Response, err: unknown): void {
   const dbInfo = classifyDatabaseError(err);
   const summary = formatDatabaseErrorSummary(err);
   console.error('[METAT5] Unexpected error:', {
+    requestId,
     pgCode: dbInfo.pgCode || null,
     table: dbInfo.table || null,
     column: dbInfo.column || null,
@@ -139,6 +148,7 @@ function sendMetaT5Error(res: Response, err: unknown): void {
     ok: false,
     error: message,
     code,
+    requestId,
   });
 }
 
@@ -157,7 +167,13 @@ function assertValidAccountRef(raw: string): string {
   return ref;
 }
 
-router.use('/integrations/metat5', (_req, res, next) => {
+router.use('/integrations/metat5', (req, res, next) => {
+  const rawReqId = String(req.get('x-request-id') || '')
+    .replace(/[^A-Za-z0-9._:-]/g, '')
+    .slice(0, 64);
+  const requestId = rawReqId || crypto.randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
   next();
@@ -356,6 +372,7 @@ async function requireMetaT5ServiceAuth(
       ok: false,
       error: info.publicMessage,
       code: info.errorCode,
+      requestId: getRequestId(res),
     });
     return;
   }
@@ -364,6 +381,7 @@ async function requireMetaT5ServiceAuth(
     const freshNonce = await consumeRequestNonce(keyId, nonce);
     if (!freshNonce) {
       console.warn('[METAT5] Rejected service auth', {
+        requestId: getRequestId(res),
         code: 'NONCE_REPLAYED',
         keyId,
         method: req.method,
@@ -383,6 +401,7 @@ async function requireMetaT5ServiceAuth(
         ok: false,
         error: 'Request nonce has already been used.',
         code: 'NONCE_REPLAYED',
+        requestId: getRequestId(res),
       });
       return;
     }
@@ -393,6 +412,7 @@ async function requireMetaT5ServiceAuth(
         ok: false,
         error: info.publicMessage,
         code: info.errorCode,
+        requestId: getRequestId(res),
       });
       return;
     }

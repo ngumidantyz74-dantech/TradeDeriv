@@ -89,6 +89,13 @@ const rawMainSiteDomain = (process.env.MAIN_SITE_DOMAIN || `app.${rawQuantumDoma
   .replace(/\/.*$/, '')
   .replace(/:\d+$/, '');
 
+const rawMt5Domain = (process.env.MT5_DOMAIN || `mt5.${rawQuantumDomain}`)
+  .trim()
+  .toLowerCase()
+  .replace(/^https?:\/\//, '')
+  .replace(/\/.*$/, '')
+  .replace(/:\d+$/, '');
+
 const resolvedIsProduction =
   process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
@@ -237,6 +244,8 @@ export const config = {
 
   quantumDomain: rawQuantumDomain,
   mainSiteDomain: rawMainSiteDomain,
+  mt5Domain: rawMt5Domain,
+  mt5TerminalPublicUrl: (process.env.MT5_TERMINAL_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
   derivWebhookSecret: (process.env.DERIV_WEBHOOK_SECRET || '').trim(),
   zuritradeWebhookUrl: (process.env.ZURITRADE_WEBHOOK_URL || 'https://zuri.dqianalyser.site').trim().replace(/\/+$/, ''),
   metat5Url: (process.env.METAT5_URL || 'https://metat5.onrender.com').trim().replace(/\/+$/, ''),
@@ -410,16 +419,25 @@ export function isAiStudioPreviewHost(hostname?: string | null): boolean {
   return /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(h);
 }
 
+export function isMt5Host(hostname?: string | null): boolean {
+  const h = parseSingleHostname(hostname);
+  if (!h) return false;
+  if (config.mt5Domain && (h === config.mt5Domain || h === `www.${config.mt5Domain}`)) {
+    return true;
+  }
+  return /^mt5\./i.test(h) && Boolean(config.quantumDomain && h.endsWith(`.${config.quantumDomain}`));
+}
+
 export function isMainSiteHost(hostname?: string | null): boolean {
   const h = parseSingleHostname(hostname);
-  if (!h || isQuantumHost(h)) return false;
+  if (!h || isQuantumHost(h) || isMt5Host(h)) return false;
   return getApprovedMainSiteHostSet().has(h) || isAiStudioPreviewHost(h);
 }
 
 export function isApprovedRequestHost(hostname?: string | null, reqPath = '/'): boolean {
   const h = parseSingleHostname(hostname);
   if (!h) return false;
-  if (isQuantumHost(h) || isMainSiteHost(h)) {
+  if (isQuantumHost(h) || isMt5Host(h) || isMainSiteHost(h)) {
     return true;
   }
   // Allow internal Render / container health probes on /api/health

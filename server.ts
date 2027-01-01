@@ -12,6 +12,7 @@ import {
   config,
   resolveValidatedRequestHost,
   isQuantumHost,
+  isMt5Host,
   isMainSiteHost,
   isApprovedRequestHost,
   getMainSitePublicUrl,
@@ -48,6 +49,7 @@ import adminRoutes from './server/routes/admin.ts';
 import intelligenceRoutes, { evaluateSmartAlertsForTick } from './server/routes/intelligence.ts';
 import quantumRoutes from './server/routes/quantum.ts';
 import metat5Routes from './server/routes/metat5.ts';
+import mt5TerminalRoutes from './server/routes/mt5-terminal.ts';
 import {
   getActiveExposureSymbols,
   getBrokerEngineStats,
@@ -151,6 +153,7 @@ async function bootstrapServer() {
 
       if (
         isMainSiteHost(originHostname) ||
+        isMt5Host(originHostname) ||
         configuredMainOriginHosts.has(originHost) ||
         configuredMainOriginHosts.has(originHostname)
       ) {
@@ -302,6 +305,22 @@ async function bootstrapServer() {
     return out;
   }
 
+  function injectMt5HtmlMeta(rawHtml: string, isMt5Subdomain: boolean): string {
+    const mt5Title = 'MT5 Web Terminal — Deriv (SVG) LLC';
+    const mt5Desc = 'Real-time MetaTrader 5 web terminal connected directly to TradeDeriv with live Deriv quotes, charts, and atomic execution.';
+    const bootstrap = `<script>window.__MT5_HOST__=${isMt5Subdomain ? 'true' : 'false'};</script>`;
+    let out = rawHtml
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${mt5Title}</title>`)
+      .replace(/<meta\s+name="description"[^>]*>/i, `<meta name="description" content="${mt5Desc}" />`)
+      .replace(/<meta\s+name="theme-color"[^>]*>/i, '<meta name="theme-color" content="#0B0E11" />');
+    if (out.includes('</head>')) {
+      out = out.replace('</head>', `  ${bootstrap}\n  </head>`);
+    } else {
+      out = `${bootstrap}${out}`;
+    }
+    return out;
+  }
+
   // Sliding-window rate limiter for auth & Quantum scan endpoints
   const rateBuckets = new Map<string, number[]>();
   function createSlidingRateLimiter(windowMs: number, maxRequests: number, label: string) {
@@ -373,7 +392,8 @@ async function bootstrapServer() {
     }
     res.locals.validatedHost = hostCheck.host;
     res.locals.isQuantumHost = isQuantumHost(hostCheck.host);
-    res.locals.isMainSiteHost = !res.locals.isQuantumHost;
+    res.locals.isMt5Host = isMt5Host(hostCheck.host);
+    res.locals.isMainSiteHost = !res.locals.isQuantumHost && !res.locals.isMt5Host;
     next();
   });
 
@@ -633,6 +653,7 @@ async function bootstrapServer() {
   app.use('/api', intelligenceRoutes);
   app.use('/api', quantumRoutes);
   app.use('/api', metat5Routes);
+  app.use('/api', mt5TerminalRoutes);
 
   // Root /callback and / OAuth redirect fallback for Deriv OAuth redirect URIs (main host only)
   app.get(['/callback', '/callback/'], requireDb, handleDerivOAuthCallback);
@@ -1090,8 +1111,10 @@ async function bootstrapServer() {
   if (config.nodeEnv === 'production' && fs.existsSync(distIndexPath)) {
     const cachedDistIndexHtml = fs.readFileSync(distIndexPath, 'utf8');
     const cachedQuantumIndexHtml = injectQuantumHtmlMeta(cachedDistIndexHtml, true);
+    const cachedMt5IndexHtml = injectMt5HtmlMeta(cachedDistIndexHtml, true);
     const mainHtmlEtag = computeWeakEtag(cachedDistIndexHtml);
     const quantumHtmlEtag = computeWeakEtag(cachedQuantumIndexHtml);
+    const mt5HtmlEtag = computeWeakEtag(cachedMt5IndexHtml);
 
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'API endpoint not found' });
@@ -1118,10 +1141,17 @@ async function bootstrapServer() {
         return;
       }
       const isQ = Boolean(res.locals.isQuantumHost);
+      const isMt5 = Boolean(res.locals.isMt5Host);
+      const isMt5Path = /^\/mt5(?:\/|$)/i.test(req.path);
       const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
-      const html = isQ ? cachedQuantumIndexHtml : cachedDistIndexHtml;
-      const etag = isQ ? quantumHtmlEtag : mainHtmlEtag;
+      const html = isQ ? cachedQuantumIndexHtml : isMt5 || isMt5Path ? cachedMt5IndexHtml : cachedDistIndexHtml;
+      const etag = isQ ? quantumHtmlEtag : isMt5 || isMt5Path ? mt5HtmlEtag : mainHtmlEtag;
       res.vary('Host');
+      if (isMt5 || isMt5Path) {
+        setStrictNoCacheHeaders(res);
+        res.type('text/html').send(isMt5 ? html : injectMt5HtmlMeta(cachedDistIndexHtml, false));
+        return;
+      }
       if (isQ || isQPath) {
         setStrictNoCacheHeaders(res);
         res.setHeader('X-Frame-Options', 'DENY');
@@ -1143,6 +1173,20 @@ async function bootstrapServer() {
     app.use(async (req, res, next) => {
       res.vary('Host');
       const isQPath = /^\/(?:quantum|quantum-analyser)(?:\/|$)/i.test(req.path);
+      const isMt5Path = /^\/mt5(?:\/|$)/i.test(req.path);
+      if ((res.locals.isMt5Host || isMt5Path) && req.method === 'GET' && !req.path.startsWith('/api') && !/\.(?:js|mjs|ts|tsx|css|svg|png|jpg|jpeg|webp|woff2?|map|json)$/i.test(req.path)) {
+        try {
+          const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+          setStrictNoCacheHeaders(res);
+          res.status(200).type('text/html').send(injectMt5HtmlMeta(transformed, Boolean(res.locals.isMt5Host)));
+          return;
+        } catch (err) {
+          vite.ssrFixStacktrace(err as Error);
+          next(err);
+          return;
+        }
+      }
       if ((res.locals.isQuantumHost && isQuantumAllowedPagePath(req.path)) || (req.method === 'GET' && isQPath)) {
         try {
           const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');

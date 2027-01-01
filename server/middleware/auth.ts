@@ -47,6 +47,7 @@ export interface AuthRequest extends Request {
 export const ADMIN_SESSION_COOKIE = 'td_admin_session';
 export const USER_SESSION_COOKIE = 'td_user_session';
 export const QUANTUM_SESSION_COOKIE = 'td_quantum_session';
+export const MT5_SESSION_COOKIE = 'td_mt5_session';
 
 export function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -108,6 +109,10 @@ export function getQuantumCookieOptions(req?: Request) {
   return buildSessionCookieOptions(req, 12 * 60 * 60 * 1000); // 12 hours (matches admin session lifetime)
 }
 
+export function getMt5CookieOptions(req?: Request) {
+  return buildSessionCookieOptions(req, 24 * 60 * 60 * 1000); // 24 hours
+}
+
 export function clearSessionCookieVariants(res: Response, cookieName: string, req?: Request): void {
   const secure = isSecureTransport(req);
   res.clearCookie(cookieName, {
@@ -163,6 +168,17 @@ export function signQuantumSessionToken(
 ): string {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role, jti: user.jti, scope: 'quantum', deviceId: user.deviceId },
+    config.jwtSecret,
+    { expiresIn }
+  );
+}
+
+export function signMt5SessionToken(
+  params: { id: number; email: string; role: string; jti: string; accountRef: string },
+  expiresIn: '24h' = '24h'
+): string {
+  return jwt.sign(
+    { id: params.id, email: params.email, role: params.role, jti: params.jti, scope: 'mt5_terminal', accountRef: params.accountRef },
     config.jwtSecret,
     { expiresIn }
   );

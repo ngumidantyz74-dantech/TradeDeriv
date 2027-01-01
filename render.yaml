@@ -55,6 +55,10 @@ services:
         value: dqianalyser.site
       - key: MAIN_SITE_DOMAIN
         value: app.dqianalyser.site
+      - key: MT5_DOMAIN
+        value: mt5.dqianalyser.site
+      - key: MT5_TERMINAL_PUBLIC_URL
+        value: https://mt5.dqianalyser.site
       - key: ALLOWED_HOSTS
         sync: false
       - key: RENDER_BANDWIDTH_BUDGET_GB

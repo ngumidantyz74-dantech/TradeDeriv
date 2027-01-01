@@ -31,31 +31,41 @@ export async function verifyPasswordHash(
   }
 
   if (storedHash.startsWith('$argon2id$')) {
-    const parts = storedHash.split('$');
-    // Expected: ["", "argon2id", "v=19", "m=...,t=...,p=...", "<salt>", "<hash>"]
-    if (parts.length !== 6) {
+    try {
+      const parts = storedHash.split('$');
+      // Expected: ["", "argon2id", "v=19", "m=...,t=...,p=...", "<salt>", "<hash>"]
+      if (parts.length !== 6) {
+        return { valid: false, needsRehash: false };
+      }
+      const paramPairs = Object.fromEntries(
+        parts[3].split(',').map((kv) => {
+          const [k, v] = kv.split('=');
+          return [k, Number(v)];
+        })
+      );
+      const m = Number.isInteger(paramPairs.m) && paramPairs.m >= 1024 ? paramPairs.m : ARGON2_OPTS.m;
+      const t = Number.isInteger(paramPairs.t) && paramPairs.t >= 1 ? paramPairs.t : ARGON2_OPTS.t;
+      const p = Number.isInteger(paramPairs.p) && paramPairs.p >= 1 ? paramPairs.p : ARGON2_OPTS.p;
+      const salt = decodeBase64Flexible(parts[4]);
+      const expected = decodeBase64Flexible(parts[5]);
+      if (salt.length < 8 || expected.length < 16) {
+        return { valid: false, needsRehash: false };
+      }
+      const derived = await argon2idAsync(Buffer.from(password, 'utf8'), salt, {
+        m,
+        t,
+        p,
+        dkLen: expected.length,
+      });
+      const derivedBuf = Buffer.from(derived);
+      if (derivedBuf.length !== expected.length) {
+        return { valid: false, needsRehash: false };
+      }
+      const valid = crypto.timingSafeEqual(derivedBuf, expected);
+      return { valid, needsRehash: false };
+    } catch {
       return { valid: false, needsRehash: false };
     }
-    const paramPairs = Object.fromEntries(
-      parts[3].split(',').map((kv) => {
-        const [k, v] = kv.split('=');
-        return [k, Number(v)];
-      })
-    );
-    const salt = decodeBase64Flexible(parts[4]);
-    const expected = decodeBase64Flexible(parts[5]);
-    const derived = await argon2idAsync(Buffer.from(password, 'utf8'), salt, {
-      m: paramPairs.m || ARGON2_OPTS.m,
-      t: paramPairs.t || ARGON2_OPTS.t,
-      p: paramPairs.p || ARGON2_OPTS.p,
-      dkLen: expected.length || 32,
-    });
-    const derivedBuf = Buffer.from(derived);
-    if (derivedBuf.length !== expected.length) {
-      return { valid: false, needsRehash: false };
-    }
-    const valid = crypto.timingSafeEqual(derivedBuf, expected);
-    return { valid, needsRehash: false };
   }
 
   // Legacy bcrypt hash compatibility ($2a$, $2b$, $2y$)

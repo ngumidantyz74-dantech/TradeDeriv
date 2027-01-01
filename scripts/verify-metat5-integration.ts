@@ -48,12 +48,14 @@ async function main() {
   let dbModule: typeof import('../server/db.ts') | null = null;
 
   try {
-    const [configMod, dbMod, authMod, cryptoMod, routesMod] = await Promise.all([
+    const [configMod, dbMod, authMod, cryptoMod, routesMod, pwMod, svcMod] = await Promise.all([
       import('../server/config.ts'),
       import('../server/db.ts'),
       import('../server/middleware/auth.ts'),
       import('../server/metat5/crypto.ts'),
       import('../server/routes/metat5.ts'),
+      import('../server/password-hash.ts'),
+      import('../server/metat5/service.ts'),
     ]);
 
     dbModule = dbMod;
@@ -676,6 +678,316 @@ async function main() {
       } finally {
         configMod.config.metat5.hmacSecret = saved;
       }
+    });
+    await test('18. SSO ticket mint rejects accountRef + connectedAccountId mismatch with 409 ACCOUNT_MAPPING_CONFLICT', async () => {
+      const res = await userReq(tokenA, 'POST', '/api/integrations/metat5/sso/tickets', {
+        accountRef: accountRefA,
+        accountId: 999999,
+        isVirtual: false,
+        environment: 'real',
+      });
+      assert.equal(res.status, 409);
+      assert.equal(res.json.code, 'ACCOUNT_MAPPING_CONFLICT');
+      assert.equal(typeof res.json.requestId, 'string');
+      assert(res.json.requestId.length > 0);
+    });
+
+    await test('19. SSO ticket mint rejects cross-environment connected_accounts mismatch with 409 ACCOUNT_ENVIRONMENT_CONFLICT', async () => {
+      const acctRow = await dbMod.queryOne<{ id: number; connected_account_id: number; is_virtual: boolean }>(
+        'SELECT id, connected_account_id, is_virtual FROM metat5_accounts WHERE metat5_account_ref = $1',
+        [accountRefA]
+      );
+      assert.ok(acctRow && acctRow.connected_account_id);
+      const origVirtual = Boolean(acctRow.is_virtual);
+      await dbMod.execute('UPDATE connected_accounts SET is_virtual = $1 WHERE id = $2', [
+        !origVirtual,
+        acctRow.connected_account_id,
+      ]);
+      try {
+        const res = await userReq(tokenA, 'POST', '/api/integrations/metat5/sso/tickets', {
+          accountRef: accountRefA,
+          isVirtual: origVirtual,
+          environment: origVirtual ? 'demo' : 'real',
+        });
+        assert.equal(res.status, 409);
+        assert.equal(res.json.code, 'ACCOUNT_ENVIRONMENT_CONFLICT');
+      } finally {
+        await dbMod.execute('UPDATE connected_accounts SET is_virtual = $1 WHERE id = $2', [
+          origVirtual,
+          acctRow.connected_account_id,
+        ]);
+      }
+    });
+
+    await test('20. Un-reconciled stale account_mode metadata returns 409 ACCOUNT_MODE_CONFLICT (not ownership mismatch)', async () => {
+      await dbMod.execute(`ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS account_mode TEXT`);
+      const acctRow = await dbMod.queryOne<{ id: number; is_virtual: boolean }>(
+        'SELECT id, is_virtual FROM metat5_accounts WHERE metat5_account_ref = $1',
+        [accountRefA]
+      );
+      assert.ok(acctRow);
+      const conflictingMode = acctRow.is_virtual ? 'real' : 'demo';
+      await dbMod.execute('UPDATE metat5_accounts SET account_mode = $1 WHERE id = $2', [
+        conflictingMode,
+        acctRow.id,
+      ]);
+      try {
+        const res = await userReq(tokenA, 'POST', '/api/integrations/metat5/sso/tickets', {
+          accountRef: accountRefA,
+          isVirtual: Boolean(acctRow.is_virtual),
+          environment: acctRow.is_virtual ? 'demo' : 'real',
+        });
+        assert.equal(res.status, 409);
+        assert.equal(res.json.code, 'ACCOUNT_MODE_CONFLICT');
+        assert.equal(res.json.details?.accountRef, accountRefA);
+        assert.equal(res.json.details?.accountMode, conflictingMode);
+      } finally {
+        await dbMod.execute('ALTER TABLE metat5_accounts DROP COLUMN IF EXISTS account_mode');
+      }
+    });
+
+    await test('21. Concurrent demo ensure calls serialize safely without duplicates or 500s', async () => {
+      const demoEmail = `concurrent_demo_${crypto.randomBytes(4).toString('hex')}@example.com`;
+      const uRes = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance)
+         VALUES ($1, 'not_a_real_hash', 'Concurrent Demo User', 'user', 'active', TRUE, 10000)
+         RETURNING id`,
+        [demoEmail]
+      );
+      assert.ok(uRes);
+      const tok = authMod.signUserToken({ id: uRes.id, email: demoEmail, role: 'user' });
+      const results = await Promise.all([
+        userReq(tok, 'POST', '/api/integrations/metat5/accounts/demo/ensure'),
+        userReq(tok, 'POST', '/api/integrations/metat5/accounts/demo/ensure'),
+        userReq(tok, 'POST', '/api/integrations/metat5/accounts/demo/ensure'),
+      ]);
+      for (const r of results) {
+        assert(r.status === 200 || r.status === 201, `Expected 200/201, got ${r.status}: ${JSON.stringify(r.json)}`);
+        assert.equal(r.json.ok, true);
+        assert.equal(r.json.account.isVirtual, true);
+      }
+      const demoRows = await dbMod.query<{ metat5_account_ref: string }>(
+        'SELECT metat5_account_ref FROM metat5_accounts WHERE user_id = $1 AND is_virtual = TRUE',
+        [uRes.id]
+      );
+      assert.equal(demoRows.length, 1, 'Expected exactly one Demo account row');
+      const uniqueRefs = new Set(results.map((r) => r.json.account.metat5AccountRef));
+      assert.equal(uniqueRefs.size, 1, 'All concurrent callers must receive the exact same Demo accountRef');
+    });
+
+    await test('22. Multiple legitimate Real accounts for one user stay distinct and resolve by preferredBucket', async () => {
+      const multiEmail = `multi_real_${crypto.randomBytes(4).toString('hex')}@example.com`;
+      const uRes = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance)
+         VALUES ($1, 'not_a_real_hash', 'Multi Real User', 'user', 'active', TRUE, 0)
+         RETURNING id`,
+        [multiEmail]
+      );
+      assert.ok(uRes);
+      const tok = authMod.signUserToken({ id: uRes.id, email: multiEmail, role: 'user' });
+      const stdCa = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status, scopes)
+         VALUES ($1, 'CR_STD_9001', 'CR_STD_9001', 'CFDs | Standard', 'mt5', 'USD', FALSE, 0, 0, 'active', 'trade')
+         RETURNING id`,
+        [uRes.id]
+      );
+      const goldCa = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO connected_accounts (user_id, deriv_login_id, deriv_account_id, account_type, platform, currency, is_virtual, balance, last_known_balance, status, scopes)
+         VALUES ($1, 'CR_GLD_9002', 'CR_GLD_9002', 'Gold', 'mt5_gold', 'USD', FALSE, 0, 0, 'active', 'trade')
+         RETURNING id`,
+        [uRes.id]
+      );
+      assert.ok(stdCa && goldCa);
+      const tStd = await userReq(tok, 'POST', '/api/integrations/metat5/sso/tickets', {
+        isVirtual: false,
+        environment: 'real',
+        preferredBucket: 'mt5_standard',
+      });
+      const tGold = await userReq(tok, 'POST', '/api/integrations/metat5/sso/tickets', {
+        isVirtual: false,
+        environment: 'real',
+        preferredBucket: 'mt5_gold',
+      });
+      assert.equal(tStd.status, 201);
+      assert.equal(tGold.status, 201);
+      assert.notEqual(tStd.json.metat5AccountRef, tGold.json.metat5AccountRef);
+      assert.equal(tStd.json.account.walletBucket, 'mt5_standard');
+      assert.equal(tGold.json.account.walletBucket, 'mt5_gold');
+      assert.equal(tStd.json.account.isVirtual, false);
+      assert.equal(tGold.json.account.isVirtual, false);
+      assert.equal(tStd.json.account.allocatedBalance, 0);
+      assert.equal(tGold.json.account.allocatedBalance, 0);
+    });
+
+    await test('23. Duplicate metat5_account_ref without unique index fails closed with 409 DUPLICATE_ACCOUNT_REFERENCE', async () => {
+      const dupRef = 'MT5A_DDDDDDDDDDDDDDDD';
+      const dupEmail = `dup_ref_${crypto.randomBytes(4).toString('hex')}@example.com`;
+      const uRes = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance)
+         VALUES ($1, 'not_a_real_hash', 'Dup Ref User', 'user', 'active', TRUE, 0)
+         RETURNING id`,
+        [dupEmail]
+      );
+      assert.ok(uRes);
+      const tok = authMod.signUserToken({ id: uRes.id, email: dupEmail, role: 'user' });
+      const uqRow = await dbMod.queryOne<{ conname: string }>(
+        `SELECT con.conname
+           FROM pg_constraint con
+           JOIN pg_class rel ON rel.oid = con.conrelid
+           JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey)
+          WHERE rel.relname = 'metat5_accounts' AND con.contype = 'u' AND att.attname = 'metat5_account_ref'`
+      );
+      if (uqRow?.conname) {
+        await dbMod.execute(`ALTER TABLE metat5_accounts DROP CONSTRAINT ${uqRow.conname}`);
+      }
+      await dbMod.execute('DROP INDEX IF EXISTS idx_metat5_accounts_ref_uq');
+      try {
+        await dbMod.execute(
+          `INSERT INTO metat5_accounts (metat5_account_ref, user_id, external_login_id, account_type, wallet_bucket, currency, is_virtual, leverage, status)
+           VALUES ($1, $2, 'CR_DUP_1', 'CFDs | Standard', 'mt5_standard', 'USD', FALSE, 1000, 'active'),
+                  ($1, $2, 'CR_DUP_2', 'CFDs | Standard', 'mt5_standard', 'USD', FALSE, 1000, 'active')`,
+          [dupRef, uRes.id]
+        );
+        const ssoRes = await userReq(tok, 'POST', '/api/integrations/metat5/sso/tickets', {
+          accountRef: dupRef,
+          isVirtual: false,
+          environment: 'real',
+        });
+        assert.equal(ssoRes.status, 409);
+        assert.equal(ssoRes.json.code, 'DUPLICATE_ACCOUNT_REFERENCE');
+
+        const s2sRes = await svcReq('GET', `/api/integrations/metat5/accounts/${dupRef}`);
+        assert.equal(s2sRes.status, 409);
+        assert.equal(s2sRes.json.code, 'DUPLICATE_ACCOUNT_REFERENCE');
+      } finally {
+        await dbMod.execute('DELETE FROM metat5_accounts WHERE metat5_account_ref = $1', [dupRef]);
+        if (uqRow?.conname) {
+          await dbMod.execute(`ALTER TABLE metat5_accounts ADD CONSTRAINT ${uqRow.conname} UNIQUE (metat5_account_ref)`);
+        } else {
+          await dbMod.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_metat5_accounts_ref_uq ON metat5_accounts (metat5_account_ref)');
+        }
+      }
+    });
+
+    await test('24. verify-credentials returns 409 ACCOUNT_MODE_CONFLICT on stale conflicting account_mode', async () => {
+      const email = `mode_login_${crypto.randomBytes(4).toString('hex')}@example.com`;
+      const password = `TestPass!${crypto.randomBytes(6).toString('hex')}`;
+      const passwordHash = await pwMod.hashPasswordArgon2id(password);
+      const uRes = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance)
+         VALUES ($1, $2, 'Mode Login User', 'user', 'active', TRUE, 0)
+         RETURNING id`,
+        [email, passwordHash]
+      );
+      assert.ok(uRes);
+      const tok = authMod.signUserToken({ id: uRes.id, email, role: 'user' });
+      const issued = await userReq(tok, 'POST', '/api/integrations/metat5/sso/tickets', {
+        isVirtual: false,
+        preferredBucket: 'mt5_standard',
+      });
+      assert.equal(issued.status, 201);
+      const targetRef = issued.json.account.metat5AccountRef as string;
+
+      await dbMod.execute(`ALTER TABLE metat5_accounts ADD COLUMN IF NOT EXISTS account_mode TEXT`);
+      await dbMod.execute(`UPDATE metat5_accounts SET account_mode = 'demo' WHERE metat5_account_ref = $1`, [targetRef]);
+      try {
+        const res = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+          email,
+          password,
+          accountRef: targetRef,
+          isVirtual: false,
+          environment: 'real',
+        });
+        assert.equal(res.status, 409, `Expected 409 ACCOUNT_MODE_CONFLICT, got ${res.status}: ${JSON.stringify(res.json)}`);
+        assert.equal(res.json.code, 'ACCOUNT_MODE_CONFLICT');
+        assert.equal(typeof res.json.requestId, 'string');
+        assert.equal(res.json.details?.accountRef, targetRef);
+        assert.equal(res.json.details?.accountMode, 'demo');
+
+        // Also confirm valid consistent mode succeeds
+        await dbMod.execute(`UPDATE metat5_accounts SET account_mode = 'real' WHERE metat5_account_ref = $1`, [targetRef]);
+        const okRes = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+          email,
+          password,
+          accountRef: targetRef,
+          isVirtual: false,
+          environment: 'real',
+        });
+        assert.equal(okRes.status, 200, `Expected 200 on consistent account_mode, got ${okRes.status}: ${JSON.stringify(okRes.json)}`);
+        assert.equal(okRes.json.ok, true);
+        assert.equal(okRes.json.metat5AccountRef, targetRef);
+      } finally {
+        await dbMod.execute('ALTER TABLE metat5_accounts DROP COLUMN IF EXISTS account_mode');
+      }
+    });
+
+    await test('25. verify-credentials returns 401 INVALID_CREDENTIALS (not 500) for malformed stored $argon2id$ hash', async () => {
+      const email = `bad_hash_${crypto.randomBytes(4).toString('hex')}@example.com`;
+      const password = 'AnyPassword!123';
+      const malformedHashes = [
+        '$argon2id$v=19$corrupt',
+        '$argon2id$v=19$m=32768,t=3,p=1$short$short',
+        '$argon2id$v=19$m=999999999,t=3,p=1$!!!invalid!!!$!!!invalid!!!',
+      ];
+      const uRes = await dbMod.queryOne<{ id: number }>(
+        `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, virtual_workspace_balance)
+         VALUES ($1, $2, 'Bad Hash User', 'user', 'active', TRUE, 0)
+         RETURNING id`,
+        [email, malformedHashes[0]]
+      );
+      assert.ok(uRes);
+      for (const badHash of malformedHashes) {
+        await dbMod.execute('UPDATE users SET password_hash = $1 WHERE id = $2', [badHash, uRes.id]);
+        const res = await svcReq('POST', '/api/integrations/metat5/auth/verify-credentials', {
+          email,
+          password,
+          isVirtual: false,
+          environment: 'real',
+        });
+        assert.equal(res.status, 401, `Expected 401 for hash "${badHash}", got ${res.status}: ${JSON.stringify(res.json)}`);
+        assert.equal(res.json.code, 'INVALID_CREDENTIALS');
+      }
+    });
+
+    await test('26. appendMetaT5AuditLog preserves PostgreSQL error metadata inside transactions', async () => {
+      const pgErr = Object.assign(new Error('null value in column "actor_id"'), {
+        code: '23502',
+        table: 'metat5_audit_logs',
+        column: 'actor_id',
+        constraint: 'metat5_audit_logs_actor_id_not_null',
+        detail: 'Failing row contains (...)',
+        hint: 'Check NOT NULL constraints',
+      });
+      const fakeClient = {
+        query: async () => {
+          throw pgErr;
+        },
+      } as any;
+
+      let caught: any = null;
+      const origErr = console.error;
+      console.error = () => {};
+      try {
+        await svcMod.appendMetaT5AuditLog(fakeClient, {
+          eventType: 'test.audit.failure',
+          actorType: 'service',
+          actorId: 'metat5-test',
+          outcome: 'error',
+          reason: 'Unit check',
+        });
+      } catch (err) {
+        caught = err;
+      } finally {
+        console.error = origErr;
+      }
+      assert.ok(caught, 'Expected transactional audit failure to throw');
+      assert.equal(caught.code, '23502');
+      assert.equal(caught.table, 'metat5_audit_logs');
+      assert.equal(caught.column, 'actor_id');
+      assert.equal(caught.constraint, 'metat5_audit_logs_actor_id_not_null');
+      assert.equal(caught.detail, 'Failing row contains (...)');
+      assert.equal(caught.hint, 'Check NOT NULL constraints');
+      assert.equal(caught.cause, pgErr);
     });
   } finally {
     if (server) {

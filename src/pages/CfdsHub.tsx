@@ -184,19 +184,45 @@ export const CfdsHub: React.FC = () => {
           setMetat5Config(resolvedConfig);
         }
       }
-      if (!resolvedConfig?.enabled) {
-        if (resolvedConfig === null || resolvedConfig.status === 'error') {
-          showToast('Unable to verify METAT5 terminal availability right now. Opening TradeDeriv terminal.', 'error');
-        } else {
-          showToast('METAT5 integration is currently unavailable. Opening TradeDeriv CFD terminal.', 'info');
-        }
-        openCfdTrade(params);
-        return;
-      }
       const cleanRef =
         params.accountRef && /^MT5A_[A-F0-9]{12,32}$/i.test(params.accountRef.trim())
           ? params.accountRef.trim().toUpperCase()
           : undefined;
+      if (!resolvedConfig?.enabled) {
+        // Launch consolidated in-repo MT5 terminal via single-use SSO ticket
+        const ssoRes = await apiFetch<{
+          ok?: boolean;
+          launchUrl?: string;
+          pathLaunchUrl?: string;
+        }>('/api/mt5/auth/sso-launch', {
+          method: 'POST',
+          body: JSON.stringify({
+            accountRef: cleanRef,
+            accountMode,
+            isVirtual: accountMode === 'demo',
+          }),
+        }).catch(() => null);
+        if (ssoRes?.launchUrl || ssoRes?.pathLaunchUrl) {
+          const targetUrl = ssoRes.pathLaunchUrl || ssoRes.launchUrl!;
+          if (targetUrl.startsWith('/')) {
+            window.location.assign(targetUrl);
+            return;
+          }
+          const parsed = new URL(targetUrl);
+          const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+          if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
+            window.location.assign(parsed.toString());
+            return;
+          }
+        }
+        if (resolvedConfig === null || resolvedConfig.status === 'error') {
+          showToast('Unable to verify METAT5 terminal availability right now. Opening TradeDeriv terminal.', 'error');
+        } else {
+          showToast('Opening TradeDeriv CFD terminal.', 'info');
+        }
+        openCfdTrade(params);
+        return;
+      }
       const res = await apiFetch<{ ok?: boolean; launchUrl?: string }>('/api/integrations/metat5/sso/tickets', {
         method: 'POST',
         retryOnColdStart: true,

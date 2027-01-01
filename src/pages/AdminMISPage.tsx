@@ -50,9 +50,11 @@ import {
   ChevronRight,
   UserMinus,
   Cpu,
+  CandlestickChart,
 } from 'lucide-react';
 import { TradeDerivLogo } from '../components/TradeDerivLogo';
 import { AdminQuantumTab } from '../components/AdminQuantumTab';
+import { AdminMt5Tab } from '../components/AdminMt5Tab';
 import { BulkDeleteBar } from '../components/BulkDeleteBar';
 import { useApp } from '../context/AppContext';
 import { safeExternalHref } from '../lib/api';
@@ -63,6 +65,7 @@ type AdminTab =
   | 'admins'
   | 'devices'
   | 'quantum'
+  | 'mt5'
   | 'commissions'
   | 'users'
   | 'accounts'
@@ -957,6 +960,7 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
     { id: 'admins', label: 'Admins & RBAC', icon: ShieldCheck, visible: isSuperAdmin },
     { id: 'devices', label: 'Devices & Ownership', icon: Laptop, visible: hasPerm('devices.view') },
     { id: 'quantum', label: 'Quantum Analyser', icon: Cpu, visible: isSuperAdmin },
+    { id: 'mt5', label: 'MT5 Terminal', icon: CandlestickChart, visible: isSuperAdmin || hasPerm('clients.view') || hasPerm('markets.manage') },
     { id: 'commissions', label: 'Commissions & Markup', icon: DollarSign, visible: isSuperAdmin },
     { id: 'users', label: 'Users CRUD', icon: Users, visible: hasPerm('users.view') },
     { id: 'accounts', label: 'Connected Deriv', icon: Link2, visible: hasPerm('clients.view') },
@@ -5865,6 +5869,11 @@ export const AdminMISPage: React.FC<{ onReturnToSite: () => void }> = ({ onRetur
           {/* Quantum Analyser Control & Security */}
           {activeTab === 'quantum' && isSuperAdmin && (
             <AdminQuantumTab adminFetch={adminFetch} flash={flash} />
+          )}
+
+          {/* MT5 Terminal Full CRUD Console */}
+          {activeTab === 'mt5' && (isSuperAdmin || hasPerm('clients.view') || hasPerm('markets.manage')) && (
+            <AdminMt5Tab adminFetch={adminFetch} flash={flash} />
           )}
 
           {/* 11. Security & Diagnostics */}
