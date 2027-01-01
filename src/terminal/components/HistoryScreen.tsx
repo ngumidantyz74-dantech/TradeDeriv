@@ -177,7 +177,12 @@ export const HistoryScreen: React.FC<Props> = ({ account, onOpenMenu }) => {
       <div className="flex-1 overflow-y-auto divide-y divide-[#141821]">
         {loading && <div className="py-8 text-center text-xs text-slate-500">Loading history...</div>}
         {!loading && activeList.length === 0 && (
-          <div className="py-12 text-center text-xs text-slate-500">No {tab} in the selected period.</div>
+          <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
+            <div className="w-12 h-12 rounded-2xl bg-[#11151D] border border-[#1E2533] flex items-center justify-center">
+              <span className="text-xl leading-none opacity-60">□</span>
+            </div>
+            <p className="text-xs font-medium text-slate-400">Empty history</p>
+          </div>
         )}
         {!loading &&
           activeList.map((row: any) => {

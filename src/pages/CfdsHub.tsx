@@ -12,6 +12,8 @@ import {
   Receipt,
   ArrowLeftRight,
   RotateCw,
+  Smartphone,
+  Globe,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
@@ -76,6 +78,10 @@ export const CfdsHub: React.FC = () => {
   const featuredTouchStartX = useRef<number | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
+  const [tradeSheetOpen, setTradeSheetOpen] = useState(false);
+  const [tradeSheetSource, setTradeSheetSource] = useState<'hero' | 'detail'>('hero');
+  const [tradeSheetPlatform, setTradeSheetPlatform] = useState<'mt5' | 'ctrader'>('mt5');
+  const [tradeSheetSelectedKey, setTradeSheetSelectedKey] = useState<string | null>(null);
   const [metat5Config, setMetat5Config] = useState<{
     enabled: boolean;
     terminalUrl: string;
@@ -526,13 +532,12 @@ export const CfdsHub: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() =>
-                  void launchCfdOrMetat5({
-                    bucket: liveDetail.bucket,
-                    accountId: liveDetail.accountId,
-                    accountRef: liveDetail.metat5AccountRef,
-                  })
-                }
+                onClick={() => {
+                  setTradeSheetSource('detail');
+                  setTradeSheetPlatform(liveDetail.code === 'cT' ? 'ctrader' : 'mt5');
+                  setTradeSheetSelectedKey(`${liveDetail.bucket}:${liveDetail.accountId ?? 'wallet'}`);
+                  setTradeSheetOpen(true);
+                }}
                 className="flex flex-col items-center gap-2 cursor-pointer"
               >
                 <span
@@ -574,15 +579,29 @@ export const CfdsHub: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-10">
+          <div className="pt-8">
+            <h3 className="text-[15px] font-bold text-[#111319] dark:text-white mb-4">Transactions</h3>
             {accountOrders.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-slate-400">
-                <Receipt className="w-10 h-10 mb-3 opacity-40" />
-                <p className="text-sm">No transactions yet</p>
+              <div className="py-4 space-y-4">
+                <div className="flex items-center justify-between text-xs border-b border-slate-200 dark:border-white/10 pb-3">
+                  <div className="flex items-center gap-3">
+                    <span className="w-8 h-8 rounded-full bg-[#F4F5F7] dark:bg-white/10 flex items-center justify-center text-slate-500">
+                      <Receipt className="w-4 h-4" />
+                    </span>
+                    <span className="font-medium text-[#111319] dark:text-white">
+                      {liveDetail.isDemo ? 'Balance reset' : 'No transactions yet'}
+                    </span>
+                  </div>
+                  {liveDetail.isDemo && (
+                    <span className="font-mono-num font-semibold text-[#111319] dark:text-white">
+                      {formatMoney(liveDetail.balance, { hideable: true })}
+                    </span>
+                  )}
+                </div>
+                <p className="text-center text-xs text-slate-400">End of transaction</p>
               </div>
             ) : (
               <div className="space-y-2.5">
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3">Recent Transactions &amp; Orders</p>
                 {accountOrders.map((o) => (
                   <div
                     key={o.id}
@@ -688,7 +707,67 @@ export const CfdsHub: React.FC = () => {
           </div>
         )}
 
-        <DepositSheet open={depositOpen} onClose={() => setDepositOpen(false)} />
+        {tradeSheetOpen && tradeSheetSource === 'detail' && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setTradeSheetOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-[28px] sm:rounded-3xl bg-white text-[#111319] px-5 pt-3 pb-7 shadow-2xl space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto" />
+            <div className="flex items-center justify-between">
+              <h3 className="text-[19px] font-extrabold text-[#111319]">Trade</h3>
+              <button
+                type="button"
+                onClick={() => setTradeSheetOpen(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close trade sheet"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-[14px] text-[#525866] leading-relaxed">
+              Access {liveDetail.code === 'cT' ? 'cTrader' : 'MT5'} in your browser or mobile app to start trading.
+            </p>
+            <div className="space-y-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setTradeSheetOpen(false);
+                  void launchCfdOrMetat5({
+                    bucket: liveDetail.bucket,
+                    accountId: liveDetail.accountId,
+                    accountRef: liveDetail.metat5AccountRef,
+                  });
+                }}
+                className="w-full h-12 rounded-full bg-[#FF444F] hover:bg-[#E63946] text-white text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Smartphone className="w-4 h-4" />
+                <span>{liveDetail.code === 'cT' ? 'cTrader app' : 'MetaTrader 5 app'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTradeSheetOpen(false);
+                  void launchCfdOrMetat5({
+                    bucket: liveDetail.bucket,
+                    accountId: liveDetail.accountId,
+                    accountRef: liveDetail.metat5AccountRef,
+                  });
+                }}
+                className="w-full h-12 rounded-full bg-white border border-[#111319] hover:bg-slate-50 text-[#111319] text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Globe className="w-4 h-4" />
+                <span>{liveDetail.code === 'cT' ? 'cTrader web terminal' : 'MetaTrader 5 web terminal'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <DepositSheet open={depositOpen} onClose={() => setDepositOpen(false)} />
       </div>
     );
   }
@@ -792,19 +871,111 @@ export const CfdsHub: React.FC = () => {
     cfdAccounts[0] ||
     null;
 
-  const handleOpenHeroTrade = () => {
-    const bucket: CfdBucket = heroCfdAcc
-      ? getCfdAccountBucket(heroCfdAcc)
-      : stdWalletBal > 0
-        ? 'mt5_standard'
-        : goldWalletBal > 0
-          ? 'mt5_gold'
-          : 'mt5_standard';
-    void launchCfdOrMetat5({
-      bucket,
-      accountId: heroCfdAcc?.id || null,
-      accountRef: heroCfdAcc?.metat5_account_ref || null,
+  const tradeSheetOptions = (() => {
+    const mapped = cfdAccounts.map((a) => {
+      const bucket: CfdBucket = getCfdAccountBucket(a);
+      const acctType = String(a.account_type || '').toLowerCase();
+      const plat = String(a.platform || '').toLowerCase();
+      const isCt = plat === 'ctrader' || acctType.includes('ctrader');
+      const code: 'STD' | 'SWF' | 'GOLD' | 'FIN' | 'ZRS' | 'cT' = isCt
+        ? 'cT'
+        : bucket === 'mt5_gold' || acctType.includes('gold')
+          ? 'GOLD'
+          : acctType.includes('financial')
+            ? 'FIN'
+            : acctType.includes('zero')
+              ? 'ZRS'
+              : acctType.includes('swap')
+                ? 'SWF'
+                : 'STD';
+      const title = isCt
+        ? 'cTrader'
+        : code === 'GOLD'
+          ? 'Gold'
+          : code === 'FIN'
+            ? 'Financial'
+            : code === 'ZRS'
+              ? 'Zero Spread'
+              : code === 'SWF'
+                ? 'Swap-Free'
+                : 'CFDs | Standard';
+      return {
+        key: `${bucket}:${code}:${a.id}`,
+        platform: (isCt ? 'ctrader' : 'mt5') as 'mt5' | 'ctrader',
+        code,
+        title,
+        subtitle: isCt ? 'Copy Trading' : title === 'Gold' ? 'Gold' : 'CFDs | Standard',
+        balance: getDisplayedCfdCardBalance(a),
+        bucket,
+        accountId: a.id as number | null,
+        accountRef: (a.metat5_account_ref || null) as string | null,
+      };
     });
+
+    if (accountMode === 'demo') {
+      const mt5List = mapped.filter((m) => m.platform === 'mt5');
+      const ctList = mapped.filter((m) => m.platform === 'ctrader');
+      if (mt5List.length === 0) {
+        mapped.push({
+          key: 'mt5_standard:demo-default',
+          platform: 'mt5',
+          code: 'STD',
+          title: 'CFDs | Standard',
+          subtitle: 'Standard',
+          balance: stdWalletBal,
+          bucket: 'mt5_standard',
+          accountId: heroCfdAcc?.id || null,
+          accountRef: heroCfdAcc?.metat5_account_ref || null,
+        });
+      }
+      if (ctList.length === 0) {
+        mapped.push({
+          key: 'ctrader:demo-default',
+          platform: 'ctrader',
+          code: 'cT',
+          title: 'cTrader',
+          subtitle: 'Copy Trading',
+          balance: 0,
+          bucket: 'mt5_standard',
+          accountId: null,
+          accountRef: null,
+        });
+      }
+    } else if (mapped.length === 0) {
+      mapped.push({
+        key: 'mt5_standard:wallet-default',
+        platform: 'mt5',
+        code: 'STD',
+        title: 'CFDs | Standard',
+        subtitle: 'Standard',
+        balance: stdWalletBal,
+        bucket: 'mt5_standard',
+        accountId: heroCfdAcc?.id || null,
+        accountRef: heroCfdAcc?.metat5_account_ref || null,
+      });
+    }
+    return mapped;
+  })();
+
+  const visibleTradeSheetOptions =
+    accountMode === 'demo'
+      ? tradeSheetOptions.filter((o) => o.platform === tradeSheetPlatform)
+      : tradeSheetOptions.filter((o) => o.platform === 'mt5');
+
+  const selectedTradeOption =
+    visibleTradeSheetOptions.find((o) => o.key === tradeSheetSelectedKey) ||
+    (accountMode === 'real' ? visibleTradeSheetOptions[0] || null : null);
+
+  const handleOpenHeroTrade = () => {
+    setTradeSheetSource('hero');
+    setTradeSheetPlatform('mt5');
+    if (accountMode === 'real') {
+      const firstReal = tradeSheetOptions.find((o) => o.platform === 'mt5');
+      setTradeSheetSelectedKey(firstReal?.key || null);
+    } else {
+      setTradeSheetSelectedKey(null);
+    }
+    setTradeSheetOpen(true);
   };
 
   return (
@@ -1177,6 +1348,150 @@ export const CfdsHub: React.FC = () => {
                   </tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* White Trade Bottom Sheet (181204 Real, 181214/181223/181226 Demo) */}
+      {tradeSheetOpen && tradeSheetSource === 'hero' && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setTradeSheetOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-[28px] sm:rounded-3xl bg-white text-[#111319] px-5 pt-3 pb-7 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto" />
+            <div className="flex items-center justify-between">
+              <h3 className="text-[19px] font-extrabold text-[#111319]">Trade</h3>
+              <button
+                type="button"
+                onClick={() => setTradeSheetOpen(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close trade sheet"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {accountMode === 'demo' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradeSheetPlatform('mt5');
+                    setTradeSheetSelectedKey(null);
+                  }}
+                  className={`px-5 py-2 rounded-full text-[13px] font-bold transition-colors cursor-pointer ${
+                    tradeSheetPlatform === 'mt5'
+                      ? 'bg-[#FF444F] text-white'
+                      : 'bg-[#F4F5F7] text-[#525866] hover:bg-slate-200'
+                  }`}
+                >
+                  MT5
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradeSheetPlatform('ctrader');
+                    setTradeSheetSelectedKey(null);
+                  }}
+                  className={`px-5 py-2 rounded-full text-[13px] font-bold transition-colors cursor-pointer ${
+                    tradeSheetPlatform === 'ctrader'
+                      ? 'bg-[#FF444F] text-white'
+                      : 'bg-[#F4F5F7] text-[#525866] hover:bg-slate-200'
+                  }`}
+                >
+                  cTrader
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-2.5 max-h-[42vh] overflow-y-auto">
+              {visibleTradeSheetOptions.map((opt) => {
+                const isSelected = selectedTradeOption?.key === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setTradeSheetSelectedKey(opt.key)}
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#111319] bg-[#F8F9FB]'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {opt.code === 'cT' ? (
+                        <CTraderBadge size="sm" />
+                      ) : (
+                        <Mt5Badge variant={opt.code} size="sm" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-bold text-[#111319] truncate">{opt.title}</p>
+                        <p className="text-[12px] text-[#525866] truncate">{opt.subtitle}</p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-mono-num text-[13px] font-bold text-[#111319]">
+                        {formatMoney(opt.balance, { hideable: true })}
+                      </p>
+                      {isSelected && (
+                        <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#111319] text-white mt-0.5">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                disabled={!selectedTradeOption}
+                onClick={() => {
+                  if (!selectedTradeOption) return;
+                  setTradeSheetOpen(false);
+                  void launchCfdOrMetat5({
+                    bucket: selectedTradeOption.bucket,
+                    accountId: selectedTradeOption.accountId,
+                    accountRef: selectedTradeOption.accountRef,
+                  });
+                }}
+                className={`w-full h-12 rounded-full text-[14px] font-bold flex items-center justify-center gap-2 transition-colors ${
+                  selectedTradeOption
+                    ? 'bg-[#FF444F] hover:bg-[#E63946] text-white cursor-pointer'
+                    : 'bg-[#FF444F]/35 text-white cursor-not-allowed'
+                }`}
+              >
+                <Smartphone className="w-4 h-4" />
+                <span>{tradeSheetPlatform === 'ctrader' ? 'cTrader app' : 'MetaTrader 5 app'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!selectedTradeOption}
+                onClick={() => {
+                  if (!selectedTradeOption) return;
+                  setTradeSheetOpen(false);
+                  void launchCfdOrMetat5({
+                    bucket: selectedTradeOption.bucket,
+                    accountId: selectedTradeOption.accountId,
+                    accountRef: selectedTradeOption.accountRef,
+                  });
+                }}
+                className={`w-full h-12 rounded-full border text-[14px] font-bold flex items-center justify-center gap-2 transition-colors ${
+                  selectedTradeOption
+                    ? 'bg-white border-[#111319] hover:bg-slate-50 text-[#111319] cursor-pointer'
+                    : 'bg-white border-slate-200 text-slate-300 cursor-not-allowed'
+                }`}
+              >
+                <Globe className="w-4 h-4" />
+                <span>{tradeSheetPlatform === 'ctrader' ? 'cTrader web terminal' : 'MetaTrader 5 web terminal'}</span>
+              </button>
             </div>
           </div>
         </div>

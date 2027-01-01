@@ -390,6 +390,7 @@ export const ORDERED_MIGRATIONS: readonly MigrationDefinition[] = [
   { version: '013_mt5_terminal_consolidation.sql', group: 'broker', required: true },
   { version: '014_embedded_terminal.sql', group: 'broker', required: true },
   { version: '015_admin_scalper_bots.sql', group: 'broker', required: true },
+  { version: '016_quantum_account_themes.sql', group: 'core', required: true },
 ] as const;
 
 export interface SchemaValidationReport {

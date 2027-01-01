@@ -1355,4 +1355,204 @@ router.post('/admin/quantum/devices/bulk-delete', requireDb, requireAdmin, requi
   res.json({ ok: true, deletedCount });
 });
 
+const ALLOWED_QUANTUM_THEMES = new Set([
+  'obsidian',
+  'midnight-cyan',
+  'emerald-desk',
+  'amber-terminal',
+  'slate-pro',
+  'crimson-pulse',
+]);
+const ALLOWED_QUANTUM_ALIGNMENTS = new Set(['left', 'right', 'center', 'split', 'top-nav']);
+const ALLOWED_QUANTUM_DENSITIES = new Set(['compact', 'standard', 'spacious']);
+const ALLOWED_QUANTUM_PANEL_ORDERS = new Set(['scanner-first', 'chart-first', 'telemetry-first']);
+
+// Super Admin ONLY: list per-account Quantum Analyser theme & alignment settings
+router.get('/admin/quantum/appearance', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const search = String(req.query?.search || '').trim().toLowerCase();
+  const params: any[] = [];
+  let whereSql = '';
+  if (search) {
+    params.push(`%${search}%`);
+    whereSql = 'WHERE LOWER(email) LIKE $1 OR LOWER(COALESCE(full_name, \'\')) LIKE $1';
+  }
+  const rows = await query<{
+    id: number;
+    email: string;
+    full_name: string;
+    role: string;
+    status: string;
+    quantum_ui_theme: string;
+    quantum_ui_alignment: string;
+    quantum_ui_accent: string;
+    quantum_ui_density: string;
+    quantum_ui_panel_order: string;
+    last_login_at: string | null;
+  }>(
+    `SELECT id, email, COALESCE(full_name, '') AS full_name, role, status,
+            COALESCE(NULLIF(quantum_ui_theme, ''), 'obsidian') AS quantum_ui_theme,
+            COALESCE(NULLIF(quantum_ui_alignment, ''), 'left') AS quantum_ui_alignment,
+            COALESCE(NULLIF(quantum_ui_accent, ''), '#10B981') AS quantum_ui_accent,
+            COALESCE(NULLIF(quantum_ui_density, ''), 'standard') AS quantum_ui_density,
+            COALESCE(NULLIF(quantum_ui_panel_order, ''), 'scanner-first') AS quantum_ui_panel_order,
+            last_login_at
+     FROM users
+     ${whereSql}
+     ORDER BY id ASC
+     LIMIT 300`,
+    params
+  );
+
+  res.json({
+    ok: true,
+    accounts: rows.map((r) => ({
+      id: r.id,
+      email: r.email,
+      full_name: r.full_name,
+      role: r.role,
+      status: r.status,
+      last_login_at: r.last_login_at,
+      quantumUiConfig: {
+        theme: ALLOWED_QUANTUM_THEMES.has(r.quantum_ui_theme) ? r.quantum_ui_theme : 'obsidian',
+        alignment: ALLOWED_QUANTUM_ALIGNMENTS.has(r.quantum_ui_alignment) ? r.quantum_ui_alignment : 'left',
+        accent: /^#[0-9a-fA-F]{6}$/.test(String(r.quantum_ui_accent || '').trim())
+          ? String(r.quantum_ui_accent).trim().toUpperCase()
+          : '#10B981',
+        density: ALLOWED_QUANTUM_DENSITIES.has(r.quantum_ui_density) ? r.quantum_ui_density : 'standard',
+        panelOrder: ALLOWED_QUANTUM_PANEL_ORDERS.has(r.quantum_ui_panel_order) ? r.quantum_ui_panel_order : 'scanner-first',
+      },
+    })),
+  });
+});
+
+// Super Admin ONLY: update per-account Quantum Analyser theme & layout alignment
+router.patch('/admin/quantum/appearance/:userId', requireDb, requireAdmin, requireSuperAdmin, async (req: AuthRequest, res) => {
+  const ctx = getAdminRequestContext(req)!;
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+
+  const rawTheme = req.body?.theme;
+  const rawAlignment = req.body?.alignment;
+  const rawAccent = req.body?.accent;
+  const rawDensity = req.body?.density;
+  const rawPanelOrder = req.body?.panelOrder;
+
+  const updates: string[] = [];
+  const params: any[] = [];
+  const applied: Record<string, string> = {};
+
+  if (rawTheme !== undefined) {
+    const t = String(rawTheme).trim();
+    if (!ALLOWED_QUANTUM_THEMES.has(t)) {
+      res.status(400).json({ error: 'Invalid Quantum theme selection.' });
+      return;
+    }
+    params.push(t);
+    updates.push(`quantum_ui_theme = $${params.length}`);
+    applied.theme = t;
+  }
+
+  if (rawAlignment !== undefined) {
+    const a = String(rawAlignment).trim();
+    if (!ALLOWED_QUANTUM_ALIGNMENTS.has(a)) {
+      res.status(400).json({ error: 'Invalid Quantum alignment selection.' });
+      return;
+    }
+    params.push(a);
+    updates.push(`quantum_ui_alignment = $${params.length}`);
+    applied.alignment = a;
+  }
+
+  if (rawAccent !== undefined) {
+    const c = String(rawAccent).trim().toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(c)) {
+      res.status(400).json({ error: 'Accent color must be a valid 6-digit hex code (e.g. #10B981).' });
+      return;
+    }
+    params.push(c);
+    updates.push(`quantum_ui_accent = $${params.length}`);
+    applied.accent = c;
+  }
+
+  if (rawDensity !== undefined) {
+    const d = String(rawDensity).trim();
+    if (!ALLOWED_QUANTUM_DENSITIES.has(d)) {
+      res.status(400).json({ error: 'Invalid Quantum density selection.' });
+      return;
+    }
+    params.push(d);
+    updates.push(`quantum_ui_density = $${params.length}`);
+    applied.density = d;
+  }
+
+  if (rawPanelOrder !== undefined) {
+    const p = String(rawPanelOrder).trim();
+    if (!ALLOWED_QUANTUM_PANEL_ORDERS.has(p)) {
+      res.status(400).json({ error: 'Invalid Quantum panel order selection.' });
+      return;
+    }
+    params.push(p);
+    updates.push(`quantum_ui_panel_order = $${params.length}`);
+    applied.panelOrder = p;
+  }
+
+  if (updates.length === 0) {
+    res.status(400).json({ error: 'Provide at least one appearance field to update.' });
+    return;
+  }
+
+  params.push(userId);
+  const updated = await queryOne<{
+    id: number;
+    email: string;
+    quantum_ui_theme: string;
+    quantum_ui_alignment: string;
+    quantum_ui_accent: string;
+    quantum_ui_density: string;
+    quantum_ui_panel_order: string;
+  }>(
+    `UPDATE users
+     SET ${updates.join(', ')}
+     WHERE id = $${params.length}
+     RETURNING id, email,
+               COALESCE(NULLIF(quantum_ui_theme, ''), 'obsidian') AS quantum_ui_theme,
+               COALESCE(NULLIF(quantum_ui_alignment, ''), 'left') AS quantum_ui_alignment,
+               COALESCE(NULLIF(quantum_ui_accent, ''), '#10B981') AS quantum_ui_accent,
+               COALESCE(NULLIF(quantum_ui_density, ''), 'standard') AS quantum_ui_density,
+               COALESCE(NULLIF(quantum_ui_panel_order, ''), 'scanner-first') AS quantum_ui_panel_order`,
+    params
+  );
+
+  if (!updated) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+
+  invalidateQuantumAdminCache();
+  await logAdminAction(
+    ctx.userId,
+    'update_quantum_account_appearance',
+    'users',
+    String(updated.id),
+    { email: updated.email, ...applied },
+    { ipAddress: reqIp(req), actionResult: 'success', actorRole: ctx.adminRoleSlug }
+  ).catch(() => {});
+
+  res.json({
+    ok: true,
+    userId: updated.id,
+    email: updated.email,
+    quantumUiConfig: {
+      theme: updated.quantum_ui_theme,
+      alignment: updated.quantum_ui_alignment,
+      accent: updated.quantum_ui_accent,
+      density: updated.quantum_ui_density,
+      panelOrder: updated.quantum_ui_panel_order,
+    },
+  });
+});
+
 export default router;

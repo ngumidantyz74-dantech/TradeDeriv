@@ -584,6 +584,10 @@ export const TerminalApp: React.FC = () => {
             pendingOrders={pendingOrders}
             indicators={preferences.indicators}
             defaultLot={preferences.defaultLot}
+            consentAcceptedAt={preferences.consentAcceptedAt}
+            onAcceptConsent={() => {
+              void updatePreferences({ consentAcceptedAt: new Date().toISOString() });
+            }}
             onOpenMenu={() => setDrawerOpen(true)}
             onChangeSymbol={setChartSymbol}
             onChangeTimeframe={(tf) => updatePreferences({ timeframe: tf })}
@@ -617,6 +621,10 @@ export const TerminalApp: React.FC = () => {
             onBulkClose={handleBulkClose}
             onModifyPosition={handleModifyPosition}
             onCancelOrder={handleCancelOrder}
+            onBalanceAction={(action) => {
+              const targetUrl = action === 'deposit' ? '/?tab=wallets&action=deposit' : '/?tab=wallets&action=withdraw';
+              window.location.assign(targetUrl);
+            }}
           />
         );
       case 'history':

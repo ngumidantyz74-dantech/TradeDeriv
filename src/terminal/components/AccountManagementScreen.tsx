@@ -57,6 +57,9 @@ export const AccountManagementScreen: React.FC<Props> = ({
   onLogout,
 }) => {
   const [qrOpen, setQrOpen] = useState(false);
+  const [notifPromptOpen, setNotifPromptOpen] = useState(false);
+  const [actionAccount, setActionAccount] = useState<TerminalAccount | null>(null);
+  const [propertiesAccount, setPropertiesAccount] = useState<TerminalAccount | null>(null);
 
   const otherAccounts = accounts.filter((a) => a.id !== activeAccount?.id);
   const qrPayload = activeAccount
@@ -134,9 +137,13 @@ export const AccountManagementScreen: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  onToggleNotifications(activeAccount.id, !activeAccount.notificationsEnabled)
-                }
+                onClick={() => {
+                  if (!activeAccount.notificationsEnabled) {
+                    setNotifPromptOpen(true);
+                  } else {
+                    onToggleNotifications(activeAccount.id, false);
+                  }
+                }}
                 className="flex flex-col items-center gap-1.5 py-2.5 rounded-lg hover:bg-[#141925] transition-colors cursor-pointer"
               >
                 <Bell
@@ -180,7 +187,13 @@ export const AccountManagementScreen: React.FC<Props> = ({
                 <button
                   key={acc.id}
                   type="button"
-                  onClick={() => onSelectAccount(acc)}
+                  onClick={() => {
+                    if (isSelected) {
+                      setPropertiesAccount(acc);
+                    } else {
+                      setActionAccount(acc);
+                    }
+                  }}
                   className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-[#0E1624] border-[#2196F3]/60'
@@ -276,6 +289,127 @@ export const AccountManagementScreen: React.FC<Props> = ({
               </div>
               <div className="text-[11px] text-[#2196F3]">Deriv (SVG) LLC</div>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Trade Notifications Confirmation Modal (181734) */}
+      {notifPromptOpen && activeAccount && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setNotifPromptOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-[#1A1F29] border border-[#2A3242] p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-[15px] font-bold text-white">Trade notifications</h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Receive instant push notifications when orders are executed, modified, or closed on account{' '}
+                <span className="terminal-mono text-white">{activeAccount.accountNumber}</span>.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setNotifPromptOpen(false)}
+                className="px-3 py-1.5 text-xs font-bold uppercase text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleNotifications(activeAccount.id, true);
+                  setNotifPromptOpen(false);
+                }}
+                className="px-3 py-1.5 text-xs font-bold uppercase text-[#2196F3] hover:bg-[#2196F3]/10 rounded-lg cursor-pointer"
+              >
+                Enable
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inactive Account Action Sheet (181721) */}
+      {actionAccount && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setActionAccount(null)}
+        >
+          <div
+            className="w-full sm:max-w-xs rounded-t-3xl sm:rounded-2xl bg-[#1C1F26] border border-[#2A303C] px-5 pt-3 pb-6 space-y-1.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-500/70 mx-auto mb-2" />
+            <div className="pb-2 border-b border-[#2A303C]">
+              <div className="text-sm font-bold text-white truncate">{actionAccount.holderName}</div>
+              <div className="text-xs terminal-mono text-slate-400">
+                {actionAccount.accountNumber} — {actionAccount.serverName}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionAccount;
+                setActionAccount(null);
+                onSelectAccount(target);
+              }}
+              className="w-full py-3 px-2 rounded-xl text-left text-[14px] font-medium text-[#2196F3] hover:bg-white/[0.05] cursor-pointer"
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionAccount;
+                setActionAccount(null);
+                setPropertiesAccount(target);
+              }}
+              className="w-full py-3 px-2 rounded-xl text-left text-[14px] font-medium text-white hover:bg-white/[0.05] cursor-pointer"
+            >
+              Properties
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Account Properties Modal (181725) */}
+      {propertiesAccount && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setPropertiesAccount(null)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-[#0B0D12] border border-[#1A1F2B] p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+              <span className="text-sm font-bold text-white">Account Properties</span>
+              <button
+                type="button"
+                onClick={() => setPropertiesAccount(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {[
+              ['Login', propertiesAccount.accountNumber],
+              ['Server', propertiesAccount.serverName],
+              ['Company', 'Deriv (SVG) LLC'],
+              ['Type', propertiesAccount.classification === 'demo' ? 'Demo' : 'Real'],
+              ['Leverage', `1:${propertiesAccount.leverage}`],
+              ['Margin Mode', propertiesAccount.marginMode],
+              ['Currency', propertiesAccount.currency],
+              ['Region', propertiesAccount.region],
+            ].map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between text-xs border-b border-[#141821] pb-1.5 last:border-0">
+                <span className="text-slate-400">{k}</span>
+                <span className="terminal-mono font-semibold text-white">{v}</span>
+              </div>
+            ))}
           </div>
         </div>
       )}

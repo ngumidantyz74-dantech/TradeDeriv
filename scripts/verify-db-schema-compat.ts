@@ -371,7 +371,7 @@ async function main() {
     const dbSource = fs.readFileSync(path.resolve(process.cwd(), 'server', 'db.ts'), 'utf8');
     assert.equal((dbSource.match(/metat5MigrationPath/g) || []).length, 0);
     assert.equal((dbSource.match(/brokerEngineMigrationPath/g) || []).length, 0);
-    assert.equal(db.ORDERED_MIGRATIONS.length, 15);
+    assert.equal(db.ORDERED_MIGRATIONS.length, 16);
   });
 
   await test('ensureDatabaseSchema repairs poisoned schema_migrations + missing status columns without wiping data', async () => {

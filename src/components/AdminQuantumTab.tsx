@@ -22,8 +22,24 @@ import {
   Snowflake,
   Ban,
   CheckCircle2,
+  Palette,
+  LayoutPanelLeft,
 } from 'lucide-react';
 import { BulkDeleteBar } from './BulkDeleteBar';
+import {
+  QUANTUM_THEMES,
+  QUANTUM_ALIGNMENT_OPTIONS,
+  QUANTUM_DENSITY_OPTIONS,
+  QUANTUM_PANEL_ORDER_OPTIONS,
+  QUANTUM_ACCENT_SWATCHES,
+  QUANTUM_APPEARANCE_PRESETS,
+  normalizeQuantumUiConfig,
+  type QuantumUiConfig,
+  type QuantumUiThemeId,
+  type QuantumUiAlignment,
+  type QuantumUiDensity,
+  type QuantumUiPanelOrder,
+} from '../lib/quantumTheme';
 
 interface AdminQuantumTabProps {
   adminFetch: <T = any>(path: string, options?: RequestInit) => Promise<T>;
@@ -33,6 +49,7 @@ interface AdminQuantumTabProps {
 type QuantumSubTab =
   | 'overview'
   | 'billing'
+  | 'appearance'
   | 'sessions'
   | 'predictions'
   | 'analysis'
@@ -236,6 +253,20 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
   const [paidDrafts, setPaidDrafts] = useState<Record<number, string>>({});
   const [selectedBillingIds, setSelectedBillingIds] = useState<number[]>([]);
 
+  // Per-account Theme & Alignment state (Super Admin ONLY)
+  const [appearanceAccounts, setAppearanceAccounts] = useState<Array<{
+    id: number;
+    email: string;
+    full_name: string;
+    role: string;
+    status: string;
+    last_login_at: string | null;
+    quantumUiConfig: QuantumUiConfig;
+  }>>([]);
+  const [appearanceSearch, setAppearanceSearch] = useState('');
+  const [appearanceDrafts, setAppearanceDrafts] = useState<Record<number, QuantumUiConfig>>({});
+  const [savingAppearanceId, setSavingAppearanceId] = useState<number | null>(null);
+
   // Sessions state
   const [sessions, setSessions] = useState<QuantumSessionRow[]>([]);
   const [sessionFilter, setSessionFilter] = useState<'all' | 'active' | 'revoked' | 'expired'>('all');
@@ -419,11 +450,68 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
     }
   }, [adminFetch, flash]);
 
+  const loadAppearance = useCallback(async () => {
+    setBusy(true);
+    try {
+      const qs = appearanceSearch.trim() ? `?search=${encodeURIComponent(appearanceSearch.trim())}` : '';
+      const data = await adminFetch<{
+        accounts: Array<{
+          id: number;
+          email: string;
+          full_name: string;
+          role: string;
+          status: string;
+          last_login_at: string | null;
+          quantumUiConfig: QuantumUiConfig;
+        }>;
+      }>(`/api/admin/quantum/appearance${qs}`);
+      const list = (data.accounts || []).map((acc) => ({
+        ...acc,
+        quantumUiConfig: normalizeQuantumUiConfig(acc.quantumUiConfig),
+      }));
+      setAppearanceAccounts(list);
+      const nextDrafts: Record<number, QuantumUiConfig> = {};
+      for (const acc of list) {
+        nextDrafts[acc.id] = acc.quantumUiConfig;
+      }
+      setAppearanceDrafts(nextDrafts);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Failed to load account appearances', 'err');
+    } finally {
+      setBusy(false);
+    }
+  }, [adminFetch, appearanceSearch, flash]);
+
+  const handleSaveAppearance = async (userId: number, override?: QuantumUiConfig) => {
+    const cfg = normalizeQuantumUiConfig(override || appearanceDrafts[userId]);
+    setSavingAppearanceId(userId);
+    try {
+      const res = await adminFetch<{ ok: boolean; email: string; quantumUiConfig: QuantumUiConfig }>(
+        `/api/admin/quantum/appearance/${userId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(cfg),
+        }
+      );
+      const saved = normalizeQuantumUiConfig(res.quantumUiConfig || cfg);
+      setAppearanceDrafts((prev) => ({ ...prev, [userId]: saved }));
+      setAppearanceAccounts((prev) =>
+        prev.map((a) => (a.id === userId ? { ...a, quantumUiConfig: saved } : a))
+      );
+      flash(`Updated Quantum theme & layout for ${res.email || `account #${userId}`}.`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Failed to save theme & layout', 'err');
+    } finally {
+      setSavingAppearanceId(null);
+    }
+  };
+
   // Lazy-load ONLY active sub-tab (no background polling loop)
   useEffect(() => {
     setConfirmAction(null);
     if (subTab === 'overview') void loadOverview();
     else if (subTab === 'billing') void loadBilling();
+    else if (subTab === 'appearance') void loadAppearance();
     else if (subTab === 'sessions') void loadSessions();
     else if (subTab === 'predictions') void loadPredictions();
     else if (subTab === 'analysis') void loadAnalysisSessions();
@@ -435,6 +523,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
   const refreshActiveSubTab = () => {
     if (subTab === 'overview') void loadOverview();
     else if (subTab === 'billing') void loadBilling();
+    else if (subTab === 'appearance') void loadAppearance();
     else if (subTab === 'sessions') void loadSessions();
     else if (subTab === 'predictions') void loadPredictions();
     else if (subTab === 'analysis') void loadAnalysisSessions();
@@ -748,6 +837,7 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
   const subTabs: Array<{ id: QuantumSubTab; label: string; icon: React.ComponentType<any> }> = [
     { id: 'overview', label: 'Overview', icon: Cpu },
     { id: 'billing', label: 'Billing ($20)', icon: DollarSign },
+    { id: 'appearance', label: 'Themes & Layout', icon: Palette },
     { id: 'sessions', label: 'Active Sessions', icon: ShieldAlert },
     { id: 'predictions', label: 'Predictions CRUD', icon: Sparkles },
     { id: 'analysis', label: 'Analysis Runs', icon: Activity },
@@ -1956,6 +2046,228 @@ export const AdminQuantumTab: React.FC<AdminQuantumTabProps> = ({ adminFetch, fl
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* 2B. SUPER ADMIN ONLY — PER-ACCOUNT THEMES & ALIGNMENT */}
+      {subTab === 'appearance' && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <LayoutPanelLeft className="w-4 h-4 text-[#FF444F]" />
+                Per-Account Theme &amp; Layout Alignment (Super Admin Only)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Assign distinct themes, accent colors, navigation alignments, densities, and panel orders so each Quantum Analyser account looks unique.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={appearanceSearch}
+                onChange={(e) => setAppearanceSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void loadAppearance();
+                }}
+                placeholder="Search email or name..."
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-[#262C3A] bg-slate-50 dark:bg-[#0D1118] text-xs text-slate-800 dark:text-white outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void loadAppearance()}
+                disabled={busy}
+                className="px-3 py-1.5 rounded-xl bg-[#0F172A] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Filter
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3">
+            {appearanceAccounts.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white border border-slate-200 dark:bg-[#161A23] dark:border-[#262C3A] text-center text-xs text-slate-500">
+                No accounts found.
+              </div>
+            ) : (
+              appearanceAccounts.map((acc) => {
+                const draft = appearanceDrafts[acc.id] || acc.quantumUiConfig;
+                const pal = QUANTUM_THEMES[draft.theme] || QUANTUM_THEMES.obsidian;
+                const dirty =
+                  draft.theme !== acc.quantumUiConfig.theme ||
+                  draft.alignment !== acc.quantumUiConfig.alignment ||
+                  draft.accent !== acc.quantumUiConfig.accent ||
+                  draft.density !== acc.quantumUiConfig.density ||
+                  draft.panelOrder !== acc.quantumUiConfig.panelOrder;
+                const isSaving = savingAppearanceId === acc.id;
+
+                return (
+                  <div
+                    key={acc.id}
+                    className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs dark:bg-[#161A23] dark:border-[#262C3A] space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="w-10 h-10 rounded-xl border shrink-0 flex items-center justify-center"
+                          style={{ backgroundColor: pal.pageBg, borderColor: draft.accent }}
+                        >
+                          <span
+                            className="w-4 h-4 rounded-full"
+                            style={{ backgroundColor: draft.accent }}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {acc.full_name || acc.email}
+                            </span>
+                            <StatusBadge status={acc.role} />
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {acc.email} · ID #{acc.id}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {QUANTUM_APPEARANCE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              setAppearanceDrafts((prev) => ({ ...prev, [acc.id]: preset.config }));
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262C3A] text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                      <label className="space-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        <span>Theme</span>
+                        <select
+                          value={draft.theme}
+                          onChange={(e) => {
+                            const nextTheme = e.target.value as QuantumUiThemeId;
+                            setAppearanceDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: {
+                                ...draft,
+                                theme: nextTheme,
+                                accent: QUANTUM_THEMES[nextTheme]?.defaultAccent || draft.accent,
+                              },
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-[#262C3A] bg-slate-50 dark:bg-[#0D1118] text-xs text-slate-800 dark:text-white"
+                        >
+                          {Object.values(QUANTUM_THEMES).map((th) => (
+                            <option key={th.id} value={th.id}>
+                              {th.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        <span>Layout Alignment</span>
+                        <select
+                          value={draft.alignment}
+                          onChange={(e) =>
+                            setAppearanceDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, alignment: e.target.value as QuantumUiAlignment },
+                            }))
+                          }
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-[#262C3A] bg-slate-50 dark:bg-[#0D1118] text-xs text-slate-800 dark:text-white"
+                        >
+                          {QUANTUM_ALIGNMENT_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        <span>Density</span>
+                        <select
+                          value={draft.density}
+                          onChange={(e) =>
+                            setAppearanceDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, density: e.target.value as QuantumUiDensity },
+                            }))
+                          }
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-[#262C3A] bg-slate-50 dark:bg-[#0D1118] text-xs text-slate-800 dark:text-white"
+                        >
+                          {QUANTUM_DENSITY_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        <span>Panel Order</span>
+                        <select
+                          value={draft.panelOrder}
+                          onChange={(e) =>
+                            setAppearanceDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, panelOrder: e.target.value as QuantumUiPanelOrder },
+                            }))
+                          }
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-[#262C3A] bg-slate-50 dark:bg-[#0D1118] text-xs text-slate-800 dark:text-white"
+                        >
+                          {QUANTUM_PANEL_ORDER_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {QUANTUM_ACCENT_SWATCHES.map((sw) => (
+                            <button
+                              key={sw}
+                              type="button"
+                              aria-label={`Select accent ${sw}`}
+                              onClick={() =>
+                                setAppearanceDrafts((prev) => ({
+                                  ...prev,
+                                  [acc.id]: { ...draft, accent: sw },
+                                }))
+                              }
+                              className={`w-5 h-5 rounded-full cursor-pointer border-2 ${
+                                draft.accent.toUpperCase() === sw ? 'border-slate-900 dark:border-white scale-110' : 'border-transparent'
+                              }`}
+                              style={{ backgroundColor: sw }}
+                            />
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isSaving || !dirty}
+                          onClick={() => void handleSaveAppearance(acc.id)}
+                          className="px-3 py-2 rounded-xl bg-[#FF444F] hover:bg-[#E63946] text-white text-xs font-bold cursor-pointer disabled:opacity-45 shrink-0"
+                        >
+                          {isSaving ? 'Saving...' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

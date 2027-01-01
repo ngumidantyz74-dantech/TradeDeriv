@@ -372,10 +372,10 @@ export const BrokerLoginScreen: React.FC<Props> = ({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {loginMode === 'account' ? (
-              <>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-1.5">
-                    Login (Account Number)
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-3 py-3 border-b border-[#252D3D]">
+                  <label className="text-[13px] font-medium text-slate-300 shrink-0">
+                    Login
                   </label>
                   <input
                     type="text"
@@ -384,38 +384,36 @@ export const BrokerLoginScreen: React.FC<Props> = ({
                     readOnly={locked}
                     value={accountNumber}
                     onChange={(e) => setAccountNumber(e.target.value.replace(/\D+/g, ''))}
-                    placeholder="e.g. 40123456"
-                    className={`w-full px-3.5 py-3 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white placeholder:text-slate-600 outline-none ${
-                      locked ? 'opacity-80 cursor-not-allowed' : 'focus:border-[#2196F3]'
+                    placeholder="40123456"
+                    className={`w-full text-right bg-transparent text-[14px] terminal-mono text-white placeholder:text-slate-600 outline-none ${
+                      locked ? 'opacity-85 cursor-not-allowed' : ''
                     }`}
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-1.5">
+                <div className="flex items-center justify-between gap-3 py-3 border-b border-[#252D3D]">
+                  <label className="text-[13px] font-medium text-slate-300 shrink-0 flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-slate-500" />
                     Server
                   </label>
-                  <div className="relative">
-                    <Server className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <select
-                      value={serverName}
-                      disabled={locked}
-                      onChange={(e) => setServerName(e.target.value)}
-                      className={`w-full pl-10 pr-4 py-3 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm text-white outline-none ${
-                        locked ? 'opacity-80 cursor-not-allowed' : 'focus:border-[#2196F3]'
-                      }`}
-                    >
-                      {activeServers.map((s) => (
-                        <option key={s.server_name} value={s.server_name} className="bg-[#0B0D12]">
-                          {s.display_name || s.server_name} ({s.classification === 'demo' ? 'Demo' : 'Real'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <select
+                    value={serverName}
+                    disabled={locked}
+                    onChange={(e) => setServerName(e.target.value)}
+                    className={`max-w-[68%] bg-transparent text-right text-[13px] text-white outline-none ${
+                      locked ? 'opacity-85 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                  >
+                    {activeServers.map((s) => (
+                      <option key={s.server_name} value={s.server_name} className="bg-[#0B0D12]">
+                        {s.display_name || s.server_name} ({s.classification === 'demo' ? 'Demo' : 'Real'})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              </>
+              </div>
             ) : (
-              <div>
-                <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-1.5">
+              <div className="py-2 border-b border-[#252D3D]">
+                <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-1">
                   Email Address
                 </label>
                 <input
@@ -424,30 +422,30 @@ export const BrokerLoginScreen: React.FC<Props> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className="w-full px-3.5 py-3 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm text-white placeholder:text-slate-600 outline-none focus:border-[#2196F3]"
+                  className="w-full py-1.5 bg-transparent text-sm text-white placeholder:text-slate-600 outline-none"
                 />
               </div>
             )}
 
-            <div>
-              <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-1.5">
+            <div className="flex items-center justify-between gap-3 py-3 border-b border-[#252D3D]">
+              <label className="text-[13px] font-medium text-slate-300 shrink-0 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-slate-500" />
                 Password
               </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <div className="flex items-center gap-2 flex-1 justify-end min-w-0">
                 <input
                   type={showPass ? 'text' : 'password'}
                   required
                   autoFocus={locked}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your account password"
-                  className="w-full pl-10 pr-10 py-3 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm text-white placeholder:text-slate-600 outline-none focus:border-[#2196F3]"
+                  placeholder="Enter password"
+                  className="w-full text-right bg-transparent text-[14px] text-white placeholder:text-slate-600 outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPass((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  className="text-slate-400 hover:text-white cursor-pointer shrink-0"
                   aria-label="Toggle password visibility"
                 >
                   {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -455,22 +453,31 @@ export const BrokerLoginScreen: React.FC<Props> = ({
               </div>
             </div>
 
-            <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer select-none pt-1">
+            <label className="flex items-center justify-between py-2 text-[13px] text-slate-200 cursor-pointer select-none">
+              <span>Save password</span>
               <input
                 type="checkbox"
                 checked={savePassword}
                 onChange={(e) => setSavePassword(e.target.checked)}
                 className="w-4 h-4 accent-[#2196F3]"
               />
-              Save password
             </label>
+
+            <div className="text-center pt-1">
+              <a
+                href="/?tab=settings"
+                className="text-[12px] font-medium text-[#2196F3] hover:underline"
+              >
+                Forgot password?
+              </a>
+            </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-3.5 mt-2 rounded-lg bg-[#2196F3] hover:bg-[#1E88E5] disabled:opacity-60 text-white text-sm font-bold uppercase tracking-wider transition-colors cursor-pointer"
+              className="w-full py-3.5 mt-2 rounded-full bg-[#2196F3] hover:bg-[#1E88E5] disabled:opacity-60 text-white text-sm font-bold uppercase tracking-wider transition-colors cursor-pointer"
             >
-              {submitting ? 'Connecting...' : 'Login'}
+              {submitting ? 'Connecting...' : 'SIGN IN'}
             </button>
           </form>
 
@@ -481,7 +488,7 @@ export const BrokerLoginScreen: React.FC<Props> = ({
                 setError(null);
                 setStep('demo');
               }}
-              className="w-full py-2.5 rounded-lg border border-[#1A1F2B] hover:border-[#26A69A]/50 text-xs font-semibold text-[#26A69A] flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full py-2.5 rounded-full border border-[#1A1F2B] hover:border-[#26A69A]/50 text-xs font-semibold text-[#26A69A] flex items-center justify-center gap-2 cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" /> Open a demo account
             </button>

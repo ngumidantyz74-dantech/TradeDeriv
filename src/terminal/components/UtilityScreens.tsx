@@ -259,6 +259,21 @@ export const UtilityScreen: React.FC<{
             </div>
           </div>
 
+          <div className="rounded-xl bg-[#0B0D12] border border-[#1A1F2B] divide-y divide-[#161B26] text-xs">
+            {[
+              ['GENERAL', 'Interface Language · System'],
+              ['QUOTES', 'Order sounds · Enabled'],
+              ['TRADE', 'One-click execution · Synced'],
+              ['MESSAGES', 'Push notifications · Managed per account'],
+              ['SECURITY', 'Session encryption · TLS 1.3 / Argon2id'],
+            ].map(([group, detail]) => (
+              <div key={group} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold tracking-wider text-[#2196F3]">{group}</span>
+                <span className="text-slate-400">{detail}</span>
+              </div>
+            ))}
+          </div>
+
           <div className="p-3 rounded-xl bg-[#0B0D12] border border-[#1A1F2B] flex items-center gap-2.5 text-xs text-slate-400">
             <CheckCircle2 className="w-4 h-4 text-[#26A69A] shrink-0" />
             All chart timeframes, indicators, watchlists, and defaults sync to your account.
@@ -370,6 +385,10 @@ export const UtilityScreen: React.FC<{
           <span className="text-4xl font-black italic text-white leading-none -mt-1">d</span>
         </div>
         <h2 className="text-lg font-bold text-white">Deriv (SVG) LLC</h2>
+        <div className="text-xs text-slate-300 font-semibold">MetaTrader 5 Build 6380</div>
+        <div className="flex items-center justify-center gap-1 text-[#FACC15] text-sm" aria-label="5 out of 5 stars">
+          <span>★</span><span>★</span><span>★</span><span>★</span><span>★</span>
+        </div>
         <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
           Unified real-time multi-asset trading terminal for Synthetic Indices, Forex, Metals, Indices, and Crypto.
         </p>

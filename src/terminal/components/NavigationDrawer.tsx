@@ -113,12 +113,17 @@ export const NavigationDrawer: React.FC<Props> = ({
                 }}
                 className="w-full px-4 py-3 flex items-center justify-between text-sm text-slate-200 hover:bg-[#141925] transition-colors cursor-pointer"
               >
-                <span className="flex items-center gap-3">
+                <span className="flex items-center gap-2.5">
                   <Icon className="w-4 h-4 text-slate-400" />
                   <span>{item.label}</span>
+                  {item.view === 'calendar' && (
+                    <span className="px-1.5 py-0.5 rounded-full border border-[#2196F3]/80 text-[#2196F3] text-[9px] font-bold leading-none">
+                      Ads
+                    </span>
+                  )}
                 </span>
                 {item.badge && item.badge > 0 ? (
-                  <span className="px-1.5 py-0.5 rounded bg-[#EF5350] text-white text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#EF5350] text-white text-[10px] font-bold">
                     {item.badge}
                   </span>
                 ) : null}

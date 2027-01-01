@@ -1,5 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Menu, Plus, X, ArrowUpDown, ArrowUp, ArrowDown, Layers } from 'lucide-react';
+import {
+  Menu,
+  X,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  Layers,
+  CreditCard,
+  FilePlus2,
+  MoreHorizontal,
+  TrendingUp,
+  TrendingDown,
+  Download,
+  Upload,
+} from 'lucide-react';
 import type { TerminalAccount, TerminalMetrics, TerminalOrder, TerminalPosition } from '../types';
 
 interface Props {
@@ -14,6 +28,7 @@ interface Props {
   onBulkClose?: (scope: 'all' | 'profitable' | 'losing') => Promise<void>;
   onModifyPosition: (positionId: number, sl: number | null, tp: number | null) => Promise<void>;
   onCancelOrder: (orderId: number) => Promise<void>;
+  onBalanceAction?: (action: 'deposit' | 'withdrawal') => void;
 }
 
 function DottedRow({ label, value }: { label: string; value: string }) {
@@ -38,6 +53,7 @@ export const TradeScreen: React.FC<Props> = ({
   onBulkClose,
   onModifyPosition,
   onCancelOrder,
+  onBalanceAction,
 }) => {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [modPos, setModPos] = useState<TerminalPosition | null>(null);
@@ -49,6 +65,7 @@ export const TradeScreen: React.FC<Props> = ({
   const [sortBy, setSortBy] = useState<'order' | 'time' | 'symbol' | 'profit'>('time');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [balanceSheetOpen, setBalanceSheetOpen] = useState(false);
 
   const sortedPositions = useMemo(() => {
     const arr = [...positions];
@@ -100,35 +117,36 @@ export const TradeScreen: React.FC<Props> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 relative">
-          {positions.length > 0 && onBulkClose && (
-            <button
-              type="button"
-              onClick={() => setBulkOpen(true)}
-              className="p-2 text-slate-300 hover:text-white cursor-pointer"
-              title="Bulk operations"
-            >
-              <Layers className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setBalanceSheetOpen(true)}
+            className="p-2 text-slate-300 hover:text-white cursor-pointer"
+            title="Balance"
+            aria-label="Balance operations"
+          >
+            <CreditCard className="w-[18px] h-[18px]" />
+          </button>
           <button
             type="button"
             onClick={() => setSortOpen((v) => !v)}
             className="p-2 text-slate-300 hover:text-white cursor-pointer"
             title="Sort positions"
+            aria-label="Sort positions"
           >
-            <ArrowUpDown className="w-4 h-4" />
+            <ArrowUpDown className="w-[18px] h-[18px]" />
           </button>
           <button
             type="button"
             onClick={() => onOpenNewOrder()}
             className="p-2 text-slate-300 hover:text-white cursor-pointer"
             title="New order"
+            aria-label="New order"
           >
-            <Plus className="w-5 h-5" />
+            <FilePlus2 className="w-[18px] h-[18px]" />
           </button>
 
           {sortOpen && (
-            <div className="absolute right-8 top-12 z-40 w-36 rounded-xl bg-[#1A1E26] border border-[#2A3140] shadow-2xl overflow-hidden py-1">
+            <div className="absolute right-8 top-11 z-40 w-36 rounded-xl bg-[#1A1E26] border border-[#2A3140] shadow-2xl overflow-hidden py-1">
               {([
                 ['order', 'Order'],
                 ['time', 'Time'],
@@ -172,8 +190,21 @@ export const TradeScreen: React.FC<Props> = ({
         {/* Open Positions */}
         {positions.length > 0 && (
           <div>
-            <div className="px-4 py-1.5 bg-[#0B0D12] border-b border-[#161B26] text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Positions ({positions.length})
+            <div className="px-4 py-1.5 bg-[#0B0D12] border-b border-[#161B26] flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-300 tracking-wide">
+                Positions
+              </span>
+              {onBulkClose ? (
+                <button
+                  type="button"
+                  onClick={() => setBulkOpen(true)}
+                  className="p-1 -mr-1 text-slate-300 hover:text-white cursor-pointer"
+                  title="Bulk Operations"
+                  aria-label="Bulk Operations"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
+              ) : null}
             </div>
             <div className="divide-y divide-[#141821]">
               {sortedPositions.map((pos) => {
@@ -379,16 +410,69 @@ export const TradeScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bulk Operations Bottom Sheet */}
+      {/* Balance Bottom Sheet (182115) */}
+      {balanceSheetOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setBalanceSheetOpen(false)}>
+          <div
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#1C1F26] border border-[#2A303C] px-5 pt-3 pb-6 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-500/70 mx-auto mb-2" />
+            <div className="flex items-center justify-between pb-2">
+              <span className="text-[15px] font-bold text-white">Balance</span>
+              <button
+                type="button"
+                onClick={() => setBalanceSheetOpen(false)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close balance menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setBalanceSheetOpen(false);
+                onBalanceAction?.('deposit');
+              }}
+              className="w-full py-3.5 flex items-center gap-4 text-left text-[14px] font-medium text-white hover:bg-white/[0.05] rounded-xl px-2 cursor-pointer"
+            >
+              <Download className="w-5 h-5 text-slate-300" />
+              <span>Deposit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBalanceSheetOpen(false);
+                onBalanceAction?.('withdrawal');
+              }}
+              className="w-full py-3.5 flex items-center gap-4 text-left text-[14px] font-medium text-white hover:bg-white/[0.05] rounded-xl px-2 cursor-pointer"
+            >
+              <Upload className="w-5 h-5 text-slate-300" />
+              <span>Withdrawal</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Operations Bottom Sheet (182322) */}
       {bulkOpen && onBulkClose && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setBulkOpen(false)}>
           <div
-            className="w-full sm:max-w-xs rounded-t-2xl sm:rounded-2xl bg-[#141820] border border-[#232A38] p-4 space-y-2"
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#1C1F26] border border-[#2A303C] px-5 pt-3 pb-6 space-y-1.5"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-[#232A38]">
-              <span className="text-sm font-bold">Bulk operations</span>
-              <button type="button" onClick={() => setBulkOpen(false)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            <div className="w-10 h-1 rounded-full bg-slate-500/70 mx-auto mb-2" />
+            <div className="flex items-center justify-between pb-2">
+              <span className="text-[15px] font-bold text-white">Bulk Operations</span>
+              <button
+                type="button"
+                onClick={() => setBulkOpen(false)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close bulk operations"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <button
               type="button"
@@ -396,9 +480,10 @@ export const TradeScreen: React.FC<Props> = ({
                 setBulkOpen(false);
                 await onBulkClose('all');
               }}
-              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-white hover:bg-[#1E2430] cursor-pointer"
+              className="w-full py-3.5 px-2 rounded-xl flex items-center gap-4 text-left text-[14px] font-medium text-[#EF5350] hover:bg-white/[0.05] cursor-pointer"
             >
-              Close All Positions ({positions.length})
+              <Layers className="w-5 h-5 text-[#EF5350] shrink-0" />
+              <span>Close All Positions</span>
             </button>
             <button
               type="button"
@@ -406,9 +491,10 @@ export const TradeScreen: React.FC<Props> = ({
                 setBulkOpen(false);
                 await onBulkClose('profitable');
               }}
-              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-[#2196F3] hover:bg-[#1E2430] cursor-pointer"
+              className="w-full py-3.5 px-2 rounded-xl flex items-center gap-4 text-left text-[14px] font-medium text-white hover:bg-white/[0.05] cursor-pointer"
             >
-              Close Profitable Positions ({positions.filter((p) => p.profit > 0).length})
+              <TrendingUp className="w-5 h-5 text-slate-300 shrink-0" />
+              <span>Close Profitable Positions</span>
             </button>
             <button
               type="button"
@@ -416,9 +502,10 @@ export const TradeScreen: React.FC<Props> = ({
                 setBulkOpen(false);
                 await onBulkClose('losing');
               }}
-              className="w-full py-2.5 px-3 rounded-lg text-left text-xs font-semibold text-[#EF5350] hover:bg-[#1E2430] cursor-pointer"
+              className="w-full py-3.5 px-2 rounded-xl flex items-center gap-4 text-left text-[14px] font-medium text-white hover:bg-white/[0.05] cursor-pointer"
             >
-              Close Losing Positions ({positions.filter((p) => p.profit < 0).length})
+              <TrendingDown className="w-5 h-5 text-slate-300 shrink-0" />
+              <span>Close Losing Positions</span>
             </button>
           </div>
         </div>

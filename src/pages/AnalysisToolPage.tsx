@@ -33,6 +33,11 @@ import {
   TrendingDown,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  QUANTUM_THEMES,
+  normalizeQuantumUiConfig,
+  type QuantumUiConfig,
+} from '../lib/quantumTheme';
 import { useApp } from '../context/AppContext';
 import {
   apiFetch,
@@ -261,10 +266,12 @@ export const AnalysisToolPage: React.FC<{
   standalone?: boolean;
   onQuantumLogout?: () => void;
   quantumBilling?: QuantumBillingStatus | null;
+  quantumUiConfig?: Partial<QuantumUiConfig> | null;
 }> = ({
   standalone = false,
   onQuantumLogout,
   quantumBilling = null,
+  quantumUiConfig = null,
 }) => {
   const {
     user,
@@ -281,6 +288,35 @@ export const AnalysisToolPage: React.FC<{
   useEffect(() => {
     setLiveQuantumBilling(quantumBilling);
   }, [quantumBilling]);
+
+  const uiConfig = useMemo(() => normalizeQuantumUiConfig(quantumUiConfig), [quantumUiConfig]);
+  const uiTheme = QUANTUM_THEMES[uiConfig.theme];
+  const isRightSidebar = uiConfig.alignment === 'right';
+  const isTopNav = uiConfig.alignment === 'top-nav';
+  const isCenteredLayout = uiConfig.alignment === 'center';
+  const isSplitLayout = uiConfig.alignment === 'split';
+  const stageDensityClass =
+    uiConfig.density === 'compact'
+      ? 'p-2.5 sm:p-3.5 lg:p-4 gap-2.5'
+      : uiConfig.density === 'spacious'
+        ? 'p-4 sm:p-7 lg:p-8 gap-6'
+        : 'p-3 sm:p-5 lg:p-6 gap-4';
+  const scannerOrderClass =
+    uiConfig.panelOrder === 'scanner-first'
+      ? 'order-1'
+      : uiConfig.panelOrder === 'chart-first'
+        ? 'order-2'
+        : 'order-3';
+  const chartOrderClass =
+    uiConfig.panelOrder === 'chart-first'
+      ? 'order-1'
+      : uiConfig.panelOrder === 'telemetry-first'
+        ? 'order-2'
+        : 'order-2';
+  const telemetryOrderClass =
+    uiConfig.panelOrder === 'telemetry-first'
+      ? 'order-1'
+      : 'order-3';
 
   const handleLogout = useCallback(async () => {
     if (standalone) {
@@ -1367,16 +1403,32 @@ export const AnalysisToolPage: React.FC<{
   ]);
 
   return (
-    <div className="min-h-screen bg-[#F3F5F9] text-[#0F172A] flex flex-col overflow-x-hidden">
+    <div
+      data-quantum-theme={uiConfig.theme}
+      data-quantum-alignment={uiConfig.alignment}
+      data-quantum-density={uiConfig.density}
+      data-quantum-panel-order={uiConfig.panelOrder}
+      className="min-h-screen flex flex-col overflow-x-hidden transition-colors"
+      style={{ backgroundColor: uiTheme.pageBg, color: uiTheme.textPrimary }}
+    >
       {/* TOP BAR — Independent Standalone DQI Analyser Header */}
-      <header className="bg-white border-b border-[#E2E8F0] h-16 px-4 lg:px-6 flex items-center justify-between shrink-0 z-30">
+      <header
+        className="border-b h-16 px-4 lg:px-6 flex items-center justify-between shrink-0 z-30 transition-colors"
+        style={{ backgroundColor: uiTheme.headerBg, borderColor: uiTheme.headerBorder }}
+      >
         <div className="flex items-center gap-3 min-w-0">
           <RoboticEyeMark active={isScanning} />
           <div className="min-w-0">
-            <h1 className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A] leading-none truncate">
+            <h1
+              className="font-display text-base sm:text-lg font-extrabold tracking-tight leading-none truncate"
+              style={{ color: uiTheme.textPrimary }}
+            >
               DQI Analyser
             </h1>
-            <div className="h-0.5 w-20 rounded-full bg-gradient-to-r from-[#10B981] via-[#38BDF8] to-[#E11D48] mt-1.5" />
+            <div
+              className="h-0.5 w-20 rounded-full mt-1.5"
+              style={{ backgroundImage: uiTheme.beamGradient }}
+            />
           </div>
         </div>
 
@@ -1520,11 +1572,13 @@ export const AnalysisToolPage: React.FC<{
         </div>
       )}
 
-      {/* MAIN SHELL */}
-      <div className="flex-1 flex w-full pb-16 lg:pb-0">
-        {/* DESKTOP LEFT SIDEBAR */}
-        <aside className="hidden lg:flex flex-col justify-between w-[216px] shrink-0 bg-white border-r border-[#E2E8F0] py-4 px-3">
-          <nav className="space-y-1">
+      {/* OPTIONAL TOP-NAV BAR (Super Admin top-nav alignment mode) */}
+      {isTopNav && (
+        <div
+          className="hidden lg:flex items-center justify-between px-6 py-2.5 border-b shrink-0"
+          style={{ backgroundColor: uiTheme.sidebarBg, borderColor: uiTheme.headerBorder }}
+        >
+          <nav className="flex items-center gap-2">
             {navItems.map((it) => {
               const Icon = it.icon;
               const active = navTab === it.id;
@@ -1533,66 +1587,124 @@ export const AnalysisToolPage: React.FC<{
                   key={it.id}
                   type="button"
                   onClick={() => setNavTab(it.id)}
-                  className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className="px-3.5 py-2 rounded-xl flex items-center gap-2 text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap border"
+                  style={
                     active
-                      ? 'bg-[#FFF1F2] text-[#E11D48] border border-[#FECDD3]'
-                      : 'text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A] border border-transparent'
-                  }`}
+                      ? { backgroundColor: `${uiConfig.accent}1A`, color: uiConfig.accent, borderColor: `${uiConfig.accent}55` }
+                      : { color: uiTheme.textMuted, borderColor: 'transparent' }
+                  }
                 >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#E11D48]' : 'text-[#64748B]'}`} />
-                  <span className="truncate">{it.label}</span>
+                  <Icon className="w-4 h-4 shrink-0" style={{ color: active ? uiConfig.accent : uiTheme.textMuted }} />
+                  <span>{it.label}</span>
                 </button>
               );
             })}
           </nav>
-
-          {/* Compact Robotic Telemetry Module */}
-          <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-3.5 space-y-2.5 text-white">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
-                Auto Cycle
-              </span>
-              <button
-                type="button"
-                onClick={() => setAutoScanEnabled((v) => !v)}
-                aria-label="Toggle auto scan cycle"
-                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                  autoScanEnabled ? 'bg-[#10B981]' : 'bg-[#334155]'
+          <div className="flex items-center gap-3 text-[11px] font-mono-num" style={{ color: uiTheme.textMuted }}>
+            <span>Auto Cycle</span>
+            <button
+              type="button"
+              onClick={() => setAutoScanEnabled((v) => !v)}
+              aria-label="Toggle auto scan cycle"
+              className="w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer"
+              style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : '#334155' }}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full bg-white transition-transform shadow ${
+                  autoScanEnabled ? 'translate-x-4' : 'translate-x-0'
                 }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-white transition-transform shadow ${
-                    autoScanEnabled ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-            <div className="flex items-center justify-between text-[11px] font-mono-num">
-              <span className="text-[#94A3B8]">Sweep</span>
-              <span className="text-[#10B981] font-bold">30s Scan</span>
-            </div>
-            <div className="flex items-center justify-between text-[11px] font-mono-num">
-              <span className="text-[#94A3B8]">Sample</span>
-              <span className="text-[#38BDF8] font-bold">
-                {isScanning ? simSampleCount : liveAnalytics.sampleSize} ticks
-              </span>
-            </div>
+              />
+            </button>
           </div>
-        </aside>
+        </div>
+      )}
+
+      {/* MAIN SHELL */}
+      <div className={`flex-1 flex w-full pb-16 lg:pb-0 ${isRightSidebar ? 'lg:flex-row-reverse' : 'lg:flex-row'}`}>
+        {/* DESKTOP SIDEBAR (Left / Right / Compact Split) */}
+        {!isTopNav && (
+          <aside
+            className={`hidden lg:flex flex-col justify-between shrink-0 py-4 px-3 ${
+              isSplitLayout ? 'w-[184px]' : 'w-[216px]'
+            } ${isRightSidebar ? 'border-l' : 'border-r'}`}
+            style={{ backgroundColor: uiTheme.sidebarBg, borderColor: uiTheme.headerBorder }}
+          >
+            <nav className="space-y-1">
+              {navItems.map((it) => {
+                const Icon = it.icon;
+                const active = navTab === it.id;
+                return (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() => setNavTab(it.id)}
+                    className="w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap border"
+                    style={
+                      active
+                        ? { backgroundColor: `${uiConfig.accent}1A`, color: uiConfig.accent, borderColor: `${uiConfig.accent}55` }
+                        : { color: uiTheme.textMuted, borderColor: 'transparent' }
+                    }
+                  >
+                    <Icon className="w-4 h-4 shrink-0" style={{ color: active ? uiConfig.accent : uiTheme.textMuted }} />
+                    <span className="truncate">{it.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Compact Robotic Telemetry Module */}
+            <div className="rounded-xl bg-[#0F172A] border border-[#1E293B] p-3.5 space-y-2.5 text-white">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                  Auto Cycle
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAutoScanEnabled((v) => !v)}
+                  aria-label="Toggle auto scan cycle"
+                  className="w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer"
+                  style={{ backgroundColor: autoScanEnabled ? uiConfig.accent : '#334155' }}
+                >
+                  <span
+                    className={`block w-4 h-4 rounded-full bg-white transition-transform shadow ${
+                      autoScanEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-mono-num">
+                <span className="text-[#94A3B8]">Sweep</span>
+                <span className="font-bold" style={{ color: uiConfig.accent }}>30s Scan</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-mono-num">
+                <span className="text-[#94A3B8]">Sample</span>
+                <span className="text-[#38BDF8] font-bold">
+                  {isScanning ? simSampleCount : liveAnalytics.sampleSize} ticks
+                </span>
+              </div>
+            </div>
+          </aside>
+        )}
 
         {/* MAIN STAGE */}
-        <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 flex flex-col justify-between gap-4 max-w-[1440px]">
+        <main
+          className={`flex-1 min-w-0 flex flex-col justify-between ${stageDensityClass} ${
+            isCenteredLayout ? 'max-w-[1080px] mx-auto w-full' : isSplitLayout ? 'max-w-none w-full' : 'max-w-[1440px]'
+          }`}
+        >
           {navTab === 'analysis' && (
-            <>
-              <div className="space-y-4 min-w-0">
-                {/* MACHINE SCANNER & SIGNAL CORE */}
-                <section className="rounded-2xl bg-[#0F172A] text-white border border-[#1E293B] shadow-[0_14px_38px_rgba(15,23,42,0.24)] overflow-hidden relative">
-                  {/* Top Glowing Telemetry Beam */}
-                  <div className="h-1 bg-gradient-to-r from-[#10B981] via-[#38BDF8] to-[#E11D48] relative overflow-hidden">
-                    {isScanning && (
-                      <div className="animate-dqi-beam absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/80 to-transparent" />
-                    )}
-                  </div>
+            <div className={`flex flex-col ${uiConfig.density === 'compact' ? 'gap-2.5' : uiConfig.density === 'spacious' ? 'gap-6' : 'gap-4'} min-w-0`}>
+              {/* MACHINE SCANNER & SIGNAL CORE */}
+              <section
+                className={`${scannerOrderClass} rounded-2xl text-white border shadow-[0_14px_38px_rgba(15,23,42,0.24)] overflow-hidden relative`}
+                style={{ backgroundColor: uiTheme.scannerBg, borderColor: uiTheme.scannerBorder }}
+              >
+                {/* Top Glowing Telemetry Beam */}
+                <div className="h-1 relative overflow-hidden" style={{ backgroundImage: uiTheme.beamGradient }}>
+                  {isScanning && (
+                    <div className="animate-dqi-beam absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/80 to-transparent" />
+                  )}
+                </div>
 
                   <div className="p-4 sm:p-5 lg:p-6 space-y-4">
                     {/* Machine Top Header */}
@@ -2293,7 +2405,7 @@ export const AnalysisToolPage: React.FC<{
                 </section>
 
                 {/* VOLATILITY & LIVE SPOT TELEMETRY + CANDLESTICK CHART */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                <div className={`${chartOrderClass} grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch`}>
                   <section className="lg:col-span-4 rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 sm:p-5 flex flex-col justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="w-9 h-9 rounded-xl bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center shrink-0">
@@ -2357,10 +2469,9 @@ export const AnalysisToolPage: React.FC<{
                     </div>
                   </section>
                 </div>
-              </div>
 
               {/* BOTTOM 4-COLUMN SCANNER ENGINE STRIP (No Execution / No Main-Site Account State) */}
-              <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm px-4 sm:px-6 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-4 items-center">
+              <section className={`${telemetryOrderClass} rounded-2xl bg-white border border-[#E2E8F0] shadow-sm px-4 sm:px-6 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-4 items-center`}>
                 <div className="flex items-center gap-3 lg:border-r lg:border-[#E2E8F0] lg:pr-4">
                   <div className="w-10 h-10 rounded-xl bg-[#ECFDF5] flex items-center justify-center text-[#059669] shrink-0">
                     <ShieldCheck className="w-5 h-5" />
@@ -2426,7 +2537,7 @@ export const AnalysisToolPage: React.FC<{
                   </button>
                 </div>
               </section>
-            </>
+            </div>
           )}
 
           {/* JOURNAL VIEW */}

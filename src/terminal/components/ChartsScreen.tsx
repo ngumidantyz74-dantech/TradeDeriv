@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { Menu, Crosshair, SlidersHorizontal, Clock, ChevronDown, X, Plus, Trash2, Ruler, ShoppingCart, Settings, Maximize2 } from 'lucide-react';
+import {
+  Menu,
+  Crosshair,
+  SlidersHorizontal,
+  Clock,
+  ChevronDown,
+  X,
+  Plus,
+  Trash2,
+  Ruler,
+  ShoppingCart,
+  Settings,
+  Maximize2,
+  MoreHorizontal,
+  ArrowLeft,
+  ArrowRight,
+} from 'lucide-react';
 import type { IndicatorConfig, TerminalCandle, TerminalInstrument, TerminalOrder, TerminalPosition, TerminalQuote } from '../types';
 import type { Mt5OrderType } from '../utils/mt5Math';
 import { computeBollingerBands, computeEMA, computeMACD, computeRSI, computeSMA, getCandleCloses } from '../indicators';
@@ -15,6 +31,8 @@ interface Props {
   pendingOrders: TerminalOrder[];
   indicators: IndicatorConfig[];
   defaultLot: number;
+  consentAcceptedAt?: string | null;
+  onAcceptConsent?: () => void;
   onOpenMenu: () => void;
   onChangeSymbol: (symbol: string) => void;
   onChangeTimeframe: (tf: string) => void;
@@ -63,6 +81,8 @@ export const ChartsScreen: React.FC<Props> = ({
   pendingOrders,
   indicators,
   defaultLot,
+  consentAcceptedAt,
+  onAcceptConsent,
   onOpenMenu,
   onChangeSymbol,
   onChangeTimeframe,
@@ -85,6 +105,10 @@ export const ChartsScreen: React.FC<Props> = ({
   const [lot, setLot] = useState<string>(String(defaultLot));
   const [flashSide, setFlashSide] = useState<'buy' | 'sell' | null>(null);
   const [countdown, setCountdown] = useState(formatCountdown(timeframe));
+  const [chartMenuOpen, setChartMenuOpen] = useState(false);
+  const [freeChartMove, setFreeChartMove] = useState(false);
+  const [consentPendingSide, setConsentPendingSide] = useState<'buy' | 'sell' | null>(null);
+  const [consentChecked, setConsentChecked] = useState(false);
 
   // Order-on-chart dock state (all 7 types)
   const [dockType, setDockType] = useState<Mt5OrderType>('buy_limit');
@@ -899,7 +923,7 @@ export const ChartsScreen: React.FC<Props> = ({
     setLot(String(next));
   };
 
-  const handleInstantClick = async (side: 'buy' | 'sell') => {
+  const executeOneClickOrder = async (side: 'buy' | 'sell') => {
     setFlashSide(side);
     setTimeout(() => setFlashSide(null), 220);
     try {
@@ -907,6 +931,15 @@ export const ChartsScreen: React.FC<Props> = ({
     } catch {
       // toast handled upstream
     }
+  };
+
+  const handleInstantClick = async (side: 'buy' | 'sell') => {
+    if (!consentAcceptedAt && onAcceptConsent) {
+      setConsentChecked(false);
+      setConsentPendingSide(side);
+      return;
+    }
+    await executeOneClickOrder(side);
   };
 
   const submitDockOrder = async () => {
@@ -1236,30 +1269,104 @@ export const ChartsScreen: React.FC<Props> = ({
             ))}
           </div>
         )}
+        {/* Processing chart data overlay (181947) */}
+        {candles.length === 0 && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#000000]/80 pointer-events-none gap-3">
+            <div className="flex items-end gap-1.5 h-8">
+              <span className="w-1.5 h-4 bg-slate-400/70 rounded-xs animate-pulse" />
+              <span className="w-1.5 h-7 bg-slate-300/80 rounded-xs animate-pulse [animation-delay:120ms]" />
+              <span className="w-1.5 h-5 bg-slate-400/70 rounded-xs animate-pulse [animation-delay:240ms]" />
+            </div>
+            <span className="text-xs text-slate-300 font-medium">Processing chart data...</span>
+          </div>
+        )}
+
+        {/* Bottom-right chart popup trigger (...) (182010) */}
+        <div className="absolute bottom-3 right-3 z-20">
+          {chartMenuOpen && (
+            <div className="mb-2 w-48 rounded-xl bg-[#1C2029] border border-[#2C3444] shadow-2xl overflow-hidden py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  viewRef.current.offset = 0;
+                  setChartMenuOpen(false);
+                }}
+                className="w-full px-3.5 py-2.5 text-left text-xs text-slate-100 hover:bg-white/[0.06] cursor-pointer"
+              >
+                Scroll to last bar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  viewRef.current.priceScale = 1;
+                  viewRef.current.priceShift = 0;
+                  setIsPriceScaled(false);
+                  setChartMenuOpen(false);
+                }}
+                className="w-full px-3.5 py-2.5 text-left text-xs text-slate-100 hover:bg-white/[0.06] cursor-pointer"
+              >
+                Reset vertical scale
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFreeChartMove((v) => !v);
+                  setChartMenuOpen(false);
+                }}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs text-slate-100 hover:bg-white/[0.06] cursor-pointer"
+              >
+                <span>Free chart movement</span>
+                <span className={`w-2 h-2 rounded-full ${freeChartMove ? 'bg-[#2196F3]' : 'bg-slate-600'}`} />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setChartMenuOpen((v) => !v)}
+            aria-label="Chart options"
+            className="ml-auto w-9 h-9 rounded-full bg-[#11151E]/90 hover:bg-[#1A202D] border border-[#283142] text-slate-200 flex items-center justify-center shadow-lg cursor-pointer"
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Bottom Order-on-Chart Dock (All 7 order types) */}
+      {/* Bottom Order-on-Chart Dock (181822) — All 7 order types */}
       {dockOpen && (
-        <div className="bg-[#0B0D12] border-t border-[#1A1F2B] p-3 space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <select
-              value={dockType}
-              onChange={(e) => setDockType(e.target.value as Mt5OrderType)}
-              className="flex-1 px-2.5 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs text-white outline-none"
+        <div className="bg-[#0B0D12] border-t border-[#1A1F2B] px-2.5 py-2 space-y-2 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto pb-1">
+            {([
+              ['market', 'Market Execution'],
+              ['buy_limit', 'Buy Limit'],
+              ['sell_limit', 'Sell Limit'],
+              ['buy_stop', 'Buy Stop'],
+              ['sell_stop', 'Sell Stop'],
+              ['buy_stop_limit', 'Buy Stop Limit'],
+              ['sell_stop_limit', 'Sell Stop Limit'],
+            ] as const).map(([val, lbl]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setDockType(val)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer border ${
+                  dockType === val
+                    ? 'bg-[#2196F3]/20 border-[#2196F3] text-[#64B5F6]'
+                    : 'bg-[#080A0F] border-[#1A1F2B] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setDockOpen(false)}
+              className="ml-auto p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+              aria-label="Close order dock"
             >
-              <option value="buy_limit">Buy Limit</option>
-              <option value="sell_limit">Sell Limit</option>
-              <option value="buy_stop">Buy Stop</option>
-              <option value="sell_stop">Sell Stop</option>
-              <option value="buy_stop_limit">Buy Stop Limit</option>
-              <option value="sell_stop_limit">Sell Stop Limit</option>
-              <option value="market">Market Execution</option>
-            </select>
-            <button type="button" onClick={() => setDockOpen(false)} className="p-1 text-slate-400 hover:text-white cursor-pointer">
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="flex items-center gap-2">
             {dockType !== 'market' && (
               <input
                 type="number"
@@ -1267,7 +1374,7 @@ export const ChartsScreen: React.FC<Props> = ({
                 value={dockPrice}
                 onChange={(e) => setDockPrice(e.target.value)}
                 placeholder="Price"
-                className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs terminal-mono text-white outline-none"
+                className="flex-1 min-w-[78px] px-2 py-2 rounded-lg bg-[#080A0F] border border-[#1E2433] text-xs terminal-mono text-white outline-none"
               />
             )}
             {dockType.includes('stop_limit') && (
@@ -1276,8 +1383,8 @@ export const ChartsScreen: React.FC<Props> = ({
                 step="any"
                 value={dockLimitPrice}
                 onChange={(e) => setDockLimitPrice(e.target.value)}
-                placeholder="Stop Limit"
-                className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#1E2433] text-xs terminal-mono text-white outline-none"
+                placeholder="Limit"
+                className="flex-1 min-w-[78px] px-2 py-2 rounded-lg bg-[#080A0F] border border-[#FFA726]/50 text-xs terminal-mono text-white outline-none"
               />
             )}
             <input
@@ -1285,26 +1392,93 @@ export const ChartsScreen: React.FC<Props> = ({
               step="any"
               value={dockSL}
               onChange={(e) => setDockSL(e.target.value)}
-              placeholder="Stop Loss"
-              className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#EF5350]/40 text-xs terminal-mono text-white outline-none"
+              placeholder="SL"
+              className="w-20 px-2 py-2 rounded-lg bg-[#080A0F] border border-[#FFA726]/70 text-xs terminal-mono text-white text-center outline-none"
             />
             <input
               type="number"
               step="any"
               value={dockTP}
               onChange={(e) => setDockTP(e.target.value)}
-              placeholder="Take Profit"
-              className="px-2 py-1.5 rounded bg-[#080A0F] border border-[#26A69A]/40 text-xs terminal-mono text-white outline-none"
+              placeholder="TP"
+              className="w-20 px-2 py-2 rounded-lg bg-[#080A0F] border border-[#26A69A]/70 text-xs terminal-mono text-white text-center outline-none"
             />
+            <button
+              type="button"
+              onClick={submitDockOrder}
+              aria-label={`Place ${dockType.replace(/_/g, ' ')}`}
+              className="w-10 h-9 rounded-full bg-[#2196F3] hover:bg-[#1E88E5] text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
           {dockError && <div className="text-[11px] text-[#EF5350]">{dockError}</div>}
-          <button
-            type="button"
-            onClick={submitDockOrder}
-            className="w-full py-2 rounded bg-[#2196F3] hover:bg-[#1E88E5] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
-          >
-            Place {dockType.replace(/_/g, ' ')} ({lot} lot)
-          </button>
+        </div>
+      )}
+
+      {/* One Click Trading Disclaimer Modal (182310 / 182317) */}
+      {consentPendingSide && (
+        <div className="fixed inset-0 z-50 bg-[#000000] text-white flex flex-col">
+          <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConsentPendingSide(null)}
+              className="p-2 text-slate-300 hover:text-white cursor-pointer"
+              aria-label="Cancel one click trading"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h2 className="text-[15px] font-bold text-white">One Click Trading</h2>
+          </header>
+          <div className="flex-1 overflow-y-auto p-5 space-y-4 text-[13px] text-slate-300 leading-relaxed">
+            <p className="font-semibold text-white">Deriv.com Limited</p>
+            <p>
+              You are about to activate One Click Trading. By clicking &quot;I Accept these Terms and Conditions&quot; below, you acknowledge that you have read and understood the following terms and conditions, and you agree to be bound hereby.
+            </p>
+            <p>
+              Your order will be executed immediately at the displayed Bid or Ask market price upon a single tap, without an additional confirmation dialog. Fast market volatility may cause slippage or partial fills.
+            </p>
+            <p>
+              You remain solely responsible for verifying your selected lot size, symbol, and account before pressing SELL or BUY.
+            </p>
+            <label className="pt-3 flex items-center gap-3 cursor-pointer select-none border-t border-[#1A1F2B]">
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                className="w-4 h-4 accent-[#2196F3]"
+              />
+              <span className="text-[13px] font-medium text-white">
+                I Accept these Terms and Conditions
+              </span>
+            </label>
+          </div>
+          <div className="grid grid-cols-2 border-t border-[#1A1F2B] bg-[#0B0D12] shrink-0">
+            <button
+              type="button"
+              onClick={() => setConsentPendingSide(null)}
+              className="py-4 text-xs font-bold uppercase tracking-wider text-slate-300 hover:bg-white/[0.04] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!consentChecked}
+              onClick={async () => {
+                const side = consentPendingSide;
+                setConsentPendingSide(null);
+                onAcceptConsent?.();
+                await executeOneClickOrder(side);
+              }}
+              className={`py-4 text-xs font-bold uppercase tracking-wider border-l border-[#1A1F2B] ${
+                consentChecked
+                  ? 'text-[#2196F3] hover:bg-[#2196F3]/10 cursor-pointer'
+                  : 'text-slate-600 cursor-not-allowed'
+              }`}
+            >
+              OK
+            </button>
+          </div>
         </div>
       )}
 

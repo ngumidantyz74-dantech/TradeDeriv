@@ -274,7 +274,12 @@ router.post('/quantum/auth/login', requireCoreDb, async (req: AuthRequest, res) 
             COALESCE(email_verified, FALSE) AS email_verified,
             COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
             COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
-            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+            COALESCE(NULLIF(quantum_ui_theme, ''), 'obsidian') AS quantum_ui_theme,
+            COALESCE(NULLIF(quantum_ui_alignment, ''), 'left') AS quantum_ui_alignment,
+            COALESCE(NULLIF(quantum_ui_accent, ''), '#10B981') AS quantum_ui_accent,
+            COALESCE(NULLIF(quantum_ui_density, ''), 'standard') AS quantum_ui_density,
+            COALESCE(NULLIF(quantum_ui_panel_order, ''), 'scanner-first') AS quantum_ui_panel_order
      FROM users WHERE LOWER(TRIM(email)) = $1`,
     [cleanEmail]
   );
@@ -448,6 +453,15 @@ router.post('/quantum/auth/login', requireCoreDb, async (req: AuthRequest, res) 
       scanningFrozen: Boolean(user.quantum_suspended) || loginQStatus === 'frozen' || loginQStatus === 'suspended',
       suspended: loginQStatus === 'suspended',
     },
+    quantumUiConfig: {
+      theme: String(user.quantum_ui_theme || 'obsidian'),
+      alignment: String(user.quantum_ui_alignment || 'left'),
+      accent: /^#[0-9a-fA-F]{6}$/.test(String(user.quantum_ui_accent || '').trim())
+        ? String(user.quantum_ui_accent).trim().toUpperCase()
+        : '#10B981',
+      density: String(user.quantum_ui_density || 'standard'),
+      panelOrder: String(user.quantum_ui_panel_order || 'scanner-first'),
+    },
     currentDevice: devCheck.ok && devCheck.device
       ? {
           id: devCheck.device.id,
@@ -466,10 +480,20 @@ router.get('/quantum/auth/me', requireDb, requireQuantumAuth, async (req: AuthRe
     quantum_fee_paid: number;
     quantum_status: string;
     quantum_suspended: boolean;
+    quantum_ui_theme: string;
+    quantum_ui_alignment: string;
+    quantum_ui_accent: string;
+    quantum_ui_density: string;
+    quantum_ui_panel_order: string;
   }>(
     `SELECT COALESCE(quantum_fee_paid, 0) AS quantum_fee_paid,
             COALESCE(NULLIF(quantum_status, ''), 'active') AS quantum_status,
-            COALESCE(quantum_suspended, FALSE) AS quantum_suspended
+            COALESCE(quantum_suspended, FALSE) AS quantum_suspended,
+            COALESCE(NULLIF(quantum_ui_theme, ''), 'obsidian') AS quantum_ui_theme,
+            COALESCE(NULLIF(quantum_ui_alignment, ''), 'left') AS quantum_ui_alignment,
+            COALESCE(NULLIF(quantum_ui_accent, ''), '#10B981') AS quantum_ui_accent,
+            COALESCE(NULLIF(quantum_ui_density, ''), 'standard') AS quantum_ui_density,
+            COALESCE(NULLIF(quantum_ui_panel_order, ''), 'scanner-first') AS quantum_ui_panel_order
      FROM users WHERE id = $1`,
     [qCtx.userId]
   );
@@ -492,6 +516,15 @@ router.get('/quantum/auth/me', requireDb, requireQuantumAuth, async (req: AuthRe
       status: qStatus,
       scanningFrozen: Boolean(billRow?.quantum_suspended) || qStatus === 'frozen' || qStatus === 'suspended',
       suspended: qStatus === 'suspended',
+    },
+    quantumUiConfig: {
+      theme: String(billRow?.quantum_ui_theme || 'obsidian'),
+      alignment: String(billRow?.quantum_ui_alignment || 'left'),
+      accent: /^#[0-9a-fA-F]{6}$/.test(String(billRow?.quantum_ui_accent || '').trim())
+        ? String(billRow?.quantum_ui_accent).trim().toUpperCase()
+        : '#10B981',
+      density: String(billRow?.quantum_ui_density || 'standard'),
+      panelOrder: String(billRow?.quantum_ui_panel_order || 'scanner-first'),
     },
     currentDevice: qCtx.device
       ? {
