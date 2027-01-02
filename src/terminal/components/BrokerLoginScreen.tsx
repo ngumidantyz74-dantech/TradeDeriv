@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { ChevronLeft, Search, Lock, Eye, EyeOff, Server, PlusCircle } from 'lucide-react';
+import { ChevronLeft, Search, Eye, EyeOff, QrCode } from 'lucide-react';
 import type { TerminalBroker, TerminalServer } from '../types';
 
 interface Props {
@@ -155,57 +155,83 @@ export const BrokerLoginScreen: React.FC<Props> = ({
   if (step === 'broker') {
     return (
       <div className="min-h-screen bg-[#000000] text-white flex flex-col">
-        <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center gap-3 shrink-0">
-          {(canGoBack || numericInitial) && (
-            <button
-              type="button"
-              onClick={() => (canGoBack && onBack ? onBack() : setStep('login'))}
-              className="p-2 text-slate-300 hover:text-white cursor-pointer"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-          )}
-          <h1 className="text-base font-semibold tracking-tight">Brokers</h1>
+        <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            {(canGoBack || numericInitial) && (
+              <button
+                type="button"
+                onClick={() => (canGoBack && onBack ? onBack() : setStep('login'))}
+                className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+            <h1 className="text-[19px] font-semibold tracking-tight text-white">Brokers</h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStep('login')}
+            className="p-2 text-white/90 hover:text-white cursor-pointer"
+            title="Login with account"
+            aria-label="QR login"
+          >
+            <QrCode className="w-5 h-5" strokeWidth={1.8} />
+          </button>
         </header>
-        <div className="p-4 space-y-4 max-w-lg w-full mx-auto">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+        <div className="flex-1 flex flex-col px-4 pt-2 pb-6 max-w-lg w-full mx-auto">
+          <div className="relative mb-4">
+            <Search className="w-4 h-4 text-[#8E95A2] absolute left-4 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={brokerQuery}
               onChange={(e) => setBrokerQuery(e.target.value)}
               placeholder="Find broker"
-              className="w-full pl-10 pr-4 py-2.5 bg-[#0D1017] border border-[#1E2433] rounded-lg text-sm text-white placeholder:text-slate-500 outline-none focus:border-[#2196F3]"
+              className="w-full pl-11 pr-4 py-2.5 bg-[#1C1E22] border border-[#2C313C] rounded-full text-[14px] text-white placeholder:text-[#8E95A2] outline-none focus:border-[#2997FF]"
             />
           </div>
-          <div className="divide-y divide-[#161B26] border border-[#1A1F2B] rounded-xl overflow-hidden bg-[#080A0F]">
-            {filteredBrokers.map((b) => (
-              <button
-                key={b.code + b.name}
-                type="button"
-                onClick={() => {
-                  setSelectedBroker(b.code);
-                  setStep('login');
-                }}
-                className="w-full px-4 py-3.5 flex items-center gap-3 text-left hover:bg-[#111622] transition-colors cursor-pointer"
-              >
-                <div className="w-10 h-10 rounded-full bg-[#FF444F] flex items-center justify-center shrink-0">
-                  <span className="text-xl font-black italic text-white leading-none -mt-0.5">d</span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-white truncate">{b.name}</div>
-                  <div className="text-xs text-slate-400 truncate">{b.company}</div>
-                </div>
-              </button>
-            ))}
+
+          {filteredBrokers.length > 0 ? (
+            <div className="divide-y divide-[#1A1D24] border border-[#1E222B] rounded-2xl overflow-hidden bg-[#121419]">
+              {filteredBrokers.map((b) => (
+                <button
+                  key={b.code + b.name}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBroker(b.code);
+                    setStep('login');
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center gap-3 text-left hover:bg-[#1B1F27] transition-colors cursor-pointer"
+                >
+                  <div className="w-10 h-10 rounded-full bg-[#FF444F] flex items-center justify-center shrink-0">
+                    <span className="text-xl font-black italic text-white leading-none -mt-0.5">d</span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-semibold text-white truncate">{b.name}</div>
+                    <div className="text-[12px] text-[#9BA3B0] truncate">{b.company}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12 gap-3">
+              <div className="w-14 h-14 rounded-2xl bg-[#14171D] flex items-center justify-center text-[#5A6270]">
+                <Search className="w-7 h-7" />
+              </div>
+              <p className="text-[13px] text-[#9BA3B0] leading-relaxed">
+                No brokers matched &ldquo;{brokerQuery.trim()}&rdquo;. Check the spelling or proceed directly to sign in.
+              </p>
+            </div>
+          )}
+
+          <div className="mt-auto pt-6 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setStep('login')}
+              className="w-full h-[44px] rounded-full border border-[#2979FF] text-[13px] font-bold uppercase tracking-wide text-[#2997FF] hover:bg-[#2979FF]/10 cursor-pointer"
+            >
+              {filteredBrokers.length === 0 ? "CAN'T FIND YOUR BROKER?" : 'Login to an existing account'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setStep('login')}
-            className="w-full py-3 rounded-lg border border-[#1E2433] text-xs font-semibold text-[#2196F3] hover:bg-[#0D1017] cursor-pointer"
-          >
-            Login to an existing account
-          </button>
         </div>
       </div>
     );

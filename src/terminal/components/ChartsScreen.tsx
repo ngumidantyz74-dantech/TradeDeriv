@@ -20,6 +20,8 @@ import type { IndicatorConfig, TerminalCandle, TerminalInstrument, TerminalOrder
 import type { Mt5OrderType } from '../utils/mt5Math';
 import { computeBollingerBands, computeEMA, computeMACD, computeRSI, computeSMA, getCandleCloses } from '../indicators';
 
+import { splitPipettePrice } from '../utils/mt5Math';
+
 interface Props {
   symbol: string;
   timeframe: string;
@@ -27,6 +29,7 @@ interface Props {
   watchlist: string[];
   quotes: Record<string, TerminalQuote>;
   candles: TerminalCandle[];
+  candlesLoading?: boolean;
   positions: TerminalPosition[];
   pendingOrders: TerminalOrder[];
   indicators: IndicatorConfig[];
@@ -38,6 +41,7 @@ interface Props {
   onChangeTimeframe: (tf: string) => void;
   onUpdateIndicators: (indicators: IndicatorConfig[]) => void;
   onLoadMoreCandles?: () => void;
+  onRetryCandles?: () => void;
   onOpenSettings?: () => void;
   onQuickOrder: (params: {
     symbol: string;
@@ -77,6 +81,7 @@ export const ChartsScreen: React.FC<Props> = ({
   watchlist,
   quotes,
   candles,
+  candlesLoading = false,
   positions,
   pendingOrders,
   indicators,
@@ -88,6 +93,7 @@ export const ChartsScreen: React.FC<Props> = ({
   onChangeTimeframe,
   onUpdateIndicators,
   onLoadMoreCandles,
+  onRetryCandles,
   onOpenSettings,
   onQuickOrder,
   onOpenOrderModal,
@@ -96,6 +102,7 @@ export const ChartsScreen: React.FC<Props> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [symDropOpen, setSymDropOpen] = useState(false);
   const [tfOpen, setTfOpen] = useState(false);
+  const [lotDropOpen, setLotDropOpen] = useState(false);
   const [indOpen, setIndOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
   const [crosshairMode, setCrosshairMode] = useState(false);
@@ -622,31 +629,39 @@ export const ChartsScreen: React.FC<Props> = ({
     if (crosshairMode && pointerRef.current.active) {
       const cx = Math.max(0, Math.min(plotW, pointerRef.current.x));
       const cy = Math.max(0, Math.min(plotH, pointerRef.current.y));
+      // Crosshair white dashed lines with blue center dot (Screenshot 222941)
       ctx.save();
-      ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = '#94A3B8';
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 0.9;
       ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, plotH + subPaneH); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(plotW, cy); ctx.stroke();
       ctx.restore();
+      ctx.fillStyle = '#2997FF';
+      ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2); ctx.fill();
 
       const priceAtY = yToPrice(cy);
-      ctx.fillStyle = '#2563EB';
-      ctx.fillRect(plotW, cy - 9, axisW, 18);
       ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(plotW, cy - 9, axisW, 18);
+      ctx.fillStyle = '#000000';
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(priceAtY.toFixed(digits), plotW + 4, cy + 3);
+      ctx.fillText(priceAtY.toFixed(digits), plotW + 4, cy + 3.5);
 
       const barIdx = Math.max(0, Math.min(slice.length - 1, Math.floor(cx / candleSlot)));
       const bar = slice[barIdx];
       if (bar) {
-        const ts = new Date(bar.time * 1000).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
-        ctx.fillStyle = '#2563EB';
-        ctx.fillRect(cx - 28, h - timeAxisH + 2, 56, 18);
+        const d = new Date(bar.time * 1000);
+        const dayStr = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+        const yr = `'${String(d.getFullYear()).slice(-2)}`;
+        const tm = d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
+        const ts = `${dayStr} ${yr} ${tm}`;
+        const pillW = Math.max(106, ts.length * 6 + 12);
         ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(Math.max(2, Math.min(plotW - pillW, cx - pillW / 2)), h - timeAxisH + 2, pillW, 18);
+        ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
-        ctx.fillText(ts, cx, h - 9);
+        ctx.fillText(ts, Math.max(pillW / 2 + 2, Math.min(plotW - pillW / 2, cx)), h - 9);
       }
 
       // Ruler A->B
@@ -870,6 +885,8 @@ export const ChartsScreen: React.FC<Props> = ({
     if (!wasTwoTouch && !crosshairMode && moveDist < 6 && elapsed < 300 && x < plotW) {
       setSymDropOpen(false);
       setTfOpen(false);
+      setLotDropOpen(false);
+      setChartMenuOpen(false);
       setRadialMenu((cur) => {
         if (cur) return null;
         const pad = 108;
@@ -997,144 +1014,222 @@ export const ChartsScreen: React.FC<Props> = ({
 
   return (
     <div className="h-full bg-[#000000] text-white flex flex-col">
-      {/* Top Toolbar — exact official Deriv MT5 layout */}
-      <header className="h-12 bg-[#000000] px-2 flex items-center justify-between shrink-0">
-        <div className="flex items-center">
-          <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer">
-            <Menu className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
+      {/* Top Toolbar — toggles to horizontal TF strip (Screenshot 222932 / 222947) */}
+      {tfOpen ? (
+        <header className="h-12 bg-[#000000] px-2 flex items-center justify-between gap-1 shrink-0 border-b border-[#161922] overflow-x-auto">
+          <div className="flex items-center gap-0.5 flex-1">
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => {
+                  onChangeTimeframe(tf);
+                  setTfOpen(false);
+                }}
+                className={`px-2 py-1 rounded text-[12.5px] font-bold cursor-pointer shrink-0 ${
+                  tf === timeframe ? 'bg-[#2979FF] text-white' : 'text-[#D1D5DB] hover:bg-[#161C28]'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setCrosshairMode((v) => !v);
-              if (crosshairMode) setRulerMode(false);
-            }}
-            className={`p-2 rounded cursor-pointer ${crosshairMode ? 'text-[#2997FF]' : 'text-white hover:text-slate-200'}`}
-            title="Crosshair"
+            onClick={() => setTfOpen(false)}
+            className="p-2 text-[#9BA3B0] hover:text-white cursor-pointer shrink-0"
+            aria-label="Close timeframe bar"
           >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-              <line x1="12" y1="3" x2="12" y2="9" />
-              <line x1="12" y1="15" x2="12" y2="21" />
-              <line x1="3" y1="12" x2="9" y2="12" />
-              <line x1="15" y1="12" x2="21" y2="12" />
-              <circle cx="12" cy="12" r="1.2" fill="currentColor" />
-            </svg>
+            <X className="w-4 h-4" />
           </button>
-          {crosshairMode && (
+        </header>
+      ) : (
+        <header className="h-12 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+          <div className="flex items-center">
+            <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer">
+              <Menu className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setRulerMode((v) => !v)}
-              className={`p-2 rounded cursor-pointer ${rulerMode ? 'text-[#FACC15]' : 'text-white hover:text-slate-200'}`}
-              title="A→B Ruler"
+              onClick={() => {
+                setCrosshairMode((v) => !v);
+                if (crosshairMode) setRulerMode(false);
+              }}
+              className={`p-2 rounded cursor-pointer ${crosshairMode ? 'text-[#2997FF]' : 'text-white hover:text-slate-200'}`}
+              title="Crosshair"
             >
-              <Ruler className="w-4 h-4" />
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+                <line x1="12" y1="3" x2="12" y2="9" />
+                <line x1="12" y1="15" x2="12" y2="21" />
+                <line x1="3" y1="12" x2="9" y2="12" />
+                <line x1="15" y1="12" x2="21" y2="12" />
+                <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+              </svg>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setIndOpen(true)}
-            className="p-2 text-white hover:text-slate-200 cursor-pointer"
-            title="Indicators"
-          >
-            <span className="font-serif italic text-[20px] font-bold leading-none block">ƒ</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTfOpen((v) => !v)}
-            className="px-2 py-1 text-[15px] font-bold text-white hover:text-[#2997FF] cursor-pointer tracking-tight"
-            title="Timeframe"
-          >
-            {timeframe}
-          </button>
-          <button
-            type="button"
-            onClick={() => setDockOpen((v) => !v)}
-            className={`p-2 rounded cursor-pointer ${dockOpen ? 'opacity-100' : 'opacity-95 hover:opacity-100'}`}
-            title="Order on Chart"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-              <path d="M12 3a9 9 0 0 0 0 18" stroke="#EF5350" strokeWidth="2.4" strokeLinecap="round" />
-              <path d="M12 3a9 9 0 0 1 0 18" stroke="#2997FF" strokeWidth="2.4" strokeLinecap="round" />
-              <path d="M12 7v5l3 2" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenOrderModal(symbol)}
-            className="p-2 text-white hover:text-slate-200 cursor-pointer"
-            title="New Order"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-              <rect x="2.5" y="6.5" width="19" height="11" rx="2" stroke="#EF5350" strokeWidth="1.8" />
-              <rect x="12" y="6.5" width="9.5" height="11" rx="2" stroke="#2997FF" strokeWidth="1.8" />
-              <line x1="12" y1="6.5" x2="12" y2="17.5" stroke="#2997FF" strokeWidth="1.4" />
-              <path d="M12 10.5l2 1.5-2 1.5v-3z" fill="#EF5350" />
-            </svg>
-          </button>
-        </div>
-      </header>
+            {crosshairMode && (
+              <button
+                type="button"
+                onClick={() => setRulerMode((v) => !v)}
+                className={`p-2 rounded cursor-pointer ${rulerMode ? 'text-[#FACC15]' : 'text-white hover:text-slate-200'}`}
+                title="A→B Ruler"
+              >
+                <Ruler className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIndOpen(true)}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              title="Indicators"
+            >
+              <span className="font-serif italic text-[20px] font-bold leading-none block">ƒ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLotDropOpen(false);
+                setSymDropOpen(false);
+                setTfOpen(true);
+              }}
+              className="px-2 py-1 text-[15px] font-bold text-white hover:text-[#2997FF] cursor-pointer tracking-tight"
+              title="Timeframe"
+            >
+              {timeframe}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDockOpen((v) => !v)}
+              className={`p-2 rounded cursor-pointer ${dockOpen ? 'opacity-100' : 'opacity-95 hover:opacity-100'}`}
+              title="Order on Chart"
+            >
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
+                <path d="M12 3a9 9 0 0 0 0 18" stroke="#EF5350" strokeWidth="2.4" strokeLinecap="round" />
+                <path d="M12 3a9 9 0 0 1 0 18" stroke="#2997FF" strokeWidth="2.4" strokeLinecap="round" />
+                <path d="M12 7v5l3 2" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenOrderModal(symbol)}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              title="New Order"
+            >
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
+                <rect x="2.5" y="6.5" width="19" height="11" rx="2" stroke="#EF5350" strokeWidth="1.8" />
+                <rect x="12" y="6.5" width="9.5" height="11" rx="2" stroke="#2997FF" strokeWidth="1.8" />
+                <line x1="12" y1="6.5" x2="12" y2="17.5" stroke="#2997FF" strokeWidth="1.4" />
+                <path d="M12 10.5l2 1.5-2 1.5v-3z" fill="#EF5350" />
+              </svg>
+            </button>
+          </div>
+        </header>
+      )}
 
-      {/* One-Click Execution Bar — BOTH SELL & BUY SOLID BLUE with chevron volume stepper */}
-      <div className="h-[42px] bg-[#000000] border-b border-[#161922] flex items-stretch gap-[2px] shrink-0">
-        <button
-          type="button"
-          onClick={() => handleInstantClick('sell')}
-          className={`flex-1 relative flex items-center justify-center text-white transition-colors cursor-pointer ${
-            flashSide === 'sell' ? 'bg-[#1D5ED7]' : 'bg-[#2979FF] hover:bg-[#3B86FF]'
-          }`}
-        >
-          <span className="absolute top-1 left-2 text-[9px] font-bold uppercase tracking-wide text-white/95 leading-none">
-            SELL
-          </span>
-          <span className="text-[14px] font-bold terminal-mono pt-1.5">
-            {quote ? quote.bid.toFixed(digits) : '—'}
-          </span>
-        </button>
+      {/* One-Click Execution Bar — Red SELL | Dark Lot Selector w/ Preset Dropdown | Blue BUY (Screenshot 222932) */}
+      <div className="relative h-[44px] bg-[#000000] border-b border-[#161922] flex items-stretch gap-[2px] shrink-0">
+        {(() => {
+          const bidParts = splitPipettePrice(quote?.bid, digits);
+          const askParts = splitPipettePrice(quote?.ask, digits);
+          return (
+            <>
+              <button
+                type="button"
+                onClick={() => handleInstantClick('sell')}
+                className={`flex-1 relative flex items-center justify-center text-white transition-colors cursor-pointer ${
+                  flashSide === 'sell' ? 'bg-[#C62828]' : 'bg-[#D9434E] hover:bg-[#E54E59]'
+                }`}
+              >
+                <span className="absolute top-1 left-2 text-[9px] font-bold uppercase tracking-wide text-white/90 leading-none">
+                  SELL
+                </span>
+                <span className="terminal-mono inline-flex items-baseline leading-none pt-1">
+                  <span className="text-[12.5px] font-semibold">{bidParts.prefix}</span>
+                  <span className="text-[17px] font-bold">{bidParts.main}</span>
+                  {bidParts.sup && <span className="text-[10px] font-semibold -translate-y-1.5 ml-[0.5px]">{bidParts.sup}</span>}
+                </span>
+              </button>
 
-        <div className="w-[152px] bg-[#050608] flex items-center justify-between px-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => adjustLot(-step)}
-            className="p-1.5 text-white hover:text-[#2997FF] cursor-pointer"
-            aria-label="Decrease lot"
-          >
-            <ChevronDown className="w-4 h-4" />
-          </button>
-          <input
-            type="number"
-            step={step}
-            min={minVol}
-            value={lot}
-            onChange={(e) => setLot(e.target.value)}
-            className="w-16 text-center bg-transparent text-[14px] font-semibold terminal-mono text-white outline-none"
-          />
-          <button
-            type="button"
-            onClick={() => adjustLot(step)}
-            className="p-1.5 text-white hover:text-[#2997FF] cursor-pointer rotate-180"
-            aria-label="Increase lot"
-          >
-            <ChevronDown className="w-4 h-4" />
-          </button>
-        </div>
+              <div className="w-[126px] bg-[#14161B] flex items-center justify-between px-1 shrink-0 relative">
+                <button
+                  type="button"
+                  onClick={() => adjustLot(-step)}
+                  className="p-1.5 text-white hover:text-[#2997FF] cursor-pointer"
+                  aria-label="Decrease lot"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLotDropOpen((v) => !v)}
+                  className="px-2 py-1 text-[13.5px] font-semibold terminal-mono text-white cursor-pointer hover:text-[#2997FF]"
+                  title="Select volume preset"
+                >
+                  {lot}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustLot(step)}
+                  className="p-1.5 text-white hover:text-[#2997FF] cursor-pointer rotate-180"
+                  aria-label="Increase lot"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
 
-        <button
-          type="button"
-          onClick={() => handleInstantClick('buy')}
-          className={`flex-1 relative flex items-center justify-center text-white transition-colors cursor-pointer ${
-            flashSide === 'buy' ? 'bg-[#1D5ED7]' : 'bg-[#2979FF] hover:bg-[#3B86FF]'
-          }`}
-        >
-          <span className="absolute top-1 left-2 text-[9px] font-bold uppercase tracking-wide text-white/95 leading-none">
-            BUY
-          </span>
-          <span className="text-[14px] font-bold terminal-mono pt-1.5">
-            {quote ? quote.ask.toFixed(digits) : '—'}
-          </span>
-        </button>
+                {lotDropOpen && (
+                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1 z-40 w-[184px] rounded-xl bg-[#181B22] border border-[#2B303C] shadow-2xl p-2 space-y-2">
+                    <div className="grid grid-cols-3 gap-1">
+                      {[0.01, 0.1, 0.5].map((inc) => (
+                        <button
+                          key={inc}
+                          type="button"
+                          onClick={() => adjustLot(inc)}
+                          className="py-1.5 rounded bg-[#232732] hover:bg-[#2E3442] text-[11px] font-bold terminal-mono text-[#2997FF] cursor-pointer"
+                        >
+                          +{inc}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {[0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2, Math.max(minVol, 0.01)].slice(0, 8).map((val, i) => (
+                        <button
+                          key={`${val}-${i}`}
+                          type="button"
+                          onClick={() => {
+                            setLot(String(Math.max(minVol, val)));
+                            setLotDropOpen(false);
+                          }}
+                          className="py-1.5 rounded bg-[#101217] hover:bg-[#232732] text-[12px] terminal-mono text-white cursor-pointer"
+                        >
+                          {Math.max(minVol, val)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleInstantClick('buy')}
+                className={`flex-1 relative flex items-center justify-center text-white transition-colors cursor-pointer ${
+                  flashSide === 'buy' ? 'bg-[#1D5ED7]' : 'bg-[#2979FF] hover:bg-[#3B86FF]'
+                }`}
+              >
+                <span className="absolute top-1 right-2 text-[9px] font-bold uppercase tracking-wide text-white/90 leading-none">
+                  BUY
+                </span>
+                <span className="terminal-mono inline-flex items-baseline leading-none pt-1">
+                  <span className="text-[12.5px] font-semibold">{askParts.prefix}</span>
+                  <span className="text-[17px] font-bold">{askParts.main}</span>
+                  {askParts.sup && <span className="text-[10px] font-semibold -translate-y-1.5 ml-[0.5px]">{askParts.sup}</span>}
+                </span>
+              </button>
+            </>
+          );
+        })()}
       </div>
 
       {/* Main Canvas Chart Area */}
@@ -1142,7 +1237,10 @@ export const ChartsScreen: React.FC<Props> = ({
         {/* Top-left Symbol + Timeframe + Description overlay (exact Screenshot 8) */}
         <button
           type="button"
-          onClick={() => setSymDropOpen((v) => !v)}
+          onClick={() => {
+            setLotDropOpen(false);
+            setSymDropOpen((v) => !v);
+          }}
           className="absolute top-1.5 left-2 z-20 text-left cursor-pointer group max-w-[78%]"
         >
           <div className="flex items-center gap-1 leading-tight">
@@ -1279,10 +1377,10 @@ export const ChartsScreen: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Quick Symbol Dropdown */}
+        {/* Quick Symbol Dropdown (matches screenshot 222932) */}
         {symDropOpen && (
-          <div className="absolute top-2 left-2 z-30 w-56 max-h-64 overflow-y-auto bg-[#0B0D12] border border-[#1E2433] rounded-xl shadow-2xl divide-y divide-[#151A24]">
-            {(watchlist.length ? watchlist : instruments.map((i) => i.symbol)).map((s) => (
+          <div className="absolute top-10 left-2 z-30 w-52 max-h-72 overflow-y-auto bg-[#1B1E24] border border-[#2C313C] rounded-xl shadow-2xl divide-y divide-[#252933]">
+            {(instruments.length ? instruments.map((i) => i.symbol) : watchlist).map((s) => (
               <button
                 key={s}
                 type="button"
@@ -1290,48 +1388,42 @@ export const ChartsScreen: React.FC<Props> = ({
                   onChangeSymbol(s);
                   setSymDropOpen(false);
                 }}
-                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between cursor-pointer hover:bg-[#141925] ${
-                  s === symbol ? 'text-[#2196F3] font-bold' : 'text-slate-200'
+                className={`w-full px-3.5 py-2.5 text-left text-[13px] flex items-center justify-between cursor-pointer hover:bg-white/[0.06] ${
+                  s === symbol ? 'text-[#4C9AFF] font-semibold bg-[#4C9AFF]/10' : 'text-[#4C9AFF]'
                 }`}
               >
                 <span className="truncate">{s}</span>
-                <span className="terminal-mono text-[10px] text-slate-400">
-                  {quotes[s] ? quotes[s].bid.toFixed(quotes[s].digits) : ''}
-                </span>
               </button>
             ))}
           </div>
         )}
 
-        {/* Floating Timeframe Selector */}
-        {tfOpen && (
-          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 bg-[#0B0D12] border border-[#1E2433] rounded-full px-2 py-1.5 flex items-center gap-1 shadow-2xl">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => {
-                  onChangeTimeframe(tf);
-                  setTfOpen(false);
-                }}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
-                  tf === timeframe ? 'bg-[#2196F3] text-white' : 'text-slate-300 hover:bg-[#161C28]'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-        )}
-        {/* Processing chart data overlay (181947) */}
+        {/* Loading or retry overlay when no candles available */}
         {candles.length === 0 && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#000000]/80 pointer-events-none gap-3">
-            <div className="flex items-end gap-1.5 h-8">
-              <span className="w-1.5 h-4 bg-slate-400/70 rounded-xs animate-pulse" />
-              <span className="w-1.5 h-7 bg-slate-300/80 rounded-xs animate-pulse [animation-delay:120ms]" />
-              <span className="w-1.5 h-5 bg-slate-400/70 rounded-xs animate-pulse [animation-delay:240ms]" />
-            </div>
-            <span className="text-xs text-slate-300 font-medium">Processing chart data...</span>
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#000000]/85 gap-3 px-6 text-center">
+            {candlesLoading ? (
+              <>
+                <div className="flex items-end gap-1.5 h-8">
+                  <span className="w-1.5 h-4 bg-slate-400/70 rounded-xs animate-pulse" />
+                  <span className="w-1.5 h-7 bg-slate-300/80 rounded-xs animate-pulse [animation-delay:120ms]" />
+                  <span className="w-1.5 h-5 bg-slate-400/70 rounded-xs animate-pulse [animation-delay:240ms]" />
+                </div>
+                <span className="text-xs text-slate-300 font-medium">Loading chart data...</span>
+              </>
+            ) : (
+              <>
+                <span className="text-xs text-slate-300 font-medium">Unable to load market candles</span>
+                {onRetryCandles && (
+                  <button
+                    type="button"
+                    onClick={onRetryCandles}
+                    className="px-4 py-1.5 rounded-full bg-[#2979FF] hover:bg-[#3B86FF] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
 

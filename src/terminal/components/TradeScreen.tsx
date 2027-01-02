@@ -33,9 +33,9 @@ interface Props {
 
 function DottedRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline gap-2 text-[14px]">
-      <span className="font-bold text-white shrink-0">{label}</span>
-      <span className="flex-1 border-b border-dotted border-[#3A404D] -translate-y-0.5" />
+    <div className="flex items-baseline gap-2 text-[14px] leading-snug">
+      <span className="font-semibold text-white shrink-0">{label}</span>
+      <span className="flex-1 border-b border-dotted border-[#3A3E47] -translate-y-0.5" />
       <span className="terminal-mono font-bold text-white shrink-0">{value}</span>
     </div>
   );
@@ -89,7 +89,8 @@ export const TradeScreen: React.FC<Props> = ({
   };
 
   const ccy = account?.currency || 'USD';
-  const pnlColor = metrics.floatingPnl >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]';
+  const hasPositions = positions.length > 0;
+  const pnlColor = metrics.floatingPnl >= 0 ? 'text-[#2997FF]' : 'text-[#F24957]';
 
   const openModify = (p: TerminalPosition) => {
     setModPos(p);
@@ -106,13 +107,13 @@ export const TradeScreen: React.FC<Props> = ({
     <div className="relative h-full bg-[#000000] text-white flex flex-col">
       <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer">
+          <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer" aria-label="Open menu">
             <Menu className="w-5 h-5" />
           </button>
-          {positions.length > 0 ? (
+          {hasPositions ? (
             <div className="min-w-0">
-              <div className="text-[11px] text-slate-400 leading-none">Trade</div>
-              <div className={`text-[15px] font-bold terminal-mono leading-tight ${pnlColor}`}>
+              <div className="text-[11px] text-[#9BA3B0] leading-none mb-0.5">Trade</div>
+              <div className={`text-[16px] font-bold terminal-mono leading-none ${pnlColor}`}>
                 {metrics.floatingPnl.toFixed(2)} {ccy}
               </div>
             </div>
@@ -120,16 +121,18 @@ export const TradeScreen: React.FC<Props> = ({
             <h1 className="text-[19px] font-semibold tracking-tight text-white">Trade</h1>
           )}
         </div>
-        <div className="flex items-center gap-1 relative">
-          <button
-            type="button"
-            onClick={() => setBalanceSheetOpen(true)}
-            className="p-2 text-white hover:text-slate-200 cursor-pointer"
-            title="Balance"
-            aria-label="Balance operations"
-          >
-            <CreditCard className="w-[20px] h-[20px]" />
-          </button>
+        <div className="flex items-center gap-0.5 relative">
+          {!hasPositions && (
+            <button
+              type="button"
+              onClick={() => setBalanceSheetOpen(true)}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              title="Balance"
+              aria-label="Balance operations"
+            >
+              <CreditCard className="w-[20px] h-[20px]" strokeWidth={1.7} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSortOpen((v) => !v)}
@@ -137,7 +140,7 @@ export const TradeScreen: React.FC<Props> = ({
             title="Sort positions"
             aria-label="Sort positions"
           >
-            <ArrowUpDown className="w-[20px] h-[20px]" />
+            <ArrowUpDown className="w-[20px] h-[20px]" strokeWidth={1.7} />
           </button>
           <button
             type="button"
@@ -146,11 +149,11 @@ export const TradeScreen: React.FC<Props> = ({
             title="New order"
             aria-label="New order"
           >
-            <FilePlus2 className="w-[20px] h-[20px]" />
+            <FilePlus2 className="w-[20px] h-[20px]" strokeWidth={1.7} />
           </button>
 
           {sortOpen && (
-            <div className="absolute right-8 top-11 z-40 w-36 rounded-xl bg-[#1A1E26] border border-[#2A3140] shadow-2xl overflow-hidden py-1">
+            <div className="absolute right-8 top-11 z-40 w-36 rounded-xl bg-[#1C1E24] border border-[#2A3140] shadow-2xl overflow-hidden py-1">
               {([
                 ['order', 'Order'],
                 ['time', 'Time'],
@@ -166,9 +169,9 @@ export const TradeScreen: React.FC<Props> = ({
                   <span>{label}</span>
                   {sortBy === key &&
                     (sortDir === 'asc' ? (
-                      <ArrowUp className="w-3.5 h-3.5 text-[#2196F3]" />
+                      <ArrowUp className="w-3.5 h-3.5 text-[#2997FF]" />
                     ) : (
-                      <ArrowDown className="w-3.5 h-3.5 text-[#2196F3]" />
+                      <ArrowDown className="w-3.5 h-3.5 text-[#2997FF]" />
                     ))}
                 </button>
               ))}
@@ -178,32 +181,32 @@ export const TradeScreen: React.FC<Props> = ({
       </header>
 
       <div className="flex-1 overflow-y-auto">
-        {/* Account Metrics Summary */}
-        <div className="px-4 py-3 bg-[#000000] border-b border-[#161922] space-y-2">
+        {/* Account Metrics Summary matching 223100 (flat: 3 rows) & 224224 (open: 5 rows) */}
+        <div className="px-4 py-3 bg-[#000000] space-y-2">
           <DottedRow label="Balance:" value={metrics.balance.toFixed(2)} />
           <DottedRow label="Equity:" value={metrics.equity.toFixed(2)} />
-          {metrics.margin > 0 && (
+          {hasPositions && (
             <DottedRow label="Margin:" value={metrics.margin.toFixed(2)} />
           )}
           <DottedRow label="Free margin:" value={metrics.freeMargin.toFixed(2)} />
-          {metrics.margin > 0 && (
+          {hasPositions && (
             <DottedRow label="Margin Level (%):" value={metrics.marginLevelPct.toFixed(2)} />
           )}
           {metrics.credit > 0 && <DottedRow label="Credit:" value={metrics.credit.toFixed(2)} />}
         </div>
 
         {/* Open Positions */}
-        {positions.length > 0 && (
+        {hasPositions && (
           <div>
-            <div className="px-4 py-1.5 bg-[#0B0D12] border-b border-[#161B26] flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-300 tracking-wide">
+            <div className="px-4 py-1.5 bg-[#12141A] flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[#D1D5DB] tracking-wide">
                 Positions
               </span>
               {onBulkClose ? (
                 <button
                   type="button"
                   onClick={() => setBulkOpen(true)}
-                  className="p-1 -mr-1 text-slate-300 hover:text-white cursor-pointer"
+                  className="p-1 -mr-1 text-[#D1D5DB] hover:text-white cursor-pointer"
                   title="Bulk Operations"
                   aria-label="Bulk Operations"
                 >
@@ -211,10 +214,21 @@ export const TradeScreen: React.FC<Props> = ({
                 </button>
               ) : null}
             </div>
-            <div className="divide-y divide-[#141821]">
+            <div className="divide-y divide-[#14171E]">
               {sortedPositions.map((pos) => {
                 const isBuy = pos.side === 'buy';
                 const expanded = expandedId === pos.id;
+                const openTime = pos.openedAt
+                  ? new Date(pos.openedAt).toLocaleString([], {
+                      year: 'numeric',
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                      hour12: false,
+                    })
+                  : '—';
                 return (
                   <div key={pos.id} className="bg-[#000000]">
                     <button
@@ -224,35 +238,39 @@ export const TradeScreen: React.FC<Props> = ({
                     >
                       <div className="min-w-0">
                         <div className="flex items-baseline gap-1.5">
-                          <span className="text-[13px] font-bold text-white">{pos.symbol},</span>
-                          <span className={`text-[12px] font-semibold ${isBuy ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
-                            {pos.side} {pos.volume}
+                          <span className="text-[14px] font-bold text-white">{pos.symbol},</span>
+                          <span className={`text-[13px] font-semibold ${isBuy ? 'text-[#2997FF]' : 'text-[#F24957]'}`}>
+                            {pos.side} {pos.volume.toFixed(pos.volumeStep < 0.01 ? 3 : 2)}
                           </span>
                         </div>
-                        <div className="text-[11px] terminal-mono text-slate-400 mt-0.5">
+                        <div className="text-[12px] terminal-mono text-[#9BA3B0] mt-0.5">
                           {pos.openPrice.toFixed(pos.digits)} → {pos.currentPrice.toFixed(pos.digits)}
                         </div>
                       </div>
-                      <div className={`text-[14px] font-bold terminal-mono shrink-0 ${pos.profit >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                      <div className={`text-[15px] font-bold terminal-mono shrink-0 ${pos.profit >= 0 ? 'text-[#2997FF]' : 'text-[#F24957]'}`}>
                         {pos.profit.toFixed(2)}
                       </div>
                     </button>
 
                     {expanded && (
-                      <div className="px-4 pb-3 pt-1 bg-[#080A0F] space-y-2.5 border-t border-[#141821]">
-                        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] terminal-mono text-slate-400">
-                          <div>Ticket: <span className="text-slate-200">#{pos.ticketNumber}</span></div>
-                          <div>S/L: <span className="text-slate-200">{pos.stopLoss ? pos.stopLoss.toFixed(pos.digits) : '—'}</span></div>
-                          <div>T/P: <span className="text-slate-200">{pos.takeProfit ? pos.takeProfit.toFixed(pos.digits) : '—'}</span></div>
-                          <div>Margin: <span className="text-slate-200">{pos.margin.toFixed(2)}</span></div>
-                          <div>Swap: <span className="text-slate-200">{pos.swap.toFixed(2)}</span></div>
-                          <div>Comm: <span className="text-slate-200">{pos.commission.toFixed(2)}</span></div>
+                      <div className="px-4 pb-3 pt-1.5 bg-[#080A0F] space-y-2.5 border-t border-[#14171E]">
+                        <div className="text-[11px] terminal-mono text-[#9BA3B0] space-y-1">
+                          <div className="flex justify-between">
+                            <span>#{pos.ticketNumber}</span>
+                            <span>{openTime}</span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-0.5">
+                            <div>Open: <span className="text-white">{pos.openPrice.toFixed(pos.digits)}</span></div>
+                            <div>S / L: <span className="text-white">{pos.stopLoss ? pos.stopLoss.toFixed(pos.digits) : '—'}</span></div>
+                            <div>T / P: <span className="text-white">{pos.takeProfit ? pos.takeProfit.toFixed(pos.digits) : '—'}</span></div>
+                            <div>Swap: <span className="text-white">{pos.swap.toFixed(2)}</span></div>
+                          </div>
                         </div>
                         <div className="grid grid-cols-4 gap-1.5">
                           <button
                             type="button"
                             onClick={() => openClose(pos)}
-                            className="py-1.5 rounded bg-[#EF5350]/20 text-[#EF5350] text-[11px] font-semibold cursor-pointer hover:bg-[#EF5350]/30"
+                            className="py-1.5 rounded bg-[#F24957]/20 text-[#F24957] text-[11px] font-semibold cursor-pointer hover:bg-[#F24957]/30"
                           >
                             Close
                           </button>
@@ -273,7 +291,7 @@ export const TradeScreen: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onOpenNewOrder(pos.symbol)}
-                            className="py-1.5 rounded bg-[#2196F3]/20 text-[#2196F3] text-[11px] font-semibold cursor-pointer hover:bg-[#2196F3]/30"
+                            className="py-1.5 rounded bg-[#2997FF]/20 text-[#2997FF] text-[11px] font-semibold cursor-pointer hover:bg-[#2997FF]/30"
                           >
                             Trade
                           </button>
@@ -290,20 +308,20 @@ export const TradeScreen: React.FC<Props> = ({
         {/* Pending Orders */}
         {pendingOrders.length > 0 && (
           <div>
-            <div className="px-4 py-1.5 bg-[#0B0D12] border-y border-[#161B26] text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Orders ({pendingOrders.length})
+            <div className="px-4 py-1.5 bg-[#12141A] text-[12px] font-semibold text-[#D1D5DB] tracking-wide">
+              Orders
             </div>
-            <div className="divide-y divide-[#141821]">
+            <div className="divide-y divide-[#14171E]">
               {pendingOrders.map((ord) => (
                 <div key={ord.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-baseline gap-1.5">
-                      <span className="text-[13px] font-bold text-white">{ord.symbol},</span>
-                      <span className={`text-[11px] font-semibold uppercase ${ord.side === 'buy' ? 'text-[#2196F3]' : 'text-[#EF5350]'}`}>
+                      <span className="text-[14px] font-bold text-white">{ord.symbol},</span>
+                      <span className={`text-[12px] font-semibold uppercase ${ord.side === 'buy' ? 'text-[#2997FF]' : 'text-[#F24957]'}`}>
                         {ord.type.replace(/_/g, ' ')} {ord.volume}
                       </span>
                     </div>
-                    <div className="text-[11px] terminal-mono text-slate-400 mt-0.5">
+                    <div className="text-[11px] terminal-mono text-[#9BA3B0] mt-0.5">
                       @ {ord.requestedPrice ? ord.requestedPrice.toFixed(ord.digits) : '—'}
                       {ord.limitPrice ? ` / limit ${ord.limitPrice.toFixed(ord.digits)}` : ''}
                       {ord.stopLoss ? ` · SL ${ord.stopLoss.toFixed(ord.digits)}` : ''}
@@ -313,7 +331,7 @@ export const TradeScreen: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onCancelOrder(ord.id)}
-                    className="px-2.5 py-1 rounded bg-[#EF5350]/15 text-[#EF5350] text-[11px] font-semibold cursor-pointer hover:bg-[#EF5350]/25 shrink-0"
+                    className="px-2.5 py-1 rounded bg-[#F24957]/15 text-[#F24957] text-[11px] font-semibold cursor-pointer hover:bg-[#F24957]/25 shrink-0"
                   >
                     Delete
                   </button>
@@ -322,31 +340,25 @@ export const TradeScreen: React.FC<Props> = ({
             </div>
           </div>
         )}
-
-        {positions.length === 0 && pendingOrders.length === 0 && (
-          <div className="py-16 text-center text-xs text-slate-500">
-            No open positions or pending orders.
-          </div>
-        )}
       </div>
 
       {/* Modify SL/TP Modal */}
       {modPos && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setModPos(null)}>
-          <div className="w-full max-w-xs bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+          <div className="w-full max-w-xs bg-[#1A1C22] border border-[#2A2D36] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#2A2D36] pb-2">
               <span className="text-sm font-bold">Modify #{modPos.ticketNumber}</span>
               <button type="button" onClick={() => setModPos(null)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <div className="space-y-2.5">
               <div>
-                <label className="text-[11px] text-[#EF5350] font-semibold">Stop Loss</label>
+                <label className="text-[11px] text-[#F24957] font-semibold">Stop Loss</label>
                 <input
                   type="number"
                   step="any"
                   value={slInput}
                   onChange={(e) => setSlInput(e.target.value)}
-                  className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+                  className="w-full mt-1 px-3 py-2 bg-[#0E1015] border border-[#282C38] rounded-lg text-sm terminal-mono text-white outline-none"
                 />
               </div>
               <div>
@@ -356,7 +368,7 @@ export const TradeScreen: React.FC<Props> = ({
                   step="any"
                   value={tpInput}
                   onChange={(e) => setTpInput(e.target.value)}
-                  className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+                  className="w-full mt-1 px-3 py-2 bg-[#0E1015] border border-[#282C38] rounded-lg text-sm terminal-mono text-white outline-none"
                 />
               </div>
               <button
@@ -365,7 +377,7 @@ export const TradeScreen: React.FC<Props> = ({
                   await onModifyPosition(modPos.id, slInput ? Number(slInput) : null, tpInput ? Number(tpInput) : null);
                   setModPos(null);
                 }}
-                className="w-full py-2.5 rounded-lg bg-[#2196F3] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+                className="w-full py-2.5 rounded-lg bg-[#2979FF] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
               >
                 Modify
               </button>
@@ -377,19 +389,19 @@ export const TradeScreen: React.FC<Props> = ({
       {/* Close (Full / Partial) Modal */}
       {closePos && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setClosePos(null)}>
-          <div className="w-full max-w-xs bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
+          <div className="w-full max-w-xs bg-[#1A1C22] border border-[#2A2D36] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#2A2D36] pb-2">
               <span className="text-sm font-bold">Close {closePos.symbol}</span>
               <button type="button" onClick={() => setClosePos(null)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
-            <div className="text-xs terminal-mono text-slate-400">
+            <div className="text-xs terminal-mono text-[#9BA3B0]">
               {closePos.side.toUpperCase()} {closePos.volume} @ {closePos.openPrice.toFixed(closePos.digits)} · P/L{' '}
-              <span className={closePos.profit >= 0 ? 'text-[#2196F3]' : 'text-[#EF5350]'}>
+              <span className={closePos.profit >= 0 ? 'text-[#2997FF]' : 'text-[#F24957]'}>
                 {closePos.profit.toFixed(2)} {ccy}
               </span>
             </div>
             <div>
-              <label className="text-[11px] text-slate-400">Volume to close (max {closePos.volume})</label>
+              <label className="text-[11px] text-[#9BA3B0]">Volume to close (max {closePos.volume})</label>
               <input
                 type="number"
                 step={closePos.volumeStep}
@@ -397,7 +409,7 @@ export const TradeScreen: React.FC<Props> = ({
                 max={closePos.volume}
                 value={closeVol}
                 onChange={(e) => setCloseVol(e.target.value)}
-                className="w-full mt-1 px-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-sm terminal-mono text-white outline-none"
+                className="w-full mt-1 px-3 py-2 bg-[#0E1015] border border-[#282C38] rounded-lg text-sm terminal-mono text-white outline-none"
               />
             </div>
             <button
@@ -407,7 +419,7 @@ export const TradeScreen: React.FC<Props> = ({
                 await onClosePosition(closePos.id, v > 0 && v < closePos.volume ? v : undefined);
                 setClosePos(null);
               }}
-              className="w-full py-2.5 rounded-lg bg-[#EF5350] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+              className="w-full py-2.5 rounded-lg bg-[#D9434E] text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
             >
               Close Position
             </button>
@@ -415,7 +427,7 @@ export const TradeScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Balance Bottom Sheet (182115) */}
+      {/* Balance Bottom Sheet */}
       {balanceSheetOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setBalanceSheetOpen(false)}>
           <div
@@ -460,7 +472,7 @@ export const TradeScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bulk Operations Bottom Sheet (182322) */}
+      {/* Bulk Operations Bottom Sheet */}
       {bulkOpen && onBulkClose && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setBulkOpen(false)}>
           <div
@@ -485,9 +497,9 @@ export const TradeScreen: React.FC<Props> = ({
                 setBulkOpen(false);
                 await onBulkClose('all');
               }}
-              className="w-full py-3.5 px-2 rounded-xl flex items-center gap-4 text-left text-[14px] font-medium text-[#EF5350] hover:bg-white/[0.05] cursor-pointer"
+              className="w-full py-3.5 px-2 rounded-xl flex items-center gap-4 text-left text-[14px] font-medium text-[#F24957] hover:bg-white/[0.05] cursor-pointer"
             >
-              <Layers className="w-5 h-5 text-[#EF5350] shrink-0" />
+              <Layers className="w-5 h-5 text-[#F24957] shrink-0" />
               <span>Close All Positions</span>
             </button>
             <button

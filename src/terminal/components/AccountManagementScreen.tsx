@@ -159,7 +159,7 @@ export const AccountManagementScreen: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5">
         {activeAccount && (
-          <div className="relative rounded-2xl bg-[#1C1C1E] px-5 pt-5 pb-4">
+          <div className="relative rounded-2xl bg-[#1C1E22] px-5 pt-5 pb-4">
             <div className="flex flex-col items-center text-center gap-1.5">
               <div className="w-[52px] h-[52px] rounded-full bg-[#FF444F] flex items-center justify-center mb-1">
                 <span className="text-[30px] font-black italic text-white leading-none -mt-1">d</span>
@@ -189,6 +189,15 @@ export const AccountManagementScreen: React.FC<Props> = ({
                 <span className="text-[13px] font-normal text-[#9BA3B0]">{activeAccount.currency}</span>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              aria-label="Account QR Code"
+              className="absolute bottom-3.5 left-4 p-1.5 text-white/85 hover:text-[#2997FF] cursor-pointer"
+            >
+              <QrCode className="w-5 h-5" strokeWidth={1.8} />
+            </button>
 
             <button
               type="button"

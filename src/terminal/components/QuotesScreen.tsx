@@ -1,5 +1,17 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { Menu, Plus, Pencil, Search, ArrowUp, ArrowDown, Trash2, Check, X, BarChart2, Info, Layers, ShoppingCart } from 'lucide-react';
+import {
+  Menu,
+  Plus,
+  Pencil,
+  Search,
+  Trash2,
+  Check,
+  X,
+  ArrowLeft,
+  Home,
+  Folder,
+  GripHorizontal,
+} from 'lucide-react';
 import type { TerminalInstrument, TerminalQuote } from '../types';
 import { splitPipettePrice } from '../utils/mt5Math';
 
@@ -15,23 +27,18 @@ interface Props {
   onOpenOrder: (symbol: string) => void;
 }
 
+function isVolatilitySymbol(symbol: string): boolean {
+  return /^Volatility\s/i.test(String(symbol || '').trim());
+}
+
 function getSymbolBadge(symbol: string): { letter: string; bg: string; fg: string } {
-  if (symbol.startsWith('Step')) return { letter: 'S', bg: '#7B3F46', fg: '#FFFFFF' };
-  if (symbol === 'Boom 1000 Index') return { letter: 'B', bg: '#4A4331', fg: '#FFFFFF' };
-  if (symbol === 'Crash 1000 Index') return { letter: 'C', bg: '#5B4469', fg: '#FFFFFF' };
-  if (symbol.startsWith('Boom')) return { letter: 'B', bg: '#4A3F31', fg: '#FFFFFF' };
-  if (symbol.startsWith('Crash')) return { letter: 'C', bg: '#534157', fg: '#FFFFFF' };
-  if (symbol === 'Volatility 10 Index' || symbol === 'Volatility 25 Index' || symbol === 'Volatility 50 Index') {
+  if (/10|25\sIndex|50\sIndex/.test(symbol) && !symbol.includes('(1s)')) {
     return { letter: 'V', bg: '#2E6A66', fg: '#FFFFFF' };
   }
-  if (symbol.startsWith('Volatility')) return { letter: 'V', bg: '#5E406B', fg: '#FFFFFF' };
-  if (symbol.startsWith('Jump')) return { letter: 'J', bg: '#5C4B30', fg: '#FFFFFF' };
-  if (symbol.startsWith('XAU') || symbol.startsWith('XAG')) return { letter: 'M', bg: '#5E532C', fg: '#FFFFFF' };
-  if (symbol.startsWith('BTC') || symbol.startsWith('ETH') || symbol.startsWith('SOL') || symbol.startsWith('XRP')) {
-    return { letter: '₿', bg: '#5D3C30', fg: '#FFFFFF' };
+  if (symbol.includes('(1s)')) {
+    return { letter: 'V', bg: '#5E406B', fg: '#FFFFFF' };
   }
-  if (/^(US|SPX|GER|UK)/.test(symbol)) return { letter: 'I', bg: '#3B4268', fg: '#FFFFFF' };
-  return { letter: symbol.slice(0, 1) || 'F', bg: '#2B5368', fg: '#FFFFFF' };
+  return { letter: 'V', bg: '#3B5875', fg: '#FFFFFF' };
 }
 
 function formatSpaceNumber(val: number | undefined, digits: number): string {
@@ -44,10 +51,10 @@ function formatSpaceNumber(val: number | undefined, digits: number): string {
 
 function PipettePrice({ value, digits, direction }: { value?: number; digits: number; direction: 'up' | 'down' | 'flat' }) {
   const { prefix, main, sup } = splitPipettePrice(value, digits);
-  const colorClass = direction === 'up' ? 'text-[#2997FF]' : direction === 'down' ? 'text-[#F24957]' : 'text-[#2997FF]';
+  const colorClass = direction === 'down' ? 'text-[#F24957]' : 'text-[#2997FF]';
   return (
     <span className={`terminal-mono inline-flex items-baseline leading-none ${colorClass}`}>
-      <span className="text-[15px] font-medium">{prefix}</span>
+      <span className="text-[14.5px] font-medium">{prefix}</span>
       <span className="text-[20px] font-bold tracking-tight">{main}</span>
       {sup && <span className="text-[11px] font-semibold -translate-y-2 ml-[1px]">{sup}</span>}
     </span>
@@ -66,18 +73,31 @@ export const QuotesScreen: React.FC<Props> = ({
   onOpenOrder,
 }) => {
   const [editMode, setEditMode] = useState(false);
+  const [selectedForDelete, setSelectedForDelete] = useState<Set<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
+  const [addFolder, setAddFolder] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [propsSymbol, setPropsSymbol] = useState<string | null>(null);
-  const [domSymbol, setDomSymbol] = useState<string | null>(null);
+  const [statsSymbol, setStatsSymbol] = useState<string | null>(null);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
   const prevBidsRef = useRef<Record<string, number>>({});
   const [dirs, setDirs] = useState<Record<string, 'up' | 'down' | 'flat'>>({});
+
+  // Strictly enforce Volatility indices only across Quotes
+  const volInstruments = useMemo(
+    () => instruments.filter((i) => isVolatilitySymbol(i.symbol)),
+    [instruments]
+  );
+  const volWatchlist = useMemo(
+    () => watchlist.filter((s) => isVolatilitySymbol(s)),
+    [watchlist]
+  );
 
   useEffect(() => {
     const nextDirs: Record<string, 'up' | 'down' | 'flat'> = {};
     let changed = false;
-    for (const sym of watchlist) {
+    for (const sym of volWatchlist) {
       const q = quotes[sym];
       if (!q) continue;
       const prev = prevBidsRef.current[sym];
@@ -90,81 +110,264 @@ export const QuotesScreen: React.FC<Props> = ({
     if (changed) {
       setDirs((cur) => ({ ...cur, ...nextDirs }));
     }
-  }, [quotes, watchlist]);
+  }, [quotes, volWatchlist]);
 
   const instMap = useMemo(() => {
     const m = new Map<string, TerminalInstrument>();
-    for (const i of instruments) m.set(i.symbol, i);
+    for (const i of volInstruments) m.set(i.symbol, i);
     return m;
-  }, [instruments]);
+  }, [volInstruments]);
+
+  const folders = useMemo(() => {
+    const standard = volInstruments.filter((i) => !i.symbol.includes('(1s)'));
+    const oneSec = volInstruments.filter((i) => i.symbol.includes('(1s)'));
+    return [
+      { key: 'Volatility Indices', label: 'Volatility Indices', count: standard.length, items: standard },
+      { key: 'Volatility (1s) Indices', label: 'Volatility (1s) Indices', count: oneSec.length, items: oneSec },
+    ].filter((f) => f.count > 0);
+  }, [volInstruments]);
 
   const availableToAdd = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const inList = new Set(watchlist);
-    return instruments.filter((i) => {
+    const inList = new Set(volWatchlist);
+    let source = volInstruments;
+    if (addFolder === 'Volatility Indices') {
+      source = volInstruments.filter((i) => !i.symbol.includes('(1s)'));
+    } else if (addFolder === 'Volatility (1s) Indices') {
+      source = volInstruments.filter((i) => i.symbol.includes('(1s)'));
+    }
+    return source.filter((i) => {
       if (inList.has(i.symbol)) return false;
       if (!q) return true;
       return (
         i.symbol.toLowerCase().includes(q) ||
-        i.description.toLowerCase().includes(q) ||
-        i.category.toLowerCase().includes(q)
+        i.description.toLowerCase().includes(q)
       );
     });
-  }, [instruments, watchlist, search]);
+  }, [volInstruments, volWatchlist, search, addFolder]);
 
-  const moveItem = (idx: number, delta: number) => {
-    const target = idx + delta;
-    if (target < 0 || target >= watchlist.length) return;
-    const copy = [...watchlist];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(target, 0, item);
+  const toggleSelectDelete = (sym: string) => {
+    setSelectedForDelete((prev) => {
+      const next = new Set(prev);
+      if (next.has(sym)) next.delete(sym);
+      else next.add(sym);
+      return next;
+    });
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedForDelete.size === 0) return;
+    onUpdateWatchlist(volWatchlist.filter((s) => !selectedForDelete.has(s)));
+    setSelectedForDelete(new Set());
+  };
+
+  const moveItem = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= volWatchlist.length) return;
+    const copy = [...volWatchlist];
+    const [item] = copy.splice(from, 1);
+    copy.splice(to, 0, item);
     onUpdateWatchlist(copy);
   };
 
-  const removeItem = (sym: string) => {
-    onUpdateWatchlist(watchlist.filter((s) => s !== sym));
-  };
-
   const propsInst = propsSymbol ? instMap.get(propsSymbol) : null;
-  const domInst = domSymbol ? instMap.get(domSymbol) : null;
-  const domQuote = domSymbol ? quotes[domSymbol] : null;
+  const statsInst = statsSymbol ? instMap.get(statsSymbol) : null;
+  const statsQuote = statsSymbol ? quotes[statsSymbol] : null;
+  const sheetQuote = selectedSymbol ? quotes[selectedSymbol] : null;
+  const sheetInst = selectedSymbol ? instMap.get(selectedSymbol) : null;
+
+  // Full-screen Add Symbol browser matching Screenshot 223111 (Volatility folders only)
+  if (addOpen) {
+    const showFolders = !search.trim() && !addFolder;
+    return (
+      <div className="h-full bg-[#000000] text-white flex flex-col">
+        <header className="h-14 bg-[#000000] px-2 flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (addFolder) setAddFolder(null);
+              else {
+                setSearch('');
+                setAddOpen(false);
+              }
+            }}
+            className="p-2 text-white hover:text-slate-200 cursor-pointer"
+            aria-label="Back"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h1 className="text-[19px] font-semibold tracking-tight text-white">Add symbol</h1>
+        </header>
+
+        <div className="px-3 pb-2 shrink-0">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8E95A2] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Find symbols"
+              className="w-full pl-10 pr-4 py-2.5 bg-[#15171C] rounded-full text-[14px] text-white placeholder:text-[#8E95A2] outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Breadcrumb */}
+        <div className="px-4 py-2 flex items-center gap-2 text-[13px] text-[#9BA3B0] border-b border-[#161922] shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setAddFolder(null);
+              setSearch('');
+            }}
+            className="flex items-center gap-1 hover:text-white cursor-pointer"
+          >
+            <Home className="w-4 h-4" />
+          </button>
+          {addFolder && (
+            <>
+              <span>/</span>
+              <span className="text-white font-medium">{addFolder}</span>
+            </>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-[#14171E]">
+          {showFolders
+            ? folders.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setAddFolder(f.key)}
+                  className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-[#0D1017] cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <Folder className="w-6 h-6 text-[#9BA3B0]" fill="currentColor" fillOpacity={0.18} />
+                    <div>
+                      <div className="text-[15px] font-medium text-white">{f.label}</div>
+                      <div className="text-[12px] text-[#8E95A2]">{f.count} instruments</div>
+                    </div>
+                  </div>
+                </button>
+              ))
+            : availableToAdd.map((inst) => (
+                <button
+                  key={inst.symbol}
+                  type="button"
+                  onClick={() => onUpdateWatchlist([...volWatchlist, inst.symbol])}
+                  className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-[#0D1017] cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-white truncate">{inst.symbol}</div>
+                    <div className="text-[12px] text-[#8E95A2] truncate">{inst.description}</div>
+                  </div>
+                  <Plus className="w-5 h-5 text-[#2997FF] shrink-0" />
+                </button>
+              ))}
+          {!showFolders && availableToAdd.length === 0 && (
+            <div className="py-12 text-center text-[13px] text-[#8E95A2]">
+              All matching Volatility indices are already in Quotes.
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full bg-[#000000] text-white flex flex-col">
-      <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenMenu}
-            className="p-2 text-white hover:text-slate-200 cursor-pointer"
-            aria-label="Open menu"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <h1 className="text-[19px] font-semibold tracking-tight select-none text-white">Quotes</h1>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setAddOpen(true)}
-            className="p-2 text-white hover:text-slate-200 cursor-pointer"
-            title="Add symbol"
-          >
-            <Plus className="w-6 h-6" strokeWidth={1.8} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditMode((v) => !v)}
-            className={`p-2 cursor-pointer ${editMode ? 'text-[#2997FF]' : 'text-white hover:text-slate-200'}`}
-            title={editMode ? 'Done editing' : 'Edit quotes'}
-          >
-            {editMode ? <Check className="w-5 h-5" /> : <Pencil className="w-5 h-5" strokeWidth={1.8} />}
-          </button>
-        </div>
-      </header>
+      {/* Header — normal vs Edit mode matching 223104 / 223121 */}
+      {editMode ? (
+        <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0 border-b border-[#161922]">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditMode(false);
+                setSelectedForDelete(new Set());
+              }}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              aria-label="Back from edit"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h1 className="text-[18px] font-semibold text-white">Selected symbols</h1>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              disabled={selectedForDelete.size === 0}
+              className="p-2 text-white disabled:opacity-35 hover:text-[#F24957] cursor-pointer"
+              title="Delete selected"
+            >
+              <Trash2 className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedForDelete.size === volWatchlist.length) {
+                  setSelectedForDelete(new Set());
+                } else {
+                  setSelectedForDelete(new Set(volWatchlist));
+                }
+              }}
+              className="px-2 py-1 text-[12px] font-semibold text-[#9BA3B0] hover:text-white cursor-pointer"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditMode(false);
+                setSelectedForDelete(new Set());
+              }}
+              className="p-2 text-[#2997FF] cursor-pointer"
+              title="Done"
+            >
+              <Check className="w-5 h-5" />
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenMenu}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="text-[19px] font-semibold tracking-tight select-none text-white">Quotes</h1>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setAddFolder(null);
+                setSearch('');
+                setAddOpen(true);
+              }}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              title="Add symbol"
+            >
+              <Plus className="w-6 h-6" strokeWidth={1.8} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditMode(true)}
+              className="p-2 text-white hover:text-slate-200 cursor-pointer"
+              title="Edit quotes"
+            >
+              <Pencil className="w-5 h-5" strokeWidth={1.8} />
+            </button>
+          </div>
+        </header>
+      )}
 
       <div className="flex-1 overflow-y-auto">
-        {watchlist.map((sym, idx) => {
+        {volWatchlist.map((sym, idx) => {
           const inst = instMap.get(sym);
           const q = quotes[sym];
           const digits = q?.digits ?? inst?.digits ?? 2;
@@ -175,29 +378,53 @@ export const QuotesScreen: React.FC<Props> = ({
             : '--:--:--';
           const deltaPositive = (q?.changePts ?? 0) >= 0;
           const pointDiff = q ? Math.round(q.changePts * Math.pow(10, Math.max(0, digits))) : 0;
+          const checked = selectedForDelete.has(sym);
 
           return (
             <div
               key={sym}
-              onClick={() => {
-                if (!editMode) setSelectedSymbol(sym);
+              draggable={editMode}
+              onDragStart={() => setDragIdx(idx)}
+              onDragOver={(e) => {
+                if (editMode) e.preventDefault();
               }}
-              className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
-                editMode ? 'bg-[#080A0F]' : 'hover:bg-[#0D1017] cursor-pointer'
+              onDrop={() => {
+                if (editMode && dragIdx !== null) {
+                  moveItem(dragIdx, idx);
+                  setDragIdx(null);
+                }
+              }}
+              onClick={() => {
+                if (editMode) toggleSelectDelete(sym);
+                else setSelectedSymbol(sym);
+              }}
+              className={`px-3 py-[9px] flex items-center justify-between gap-2 transition-colors ${
+                editMode ? 'border-b border-[#14171E] cursor-pointer' : 'hover:bg-[#0D1017] cursor-pointer'
               }`}
             >
               <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div
-                  className="w-[38px] h-[38px] rounded-full flex items-center justify-center text-[15px] font-bold shrink-0"
-                  style={{ backgroundColor: badge.bg, color: badge.fg }}
-                >
-                  {badge.letter}
-                </div>
+                {editMode ? (
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleSelectDelete(sym)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-[18px] h-[18px] accent-[#2997FF] rounded-sm shrink-0"
+                  />
+                ) : (
+                  <div
+                    className="w-[38px] h-[38px] rounded-full flex items-center justify-center text-[15px] font-bold shrink-0"
+                    style={{ backgroundColor: badge.bg, color: badge.fg }}
+                  >
+                    {badge.letter}
+                  </div>
+                )}
+
                 <div className="min-w-0 flex-1">
-                  {quoteMode === 'advanced' && (
+                  {!editMode && quoteMode === 'advanced' && (
                     <div className="flex items-center gap-1.5 text-[11px] terminal-mono leading-tight mb-0.5">
                       <span className={deltaPositive ? 'text-[#2997FF]' : 'text-[#F24957]'}>
-                        {q ? `${deltaPositive ? '' : ''}${q.changePct.toFixed(2)}%` : '0.00%'}
+                        {q ? `${q.changePct.toFixed(2)}%` : '0.00%'}
                       </span>
                       <span className="text-[#8E95A2]">
                         {pointDiff >= 0 ? `+${pointDiff}` : String(pointDiff)}
@@ -207,7 +434,7 @@ export const QuotesScreen: React.FC<Props> = ({
                   <div className="text-[15.5px] font-bold text-white truncate leading-tight">
                     {sym}
                   </div>
-                  {quoteMode === 'advanced' && (
+                  {!editMode && quoteMode === 'advanced' && (
                     <div className="flex items-center gap-2 text-[11px] terminal-mono text-[#8E95A2] leading-tight mt-0.5">
                       <span>{timeStr}</span>
                       <span className="inline-flex items-center gap-1">
@@ -218,38 +445,23 @@ export const QuotesScreen: React.FC<Props> = ({
                         </svg>
                         {q?.spreadPoints ?? inst?.spreadPoints ?? 0}
                       </span>
-                      {q?.closed && <span className="text-[#F24957] font-semibold">CLOSED</span>}
                     </div>
                   )}
                 </div>
               </div>
 
               {editMode ? (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => moveItem(idx, -1)}
-                    disabled={idx === 0}
-                    className="p-1.5 rounded bg-[#151A24] text-slate-300 disabled:opacity-30 cursor-pointer"
-                  >
-                    <ArrowUp className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => moveItem(idx, 1)}
-                    disabled={idx === watchlist.length - 1}
-                    className="p-1.5 rounded bg-[#151A24] text-slate-300 disabled:opacity-30 cursor-pointer"
-                  >
-                    <ArrowDown className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeItem(sym)}
-                    className="p-1.5 rounded bg-[#EF5350]/15 text-[#EF5350] cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    moveItem(idx, idx > 0 ? idx - 1 : 0);
+                  }}
+                  className="p-2 text-[#8E95A2] hover:text-white cursor-grab shrink-0"
+                  aria-label="Reorder symbol"
+                >
+                  <GripHorizontal className="w-5 h-5" />
+                </button>
               ) : (
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right min-w-[78px]">
@@ -273,42 +485,44 @@ export const QuotesScreen: React.FC<Props> = ({
             </div>
           );
         })}
-        {watchlist.length === 0 && (
-          <div className="py-12 text-center text-sm text-slate-500">
-            No symbols in watchlist. Tap + to add instruments.
+
+        {volWatchlist.length === 0 && (
+          <div className="py-12 text-center text-sm text-[#8E95A2]">
+            No Volatility indices in watchlist. Tap + to add.
           </div>
         )}
       </div>
 
-      {/* Tap Bottom Sheet */}
+      {/* Action Sheet matching Screenshot 223740 */}
       {selectedSymbol && (
         <div
           className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center"
           onClick={() => setSelectedSymbol(null)}
         >
           <div
-            className="w-full max-w-lg bg-[#0B0D12] border-t border-[#1F2636] rounded-t-2xl p-4 pb-7 space-y-1"
+            className="w-full max-w-lg bg-[#1A1C22] rounded-t-2xl px-4 pt-3 pb-7"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-2 mb-1 border-b border-[#1A1F2B]">
-              <div>
-                <div className="text-sm font-bold text-white">{selectedSymbol}</div>
-                <div className="text-xs text-slate-400">
-                  {instMap.get(selectedSymbol)?.description || selectedSymbol}
+            <div className="w-10 h-1 rounded-full bg-[#3A3E48] mx-auto mb-3" />
+            <div className="pb-3 mb-1 border-b border-[#282B33] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[15.5px] font-bold text-white truncate">{selectedSymbol}</div>
+                <div className="text-[12px] text-[#9BA3B0] truncate">
+                  {sheetInst?.description || selectedSymbol}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedSymbol(null)}
-                className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              {sheetQuote && (
+                <div className="text-right terminal-mono text-[12px] shrink-0">
+                  <div className="text-[#2997FF] font-semibold">
+                    {sheetQuote.bid.toFixed(sheetQuote.digits)} / {sheetQuote.ask.toFixed(sheetQuote.digits)}
+                  </div>
+                  <div className="text-[11px] text-[#8E95A2]">Spread {sheetQuote.spreadPoints}</div>
+                </div>
+              )}
             </div>
             {[
               {
                 label: 'New Order',
-                icon: ShoppingCart,
                 action: () => {
                   const s = selectedSymbol;
                   setSelectedSymbol(null);
@@ -317,7 +531,6 @@ export const QuotesScreen: React.FC<Props> = ({
               },
               {
                 label: 'Chart',
-                icon: BarChart2,
                 action: () => {
                   const s = selectedSymbol;
                   setSelectedSymbol(null);
@@ -325,98 +538,43 @@ export const QuotesScreen: React.FC<Props> = ({
                 },
               },
               {
+                label: 'Overview',
+                action: () => {
+                  setStatsSymbol(selectedSymbol);
+                  setSelectedSymbol(null);
+                },
+              },
+              {
+                label: 'Market Statistics',
+                action: () => {
+                  setStatsSymbol(selectedSymbol);
+                  setSelectedSymbol(null);
+                },
+              },
+              {
                 label: 'Properties',
-                icon: Info,
                 action: () => {
                   setPropsSymbol(selectedSymbol);
                   setSelectedSymbol(null);
                 },
               },
               {
-                label: 'Depth of Market',
-                icon: Layers,
-                action: () => {
-                  setDomSymbol(selectedSymbol);
-                  setSelectedSymbol(null);
-                },
-              },
-              {
                 label: quoteMode === 'advanced' ? 'Simple View Mode' : 'Advanced View Mode',
-                icon: Check,
                 action: () => {
                   onToggleQuoteMode(quoteMode === 'advanced' ? 'simple' : 'advanced');
                   setSelectedSymbol(null);
                 },
               },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={item.action}
-                  className="w-full px-3 py-3 rounded-lg flex items-center gap-3 text-sm text-slate-100 hover:bg-[#141925] transition-colors cursor-pointer"
-                >
-                  <Icon className="w-4 h-4 text-[#2196F3]" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Add Symbol Modal */}
-      {addOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-          onClick={() => setAddOpen(false)}
-        >
-          <div
-            className="w-full max-w-md max-h-[80vh] bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-3.5 border-b border-[#1A1F2B] flex items-center justify-between">
-              <span className="text-sm font-semibold">Add Symbol</span>
-              <button type="button" onClick={() => setAddOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-4 h-4" />
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={item.action}
+                className="w-full px-1 py-3.5 text-left text-[15px] text-white hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
+              >
+                {item.label}
               </button>
-            </div>
-            <div className="p-3 border-b border-[#1A1F2B]">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search Volatility, Step, Boom, EURUSD..."
-                  className="w-full pl-9 pr-3 py-2 bg-[#080A0F] border border-[#1E2433] rounded-lg text-xs text-white outline-none focus:border-[#2196F3]"
-                />
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-[#151A24]">
-              {availableToAdd.map((inst) => (
-                <button
-                  key={inst.symbol}
-                  type="button"
-                  onClick={() => {
-                    onUpdateWatchlist([...watchlist, inst.symbol]);
-                  }}
-                  className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#141925] cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white truncate">{inst.symbol}</div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      {inst.category} · Min {inst.minVolume} · Step {inst.volumeStep}
-                    </div>
-                  </div>
-                  <Plus className="w-4 h-4 text-[#26A69A] shrink-0" />
-                </button>
-              ))}
-              {availableToAdd.length === 0 && (
-                <div className="py-8 text-center text-xs text-slate-500">All matching symbols are already added.</div>
-              )}
-            </div>
+            ))}
           </div>
         </div>
       )}
@@ -424,14 +582,14 @@ export const QuotesScreen: React.FC<Props> = ({
       {/* Properties Modal */}
       {propsInst && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPropsSymbol(null)}>
-          <div className="w-full max-w-sm bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
-              <span className="text-sm font-bold">{propsInst.symbol} Properties</span>
-              <button type="button" onClick={() => setPropsSymbol(null)} className="text-slate-400 hover:text-white cursor-pointer">
+          <div className="w-full max-w-sm bg-[#1A1C22] border border-[#2A2D36] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#2A2D36] pb-2.5">
+              <span className="text-[15px] font-bold text-white">{propsInst.symbol} Properties</span>
+              <button type="button" onClick={() => setPropsSymbol(null)} className="text-[#9BA3B0] hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-1.5 text-xs">
+            <div className="space-y-1.5 text-[13px]">
               {[
                 ['Description', propsInst.description],
                 ['Category', propsInst.category],
@@ -443,8 +601,8 @@ export const QuotesScreen: React.FC<Props> = ({
                 ['Spread (pts)', propsInst.spreadPoints],
                 ['Trade Mode', propsInst.tradeMode.toUpperCase()],
               ].map(([k, v]) => (
-                <div key={String(k)} className="flex items-center justify-between gap-2 py-1 border-b border-[#131823]">
-                  <span className="text-slate-400">{k}</span>
+                <div key={String(k)} className="flex items-center justify-between gap-2 py-1 border-b border-[#23262F] last:border-0">
+                  <span className="text-[#9BA3B0]">{k}</span>
                   <span className="terminal-mono text-white font-medium text-right">{v}</span>
                 </div>
               ))}
@@ -453,40 +611,30 @@ export const QuotesScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Depth of Market Modal */}
-      {domInst && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setDomSymbol(null)}>
-          <div className="w-full max-w-xs bg-[#0B0D12] border border-[#1A1F2B] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-[#1A1F2B] pb-2">
-              <span className="text-sm font-bold">{domInst.symbol} DOM</span>
-              <button type="button" onClick={() => setDomSymbol(null)} className="text-slate-400 hover:text-white cursor-pointer">
+      {/* Market Statistics / Overview Modal */}
+      {statsInst && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setStatsSymbol(null)}>
+          <div className="w-full max-w-sm bg-[#1A1C22] border border-[#2A2D36] rounded-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#2A2D36] pb-2.5">
+              <span className="text-[15px] font-bold text-white">{statsInst.symbol} Statistics</span>
+              <button type="button" onClick={() => setStatsSymbol(null)} className="text-[#9BA3B0] hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-1 terminal-mono text-xs">
-              {[3, 2, 1].map((lvl) => {
-                const base = domQuote?.ask ?? 0;
-                const price = base + lvl * domInst.tickSize * 2;
-                return (
-                  <div key={`a-${lvl}`} className="flex items-center justify-between px-2 py-1 rounded bg-[#EF5350]/10 text-[#EF5350]">
-                    <span>{base > 0 ? price.toFixed(domInst.digits) : '—'}</span>
-                    <span>{(domInst.minVolume * lvl * 5).toFixed(2)}</span>
-                  </div>
-                );
-              })}
-              <div className="text-center text-[10px] text-slate-500 py-1">
-                Spread {domQuote?.spreadPoints ?? domInst.spreadPoints} pts
-              </div>
-              {[1, 2, 3].map((lvl) => {
-                const base = domQuote?.bid ?? 0;
-                const price = base - lvl * domInst.tickSize * 2;
-                return (
-                  <div key={`b-${lvl}`} className="flex items-center justify-between px-2 py-1 rounded bg-[#2196F3]/10 text-[#2196F3]">
-                    <span>{base > 0 ? price.toFixed(domInst.digits) : '—'}</span>
-                    <span>{(domInst.minVolume * lvl * 5).toFixed(2)}</span>
-                  </div>
-                );
-              })}
+            <div className="space-y-1.5 text-[13px]">
+              {[
+                ['Bid', statsQuote ? statsQuote.bid.toFixed(statsInst.digits) : '—'],
+                ['Ask', statsQuote ? statsQuote.ask.toFixed(statsInst.digits) : '—'],
+                ['Daily Low', statsQuote ? statsQuote.low.toFixed(statsInst.digits) : '—'],
+                ['Daily High', statsQuote ? statsQuote.high.toFixed(statsInst.digits) : '—'],
+                ['Change (%)', statsQuote ? `${statsQuote.changePct.toFixed(2)}%` : '—'],
+                ['Spread (pts)', statsQuote?.spreadPoints ?? statsInst.spreadPoints],
+              ].map(([k, v]) => (
+                <div key={String(k)} className="flex items-center justify-between gap-2 py-1 border-b border-[#23262F] last:border-0">
+                  <span className="text-[#9BA3B0]">{k}</span>
+                  <span className="terminal-mono text-white font-medium text-right">{v}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>

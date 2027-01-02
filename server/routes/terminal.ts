@@ -12,7 +12,8 @@ import {
   verifyJwtToken,
   type AuthRequest,
 } from '../middleware/auth.ts';
-import { derivFeed } from '../terminal/deriv-feed.ts';
+import { derivFeed, isVolatilitySymbol } from '../terminal/deriv-feed.ts';
+import { runScalperBotTick } from '../terminal/scalper-bot-engine.ts';
 import {
   appendJournalLog,
   assertOwnedAccount,
@@ -419,7 +420,11 @@ router.patch('/terminal/accounts/:id/notifications', requireDb, requireTerminalU
 router.get('/terminal/instruments', requireDb, async (req, res) => {
   try {
     const search = String(req.query.q || '').trim().toLowerCase();
-    const all = derivFeed.getInstruments(true);
+    const volatilityOnly = req.query.volatilityOnly === '1' || req.query.category === 'volatility';
+    let all = derivFeed.getInstruments(true);
+    if (volatilityOnly) {
+      all = all.filter((i) => isVolatilitySymbol(i.symbol));
+    }
     const filtered = search
       ? all.filter(
           (i) =>
@@ -437,7 +442,11 @@ router.get('/terminal/instruments', requireDb, async (req, res) => {
 router.get('/terminal/quotes', requireDb, async (req, res) => {
   try {
     const symsParam = String(req.query.symbols || '').trim();
-    const symbols = symsParam ? symsParam.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const volatilityOnly = req.query.volatilityOnly === '1' || req.query.category === 'volatility';
+    let symbols = symsParam ? symsParam.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    if (volatilityOnly) {
+      symbols = (symbols || derivFeed.getInstruments(true).map((i) => i.symbol)).filter(isVolatilitySymbol);
+    }
     res.json({ ok: true, quotes: derivFeed.getAllQuotes(symbols), feedStatus: derivFeed.getStatus() });
   } catch (err) {
     handleErr(res, err);
@@ -777,43 +786,102 @@ router.get('/terminal/journal', requireDb, requireTerminalUser, async (req: Auth
 
 // MQL5 Algo Trading view: strictly exposes ONLY clean assigned bot status/summary.
 // NEVER selects or serializes target_win_rate_pct, profit bounds, or internal config.
+async function fetchCleanAccountBots(accountId: number) {
+  const rows = await query<any>(
+    `SELECT
+       b.id,
+       b.name AS bot_name,
+       b.symbol,
+       b.timeframe,
+       b.status AS bot_status,
+       COALESCE(ba.custom_lot_size, b.lot_size) AS lot_size,
+       ba.is_enabled,
+       ba.total_trades,
+       ba.total_profit,
+       ba.last_trade_at
+     FROM terminal_scalper_bot_accounts ba
+     INNER JOIN terminal_scalper_bots b ON b.id = ba.bot_id
+     WHERE ba.account_id = $1
+     ORDER BY ba.id DESC`,
+    [accountId]
+  );
+  return rows.map((r: any) => ({
+    id: Number(r.id),
+    botName: String(r.bot_name),
+    symbol: String(r.symbol),
+    timeframe: String(r.timeframe),
+    status: r.bot_status === 'active' && r.is_enabled ? 'Running' : 'Paused',
+    enabled: Boolean(r.is_enabled),
+    lotSize: Number(r.lot_size),
+    totalTrades: Number(r.total_trades || 0),
+    totalProfit: Number(r.total_profit || 0),
+    lastTradeAt: r.last_trade_at || null,
+  }));
+}
+
 router.get('/terminal/algo-bots', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
   try {
     const user = getReqUser(req);
     const requestedId = req.query.accountId ? Number(req.query.accountId) : null;
     const acc = await resolveActiveUserAccount(user.id, requestedId);
-    const rows = await query<any>(
-      `SELECT
-         b.id,
-         b.name AS bot_name,
-         b.symbol,
-         b.timeframe,
-         b.status AS bot_status,
-         COALESCE(ba.custom_lot_size, b.lot_size) AS lot_size,
-         ba.is_enabled,
-         ba.total_trades,
-         ba.total_profit,
-         ba.last_trade_at
+    const bots = await fetchCleanAccountBots(Number(acc.id));
+    res.json({ ok: true, bots });
+  } catch (err) {
+    handleErr(res, err);
+  }
+});
+
+router.post('/terminal/algo-bots/:id/toggle', requireDb, requireTerminalUser, async (req: AuthRequest, res) => {
+  try {
+    const user = getReqUser(req);
+    const botId = Number(req.params.id);
+    if (!Number.isInteger(botId) || botId <= 0) {
+      res.status(400).json({ error: 'Invalid algorithm identifier' });
+      return;
+    }
+    const requestedId = req.body?.accountId ? Number(req.body.accountId) : null;
+    const acc = await resolveActiveUserAccount(user.id, requestedId);
+    const accountId = Number(acc.id);
+    const enable = Boolean(req.body?.enabled);
+
+    const assignment = await queryOne<any>(
+      `SELECT ba.id, ba.is_enabled, b.id AS bot_id, b.name AS bot_name, b.symbol, b.status AS bot_status
        FROM terminal_scalper_bot_accounts ba
        INNER JOIN terminal_scalper_bots b ON b.id = ba.bot_id
-       WHERE ba.account_id = $1
-       ORDER BY ba.id DESC`,
-      [Number(acc.id)]
+       WHERE ba.bot_id = $1 AND ba.account_id = $2`,
+      [botId, accountId]
     );
-    res.json({
-      ok: true,
-      bots: rows.map((r: any) => ({
-        id: Number(r.id),
-        botName: String(r.bot_name),
-        symbol: String(r.symbol),
-        timeframe: String(r.timeframe),
-        status: r.bot_status === 'active' && r.is_enabled ? 'Running' : 'Paused',
-        lotSize: Number(r.lot_size),
-        totalTrades: Number(r.total_trades || 0),
-        totalProfit: Number(r.total_profit || 0),
-        lastTradeAt: r.last_trade_at || null,
-      })),
+    if (!assignment) {
+      res.status(404).json({ error: 'Algorithm is not assigned to this account' });
+      return;
+    }
+
+    if (enable && assignment.bot_status !== 'active') {
+      res.status(409).json({ error: 'Algorithm is currently paused on this server' });
+      return;
+    }
+
+    await execute(
+      `UPDATE terminal_scalper_bot_accounts
+       SET is_enabled = $1, updated_at = NOW()
+       WHERE id = $2 AND account_id = $3`,
+      [enable, Number(assignment.id), accountId]
+    );
+
+    await appendJournalLog({
+      userId: user.id,
+      accountId,
+      source: 'Experts',
+      message: `${assignment.bot_name} (${assignment.symbol}) ${enable ? 'started' : 'stopped'} on account ${acc.account_number}`,
     });
+
+    if (enable) {
+      // Trigger immediate non-blocking opening tick when started
+      void runScalperBotTick({ botId, accountId, forceOpen: true }).catch(() => {});
+    }
+
+    const bots = await fetchCleanAccountBots(accountId);
+    res.json({ ok: true, bots });
   } catch (err) {
     handleErr(res, err);
   }

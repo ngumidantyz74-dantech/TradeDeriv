@@ -74,9 +74,9 @@ export const HistoryScreen: React.FC<Props> = ({ account, onOpenMenu }) => {
 
   return (
     <div className="h-full bg-[#000000] text-white flex flex-col">
-      <header className="h-14 bg-[#0B0D12] border-b border-[#1A1F2B] px-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <button type="button" onClick={onOpenMenu} className="p-2 text-slate-300 hover:text-white cursor-pointer">
+      <header className="h-14 bg-[#000000] px-2 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onOpenMenu} className="p-2 text-white hover:text-slate-200 cursor-pointer">
             <Menu className="w-5 h-5" />
           </button>
           <div>
@@ -148,7 +148,7 @@ export const HistoryScreen: React.FC<Props> = ({ account, onOpenMenu }) => {
       )}
 
       {/* 3 Sub-tabs */}
-      <div className="grid grid-cols-3 bg-[#0B0D12] border-b border-[#1A1F2B] shrink-0">
+      <div className="grid grid-cols-3 bg-[#000000] border-b border-[#161922] shrink-0">
         {(['positions', 'orders', 'deals'] as HistoryTab[]).map((t) => (
           <button
             key={t}
@@ -156,8 +156,8 @@ export const HistoryScreen: React.FC<Props> = ({ account, onOpenMenu }) => {
             onClick={() => setTab(t)}
             className={`py-2.5 text-[11px] font-bold uppercase tracking-wider border-b-2 transition-colors cursor-pointer ${
               tab === t
-                ? 'text-[#2196F3] border-[#2196F3]'
-                : 'text-slate-400 border-transparent hover:text-slate-200'
+                ? 'text-[#2997FF] border-[#2997FF]'
+                : 'text-[#8E95A2] border-transparent hover:text-slate-200'
             }`}
           >
             {t}
@@ -166,7 +166,7 @@ export const HistoryScreen: React.FC<Props> = ({ account, onOpenMenu }) => {
       </div>
 
       {/* Totals */}
-      <div className="px-4 py-3 bg-[#080A0F] border-b border-[#1A1F2B] space-y-1 shrink-0">
+      <div className="px-4 py-3 bg-[#050608] border-b border-[#161922] space-y-1 shrink-0">
         <DottedRow label="Profit:" value={summary.profit.toFixed(2)} />
         <DottedRow label="Deposit:" value={summary.deposits.toFixed(2)} />
         <DottedRow label="Swap:" value={summary.swap.toFixed(2)} />

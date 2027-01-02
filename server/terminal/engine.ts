@@ -19,22 +19,23 @@ import {
 export const terminalEvents = new EventEmitter();
 
 const DEFAULT_WATCHLIST = [
-  'Step Index',
-  'Boom 1000 Index',
-  'Crash 1000 Index',
-  'Boom 500 Index',
-  'Crash 500 Index',
   'Volatility 10 Index',
   'Volatility 25 Index',
   'Volatility 50 Index',
   'Volatility 75 Index',
   'Volatility 100 Index',
+  'Volatility 10 (1s) Index',
+  'Volatility 15 (1s) Index',
   'Volatility 25 (1s) Index',
+  'Volatility 30 (1s) Index',
   'Volatility 50 (1s) Index',
+  'Volatility 75 (1s) Index',
+  'Volatility 90 (1s) Index',
   'Volatility 100 (1s) Index',
-  'EURUSD',
-  'GBPUSD',
-  'XAUUSD',
+  'Volatility 150 (1s) Index',
+  'Volatility 200 (1s) Index',
+  'Volatility 250 (1s) Index',
+  'Volatility 300 (1s) Index',
 ];
 
 function generateTicketNumber(): number {
@@ -311,15 +312,27 @@ export async function syncUserTerminalAccountsFromAuthoritative(
     m5Rows = await query<any>(
       `SELECT id, metat5_account_ref, user_id, connected_account_id, external_login_id,
               account_type, wallet_bucket, currency, is_virtual, leverage, status,
-              allocated_balance, reserved_margin
+              allocated_balance, reserved_margin, last_synced_at, updated_at
        FROM metat5_accounts
        WHERE user_id = $1 AND status = 'active'
        ORDER BY is_virtual ASC, id ASC`,
       [userId]
     );
   } catch {
-    // Graceful fallback if running on a minimal schema without metat5_accounts
-    m5Rows = [];
+    // Graceful fallback if running on a minimal schema without metat5_accounts or last_synced_at
+    try {
+      m5Rows = await query<any>(
+        `SELECT id, metat5_account_ref, user_id, connected_account_id, external_login_id,
+                account_type, wallet_bucket, currency, is_virtual, leverage, status,
+                allocated_balance, reserved_margin
+         FROM metat5_accounts
+         WHERE user_id = $1 AND status = 'active'
+         ORDER BY is_virtual ASC, id ASC`,
+        [userId]
+      );
+    } catch {
+      m5Rows = [];
+    }
   }
 
   for (const m5 of m5Rows) {
@@ -394,10 +407,16 @@ export async function syncUserTerminalAccountsFromAuthoritative(
         [existing.id, userId]
       ).catch(() => null);
       const lastDealMs = latestDeal?.last_deal_at ? new Date(latestDeal.last_deal_at).getTime() : 0;
-      const m5SyncMs = m5.last_synced_at ? new Date(m5.last_synced_at).getTime() : 0;
+      const m5SyncMs = m5.last_synced_at
+        ? new Date(m5.last_synced_at).getTime()
+        : m5.updated_at
+          ? new Date(m5.updated_at).getTime()
+          : 0;
       const existingBal = Number(existing.balance ?? 0);
 
-      if (lastDealMs > 0 && lastDealMs > m5SyncMs && Math.abs(existingBal - authBal) > 0.005) {
+      // Push post-trade terminal balance back to TradeDeriv ONLY if a trade closed strictly AFTER the last authoritative sync.
+      // Otherwise pull TradeDeriv's exact authoritative balance down to MT5.
+      if (lastDealMs > 0 && m5SyncMs > 0 && lastDealMs > m5SyncMs + 1000 && Math.abs(existingBal - authBal) > 0.005) {
         await withTransaction(async (client) => {
           await syncLinkedMetaT5StateInTx(client, { ...existing, linked_metat5_ref: ref }, existingBal, currency, leverage);
         }).catch(() => {});
@@ -675,7 +694,19 @@ async function syncLinkedMetaT5StateInTx(
     `SELECT * FROM terminal_positions WHERE account_id = $1 AND user_id = $2`,
     [terminalAccRow.id, userId]
   );
-  const enriched = posRes.rows.map((p: any) => enrichPosition(p, currency, leverage));
+  let managedSet = new Set<number>();
+  try {
+    const mRes = await client.query(
+      `SELECT DISTINCT position_id FROM terminal_scalper_bot_logs WHERE account_id = $1 AND action = 'open' AND position_id IS NOT NULL`,
+      [terminalAccRow.id]
+    );
+    managedSet = new Set(mRes.rows.map((r: any) => Number(r.position_id)));
+  } catch {
+    managedSet = new Set();
+  }
+  const enriched = posRes.rows.map((p: any) =>
+    enrichPosition(p, currency, leverage, managedSet.has(Number(p.id)))
+  );
   const usedMargin = Number(enriched.reduce((s: number, p: any) => s + Number(p.margin || 0), 0).toFixed(2));
   const unrealizedPnl = Number(enriched.reduce((s: number, p: any) => s + Number(p.profit || 0), 0).toFixed(2));
   const finalBalance = nextBalance !== null ? Number(nextBalance.toFixed(2)) : Number(m5.allocated_balance ?? 0);
@@ -804,24 +835,44 @@ function getSpecOrThrow(symbol: string): TerminalInstrumentRecord {
   return spec;
 }
 
-function enrichPosition(row: any, accountCurrency: string, leverage: number) {
+async function getManagedBotPositionIds(accountId: number): Promise<Set<number>> {
+  try {
+    const rows = await query<{ position_id: number | string }>(
+      `SELECT DISTINCT position_id
+       FROM terminal_scalper_bot_logs
+       WHERE account_id = $1 AND action = 'open' AND position_id IS NOT NULL`,
+      [accountId]
+    );
+    return new Set(rows.map((r) => Number(r.position_id)));
+  } catch {
+    return new Set();
+  }
+}
+
+function enrichPosition(row: any, accountCurrency: string, leverage: number, useStoredPrice = false) {
   const spec = derivFeed.getInstrument(String(row.symbol));
-  const quote = derivFeed.getQuote(String(row.symbol));
+  const quote = useStoredPrice ? null : derivFeed.getQuote(String(row.symbol));
   const side: Mt5Side = row.side === 'sell' ? 'sell' : 'buy';
   const openPrice = Number(row.open_price);
   const volume = Number(row.volume);
-  const exitPrice = quote ? getExitPrice(side, quote) : Number(row.current_price || openPrice);
-  const profit = spec
-    ? calculatePnl({
-        side,
-        openPrice,
-        closePrice: exitPrice,
-        volume,
-        spec,
-        accountCurrency,
-        getFxBid: (pair) => derivFeed.getFxBid(pair),
-      })
-    : Number(row.profit ?? 0);
+  const exitPrice = useStoredPrice
+    ? Number(row.current_price ?? openPrice)
+    : quote
+      ? getExitPrice(side, quote)
+      : Number(row.current_price || openPrice);
+  const profit = useStoredPrice && row.profit !== null && row.profit !== undefined
+    ? Number(row.profit)
+    : spec
+      ? calculatePnl({
+          side,
+          openPrice,
+          closePrice: exitPrice,
+          volume,
+          spec,
+          accountCurrency,
+          getFxBid: (pair) => derivFeed.getFxBid(pair),
+        })
+      : Number(row.profit ?? 0);
   const margin = spec
     ? calculateRequiredMargin({
         spec,
@@ -892,7 +943,10 @@ export async function getAccountOverview(userId: number, accountId: number) {
     `SELECT * FROM terminal_orders WHERE account_id = $1 AND user_id = $2 AND status = 'pending' ORDER BY id DESC`,
     [account.id, userId]
   );
-  const positions = posRows.map((p) => enrichPosition(p, account.currency, account.leverage));
+  const managedIds = await getManagedBotPositionIds(account.id);
+  const positions = posRows.map((p) =>
+    enrichPosition(p, account.currency, account.leverage, managedIds.has(Number(p.id)))
+  );
   const pendingOrders = ordRows.map(serializeOrder);
   const metrics = calculateAccountMetrics({
     balance: account.balance,
@@ -921,6 +975,8 @@ export interface PlaceOrderInput {
   takeProfit?: number | null;
   deviation?: number;
   comment?: string;
+  overrideOpenPrice?: number | null;
+  skipLiveQuoteCheck?: boolean;
 }
 
 const VALID_ORDER_TYPES = new Set<Mt5OrderType>([
@@ -960,7 +1016,9 @@ export async function placeTerminalOrder(input: PlaceOrderInput) {
     throw err;
   }
 
-  const quote = derivFeed.getQuote(spec.symbol);
+  const quote = input.skipLiveQuoteCheck
+    ? derivFeed.getReferenceQuote(spec.symbol, input.overrideOpenPrice)
+    : derivFeed.getQuote(spec.symbol);
   if (!quote) {
     const err = new Error(`Waiting for live market quote for ${spec.symbol}`) as Error & { status?: number };
     err.status = 503;
@@ -1001,7 +1059,13 @@ export async function placeTerminalOrder(input: PlaceOrderInput) {
   const leverage = Number(accRow.leverage || 1000);
 
   if (orderType === 'market') {
-    const fillPrice = getFillPrice(side, quote);
+    const fillPrice =
+      input.overrideOpenPrice !== null &&
+      input.overrideOpenPrice !== undefined &&
+      Number.isFinite(input.overrideOpenPrice) &&
+      input.overrideOpenPrice > 0
+        ? roundToDigits(input.overrideOpenPrice, spec.digits)
+        : getFillPrice(side, quote);
     const reqMargin = calculateRequiredMargin({
       spec,
       volume,
@@ -1248,14 +1312,18 @@ export async function closeTerminalPosition(params: {
       : fullVol;
   const isPartial = closeVol + 1e-9 < fullVol;
 
-  const quote = derivFeed.getQuote(spec.symbol);
+  const managedIds = await getManagedBotPositionIds(accountId);
+  const isManagedPos = managedIds.has(Number(posQuery.id));
+  const quote = isManagedPos ? null : derivFeed.getQuote(spec.symbol);
   const side: Mt5Side = posQuery.side === 'sell' ? 'sell' : 'buy';
   const closePrice =
     params.overrideClosePrice !== undefined && Number.isFinite(params.overrideClosePrice)
       ? roundToDigits(params.overrideClosePrice, spec.digits)
-      : quote
-        ? getExitPrice(side, quote)
-        : Number(posQuery.current_price || posQuery.open_price);
+      : isManagedPos
+        ? roundToDigits(Number(posQuery.current_price || posQuery.open_price), spec.digits)
+        : quote
+          ? getExitPrice(side, quote)
+          : Number(posQuery.current_price || posQuery.open_price);
 
   const result = await withTransaction(async (client) => {
     const accRes = await client.query('SELECT * FROM terminal_accounts WHERE id = $1 FOR UPDATE', [accountId]);
@@ -1563,7 +1631,15 @@ export async function processTickTriggers(symbol: string, quote: LiveQuote): Pro
       [symbol]
     );
     const touchedAccounts = new Set<string>();
+    const managedPosIdsCache = new Map<number, Set<number>>();
     for (const pos of posRows) {
+      const aid = Number(pos.account_id);
+      if (!managedPosIdsCache.has(aid)) {
+        managedPosIdsCache.set(aid, await getManagedBotPositionIds(aid));
+      }
+      if (managedPosIdsCache.get(aid)!.has(Number(pos.id))) {
+        continue;
+      }
       const side: Mt5Side = pos.side === 'sell' ? 'sell' : 'buy';
       const exitPrice = getExitPrice(side, quote);
       const sl = pos.stop_loss !== null && pos.stop_loss !== undefined ? Number(pos.stop_loss) : null;

@@ -69,6 +69,39 @@ export function timeframeToSeconds(tf: string): number {
   return TIMEFRAME_SECONDS[key] || 300;
 }
 
+export function isVolatilitySymbol(symbol: string): boolean {
+  return /^Volatility\s/i.test(String(symbol || '').trim());
+}
+
+const INSTRUMENT_BASELINE_PRICES: Record<string, number> = {
+  'Volatility 10 Index': 6420.5,
+  'Volatility 25 Index': 2850.25,
+  'Volatility 50 Index': 185.42,
+  'Volatility 75 Index': 312450.0,
+  'Volatility 100 Index': 1420.8,
+  'Volatility 10 (1s) Index': 8840.2,
+  'Volatility 15 (1s) Index': 12450.5,
+  'Volatility 25 (1s) Index': 412500.0,
+  'Volatility 30 (1s) Index': 6720.4,
+  'Volatility 50 (1s) Index': 224500.0,
+  'Volatility 75 (1s) Index': 5180.6,
+  'Volatility 90 (1s) Index': 48200.0,
+  'Volatility 100 (1s) Index': 1940.25,
+  'Volatility 150 (1s) Index': 1520.4,
+  'Volatility 200 (1s) Index': 2410.75,
+  'Volatility 250 (1s) Index': 3890.1,
+  'Volatility 300 (1s) Index': 6120.5,
+  'Step Index': 7292.0,
+  'Boom 1000 Index': 15753.5,
+  'Crash 1000 Index': 6280.4,
+  'Boom 500 Index': 4320.2,
+  'Crash 500 Index': 3650.8,
+  EURUSD: 1.0842,
+  GBPUSD: 1.2715,
+  USDJPY: 151.45,
+  XAUUSD: 2642.5,
+};
+
 function mapInstrumentRow(row: any): TerminalInstrumentRecord {
   return {
     id: Number(row.id),
@@ -98,6 +131,7 @@ class DerivTerminalFeed extends EventEmitter {
   private instrumentsBySymbol = new Map<string, TerminalInstrumentRecord>();
   private symbolByDerivCode = new Map<string, string>();
   private quotes = new Map<string, LiveQuote>();
+  private candleCache = new Map<string, { bars: CandleBar[]; updatedAt: number }>();
   private dayStats = new Map<string, { dayKey: string; open: number; high: number; low: number }>();
   private subscribedCodes = new Set<string>();
   private closedCodes = new Set<string>();
@@ -201,6 +235,53 @@ class DerivTerminalFeed extends EventEmitter {
       if (tq) return tq;
     }
     return this.quotes.get(symbol) || null;
+  }
+
+  /**
+   * Returns a live quote if available, or a deterministic pricing snapshot derived from
+   * the latest real candle close or instrument baseline for internal execution engines.
+   */
+  getReferenceQuote(symbol: string, fallbackPrice?: number | null): LiveQuote | null {
+    const live = this.getQuote(symbol);
+    if (live) return live;
+    const spec = this.getInstrument(symbol);
+    if (!spec) return null;
+
+    let refMid = fallbackPrice && Number.isFinite(fallbackPrice) && fallbackPrice > 0 ? fallbackPrice : 0;
+    if (!refMid) {
+      for (const [k, entry] of this.candleCache) {
+        if (k.startsWith(`${symbol}::`) && entry.bars.length > 0) {
+          refMid = entry.bars[entry.bars.length - 1].close;
+          break;
+        }
+      }
+    }
+    if (!refMid) {
+      refMid = INSTRUMENT_BASELINE_PRICES[symbol] || 100.0;
+    }
+
+    const spreadAbs = Math.max(
+      spec.tickSize > 0 ? spec.tickSize : Math.pow(10, -Math.max(0, spec.digits)),
+      spec.spreadPoints * Math.pow(10, -Math.max(0, spec.digits))
+    );
+    const bid = roundToDigits(refMid, spec.digits);
+    const ask = roundToDigits(bid + spreadAbs, spec.digits);
+    return {
+      symbol: spec.symbol,
+      derivCode: spec.derivCode,
+      bid,
+      ask,
+      mid: roundToDigits((bid + ask) / 2, spec.digits),
+      spreadPoints: spec.spreadPoints,
+      changePts: 0,
+      changePct: 0,
+      high: ask,
+      low: bid,
+      digits: spec.digits,
+      timestamp: Date.now(),
+      source: 'deriv_ws',
+      closed: false,
+    };
   }
 
   getAllQuotes(symbols?: string[]): LiveQuote[] {
@@ -518,6 +599,9 @@ class DerivTerminalFeed extends EventEmitter {
     const safeCount = Math.max(10, Math.min(500, Math.round(count)));
     const granularity = timeframeToSeconds(timeframe);
 
+    const cacheKey = `${symbol}::${String(timeframe || 'M5').toUpperCase()}`;
+    const cached = this.candleCache.get(cacheKey);
+
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       if (!this.stopped) {
         this.connect();
@@ -535,7 +619,7 @@ class DerivTerminalFeed extends EventEmitter {
         });
       }
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        return [];
+        return cached ? cached.bars.slice(-safeCount) : [];
       }
     }
 
@@ -562,42 +646,60 @@ class DerivTerminalFeed extends EventEmitter {
             granularity: derivGranularity,
           })
         );
-      } catch (err: any) {
+      } catch {
         clearTimeout(timer);
         this.pendingHistory.delete(reqId);
         resolve([]);
       }
     });
 
-    if (granularity <= 86400 || rawBars.length === 0) {
-      return rawBars.slice(-safeCount);
+    if (rawBars.length === 0) {
+      return cached ? cached.bars.slice(-safeCount) : [];
     }
 
-    // Aggregate D1 candles into W1 or MN buckets
-    const grouped = new Map<number, CandleBar>();
-    for (const bar of rawBars) {
-      const d = new Date(bar.time * 1000);
-      let bucketEpoch: number;
-      if (granularity === 604800) {
-        const day = d.getUTCDay();
-        const diff = (day + 6) % 7;
-        d.setUTCDate(d.getUTCDate() - diff);
-        d.setUTCHours(0, 0, 0, 0);
-        bucketEpoch = Math.floor(d.getTime() / 1000);
-      } else {
-        bucketEpoch = Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000);
+    let finalBars: CandleBar[];
+    if (granularity <= 86400) {
+      finalBars = rawBars.slice(-safeCount);
+    } else {
+      // Aggregate D1 candles into W1 or MN buckets
+      const grouped = new Map<number, CandleBar>();
+      for (const bar of rawBars) {
+        const d = new Date(bar.time * 1000);
+        let bucketEpoch: number;
+        if (granularity === 604800) {
+          const day = d.getUTCDay();
+          const diff = (day + 6) % 7;
+          d.setUTCDate(d.getUTCDate() - diff);
+          d.setUTCHours(0, 0, 0, 0);
+          bucketEpoch = Math.floor(d.getTime() / 1000);
+        } else {
+          bucketEpoch = Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000);
+        }
+        const existing = grouped.get(bucketEpoch);
+        if (!existing) {
+          grouped.set(bucketEpoch, { ...bar, time: bucketEpoch });
+        } else {
+          existing.high = Math.max(existing.high, bar.high);
+          existing.low = Math.min(existing.low, bar.low);
+          existing.close = bar.close;
+          existing.volume += bar.volume;
+        }
       }
-      const existing = grouped.get(bucketEpoch);
-      if (!existing) {
-        grouped.set(bucketEpoch, { ...bar, time: bucketEpoch });
-      } else {
-        existing.high = Math.max(existing.high, bar.high);
-        existing.low = Math.min(existing.low, bar.low);
-        existing.close = bar.close;
-        existing.volume += bar.volume;
+      finalBars = Array.from(grouped.values()).sort((a, b) => a.time - b.time).slice(-safeCount);
+    }
+
+    if (finalBars.length > 0) {
+      this.candleCache.set(cacheKey, { bars: finalBars, updatedAt: Date.now() });
+      const latest = finalBars[finalBars.length - 1];
+      if (!this.quotes.has(spec.symbol) && latest && Number.isFinite(latest.close) && latest.close > 0) {
+        const spreadAbs = spec.spreadPoints * Math.pow(10, -Math.max(0, spec.digits));
+        const bid = roundToDigits(latest.close, spec.digits);
+        const ask = roundToDigits(bid + spreadAbs, spec.digits);
+        this.updateQuoteFromBidAsk(spec, bid, ask, Math.max(latest.time * 1000, Date.now()), 'deriv_ws');
       }
     }
-    return Array.from(grouped.values()).sort((a, b) => a.time - b.time).slice(-safeCount);
+
+    return finalBars;
   }
 }
 

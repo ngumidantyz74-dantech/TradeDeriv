@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ArrowUpDown, TrendingUp, History, MessagesSquare, Smartphone, Monitor } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { ArrowUpDown, TrendingUp, History, Smartphone, Monitor } from 'lucide-react';
 import { terminalFetch, getTerminalWsUrl } from './api';
 import type {
   IndicatorConfig,
@@ -15,23 +15,64 @@ import type {
   TerminalServer,
   TerminalView,
 } from './types';
-import {
-  calculateAccountMetrics,
-  calculatePnl,
-  getExitPrice,
-  type Mt5OrderType,
-} from './utils/mt5Math';
+import type { Mt5OrderType } from './utils/mt5Math';
+import { BrokerLoginScreen } from './components/BrokerLoginScreen';
+import { AccountManagementScreen } from './components/AccountManagementScreen';
+import { QuotesScreen } from './components/QuotesScreen';
+import { ChartsScreen } from './components/ChartsScreen';
+import { TradeScreen } from './components/TradeScreen';
+import { HistoryScreen } from './components/HistoryScreen';
+import { NewOrderModal } from './components/NewOrderModal';
+import { NavigationDrawer } from './components/NavigationDrawer';
+import { UtilityScreen } from './components/UtilityScreens';
 
 const CandlesticksIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <line x1="8" y1="3" x2="8" y2="7" />
-    <rect x="6" y="7" width="4" height="9" rx="0.6" />
-    <line x1="8" y1="16" x2="8" y2="21" />
-    <line x1="16" y1="5" x2="16" y2="10" />
-    <rect x="14" y="10" width="4" height="7" rx="0.6" />
-    <line x1="16" y1="17" x2="16" y2="21" />
+    <line x1="7" y1="3" x2="7" y2="7" />
+    <rect x="5" y="7" width="4" height="9" rx="0.6" />
+    <line x1="7" y1="16" x2="7" y2="21" />
+    <line x1="17" y1="5" x2="17" y2="10" />
+    <rect x="15" y="10" width="4" height="7" rx="0.6" />
+    <line x1="17" y1="17" x2="17" y2="21" />
   </svg>
 );
+
+const MessagesBubbleIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" />
+    <path d="M9 17h7l4 3v-3h1a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1h-1" />
+  </svg>
+);
+
+const VOLATILITY_DEFAULT_WATCHLIST = [
+  'Volatility 10 Index',
+  'Volatility 25 Index',
+  'Volatility 50 Index',
+  'Volatility 75 Index',
+  'Volatility 100 Index',
+  'Volatility 10 (1s) Index',
+  'Volatility 15 (1s) Index',
+  'Volatility 25 (1s) Index',
+  'Volatility 30 (1s) Index',
+  'Volatility 50 (1s) Index',
+  'Volatility 75 (1s) Index',
+  'Volatility 90 (1s) Index',
+  'Volatility 100 (1s) Index',
+  'Volatility 150 (1s) Index',
+  'Volatility 200 (1s) Index',
+  'Volatility 250 (1s) Index',
+  'Volatility 300 (1s) Index',
+];
+
+function isVolatilitySymbol(symbol: string): boolean {
+  return /^Volatility\s/i.test(String(symbol || '').trim());
+}
+
+function normalizeVolatilityWatchlist(list: unknown): string[] {
+  if (!Array.isArray(list)) return VOLATILITY_DEFAULT_WATCHLIST;
+  const filtered = list.map((s) => String(s || '').trim()).filter((s) => s && isVolatilitySymbol(s));
+  return filtered.length > 0 ? filtered : VOLATILITY_DEFAULT_WATCHLIST;
+}
 
 const CONSENT_STORAGE_PREFIX = 'deriv_terminal_oct_consent_v1_';
 function readLocalConsent(userId?: number | null): string | null {
@@ -50,15 +91,6 @@ function writeLocalConsent(userId?: number | null, iso?: string | null): void {
     // ignore storage quota errors
   }
 }
-import { BrokerLoginScreen } from './components/BrokerLoginScreen';
-import { AccountManagementScreen } from './components/AccountManagementScreen';
-import { QuotesScreen } from './components/QuotesScreen';
-import { ChartsScreen } from './components/ChartsScreen';
-import { TradeScreen } from './components/TradeScreen';
-import { HistoryScreen } from './components/HistoryScreen';
-import { NewOrderModal } from './components/NewOrderModal';
-import { NavigationDrawer } from './components/NavigationDrawer';
-import { UtilityScreen } from './components/UtilityScreens';
 
 const EMPTY_METRICS: TerminalMetrics = {
   balance: 0,
@@ -71,24 +103,7 @@ const EMPTY_METRICS: TerminalMetrics = {
 };
 
 const DEFAULT_PREFS: TerminalPreferences = {
-  watchlist: [
-    'Step Index',
-    'Boom 1000 Index',
-    'Crash 1000 Index',
-    'Boom 500 Index',
-    'Crash 500 Index',
-    'Volatility 10 Index',
-    'Volatility 25 Index',
-    'Volatility 50 Index',
-    'Volatility 75 Index',
-    'Volatility 100 Index',
-    'Volatility 25 (1s) Index',
-    'Volatility 50 (1s) Index',
-    'Volatility 100 (1s) Index',
-    'EURUSD',
-    'GBPUSD',
-    'XAUUSD',
-  ],
+  watchlist: VOLATILITY_DEFAULT_WATCHLIST,
   defaultLot: 0.01,
   quoteMode: 'advanced',
   timeframe: 'M5',
@@ -110,14 +125,15 @@ export const TerminalApp: React.FC = () => {
   const [instruments, setInstruments] = useState<TerminalInstrument[]>([]);
   const [quotes, setQuotes] = useState<Record<string, TerminalQuote>>({});
   const [candles, setCandles] = useState<TerminalCandle[]>([]);
-  const [chartSymbol, setChartSymbol] = useState('Step Index');
+  const [candlesLoading, setCandlesLoading] = useState(false);
+  const [chartSymbol, setChartSymbol] = useState('Volatility 75 Index');
   const [preferences, setPreferences] = useState<TerminalPreferences>(DEFAULT_PREFS);
   const [metrics, setMetrics] = useState<TerminalMetrics>(EMPTY_METRICS);
   const [positions, setPositions] = useState<TerminalPosition[]>([]);
   const [pendingOrders, setPendingOrders] = useState<TerminalOrder[]>([]);
   const [unreadMailbox, setUnreadMailbox] = useState(0);
   const [orderModalOpen, setOrderModalOpen] = useState(false);
-  const [orderModalSymbol, setOrderModalSymbol] = useState('Step Index');
+  const [orderModalSymbol, setOrderModalSymbol] = useState('Volatility 75 Index');
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
 
   const [candleCount, setCandleCount] = useState(200);
@@ -125,24 +141,22 @@ export const TerminalApp: React.FC = () => {
   const [sessionUserId, setSessionUserId] = useState<number | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const instrumentsRef = useRef<TerminalInstrument[]>([]);
-  const quotesRef = useRef<Record<string, TerminalQuote>>({});
   const activeAccountRef = useRef<TerminalAccount | null>(null);
-  const positionsRef = useRef<TerminalPosition[]>([]);
   const candleRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    instrumentsRef.current = instruments;
-  }, [instruments]);
-  useEffect(() => {
-    quotesRef.current = quotes;
-  }, [quotes]);
-  useEffect(() => {
     activeAccountRef.current = activeAccount;
   }, [activeAccount]);
-  useEffect(() => {
-    positionsRef.current = positions;
-  }, [positions]);
+
+  // Quotes exclusively displays Deriv Volatility indices (zero Forex pairs)
+  const volatilityInstruments = useMemo(
+    () => instruments.filter((i) => isVolatilitySymbol(i.symbol)),
+    [instruments]
+  );
+  const volatilityWatchlist = useMemo(
+    () => normalizeVolatilityWatchlist(preferences.watchlist),
+    [preferences.watchlist]
+  );
 
   const showToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     setToast({ msg, kind });
@@ -159,7 +173,10 @@ export const TerminalApp: React.FC = () => {
   const loadOverview = useCallback(async (accountId: number) => {
     try {
       const res = await terminalFetch(`/api/terminal/overview?accountId=${accountId}`);
-      if (res.account) setActiveAccount(res.account);
+      if (res.account) {
+        setActiveAccount(res.account);
+        setAccounts((prev) => prev.map((a) => (a.id === res.account.id ? res.account : a)));
+      }
       if (res.metrics) setMetrics(res.metrics);
       if (Array.isArray(res.positions)) setPositions(res.positions);
       if (Array.isArray(res.pendingOrders)) setPendingOrders(res.pendingOrders);
@@ -173,6 +190,7 @@ export const TerminalApp: React.FC = () => {
       clearTimeout(candleRetryRef.current);
       candleRetryRef.current = null;
     }
+    if (attempt === 0) setCandlesLoading(true);
     try {
       const res = await terminalFetch(
         `/api/terminal/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&count=${count}`
@@ -184,16 +202,22 @@ export const TerminalApp: React.FC = () => {
       if (res.quote) {
         setQuotes((prev) => ({ ...prev, [sym]: res.quote }));
       }
-      if (bars.length === 0 && attempt < 4) {
+      if (bars.length > 0) {
+        setCandlesLoading(false);
+      } else if (attempt < 4) {
         candleRetryRef.current = setTimeout(() => {
           void loadCandles(sym, tf, count, attempt + 1);
         }, 1600);
+      } else {
+        setCandlesLoading(false);
       }
     } catch {
       if (attempt < 3) {
         candleRetryRef.current = setTimeout(() => {
           void loadCandles(sym, tf, count, attempt + 1);
         }, 2000);
+      } else {
+        setCandlesLoading(false);
       }
     }
   }, []);
@@ -237,14 +261,14 @@ export const TerminalApp: React.FC = () => {
             const localConsent = readLocalConsent(uid);
             const resolvedConsent = serverConsent || localConsent || null;
             if (serverConsent) writeLocalConsent(uid, serverConsent);
+            const cleanWatchlist = normalizeVolatilityWatchlist(sessRes.preferences.watchlist);
             setPreferences({
               ...DEFAULT_PREFS,
               ...sessRes.preferences,
+              watchlist: cleanWatchlist,
               consentAcceptedAt: resolvedConsent,
             });
-            if (sessRes.preferences.watchlist?.[0]) {
-              setChartSymbol(sessRes.preferences.watchlist[0]);
-            }
+            setChartSymbol(cleanWatchlist[0] || 'Volatility 75 Index');
           }
           setUnreadMailbox(Number(sessRes.unreadMailbox || 0));
           await loadOverview(sessRes.activeAccount.id);
@@ -261,7 +285,7 @@ export const TerminalApp: React.FC = () => {
     };
   }, [initialAccParam, initialSrvParam, initialModeParam, initialRefParam, promptLoginParam, loadOverview]);
 
-  // Initial quotes snapshot + candle fetch
+  // Initial quotes snapshot
   useEffect(() => {
     if (!authenticated) return;
     terminalFetch('/api/terminal/quotes')
@@ -288,7 +312,7 @@ export const TerminalApp: React.FC = () => {
     setCandleCount((c) => Math.min(500, c + 120));
   }, []);
 
-  // WebSocket real-time ticks & account updates
+  // WebSocket real-time ticks & authoritative account updates
   useEffect(() => {
     if (!authenticated) return;
     let closed = false;
@@ -300,7 +324,7 @@ export const TerminalApp: React.FC = () => {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'subscribe_quotes', symbols: preferences.watchlist }));
+        ws.send(JSON.stringify({ type: 'subscribe_quotes', symbols: Array.from(new Set([...volatilityWatchlist, chartSymbol])) }));
         if (activeAccount?.id) {
           ws.send(JSON.stringify({ type: 'subscribe_account', accountId: activeAccount.id }));
         }
@@ -315,55 +339,14 @@ export const TerminalApp: React.FC = () => {
         }
         if (msg.type === 'tick' && msg.data?.symbol) {
           const tick: TerminalQuote = msg.data;
-          quotesRef.current = { ...quotesRef.current, [tick.symbol]: tick };
           setQuotes((prev) => ({ ...prev, [tick.symbol]: tick }));
-
-          // Immediately mark open positions & equity to the live tick without waiting for server DB round-trip
-          const curPositions = positionsRef.current;
-          const acc = activeAccountRef.current;
-          if (acc && curPositions.some((p) => p.symbol === tick.symbol)) {
-            const spec = instrumentsRef.current.find((i) => i.symbol === tick.symbol);
-            const getFxBid = (pair: string) => {
-              const found = quotesRef.current[pair];
-              return found ? Number(found.bid) : null;
-            };
-            const nextPositions = curPositions.map((p) => {
-              if (p.symbol !== tick.symbol) return p;
-              const exitPrice = getExitPrice(p.side, tick);
-              const nextProfit = spec
-                ? calculatePnl({
-                    side: p.side,
-                    openPrice: p.openPrice,
-                    closePrice: exitPrice,
-                    volume: p.volume,
-                    spec,
-                    accountCurrency: acc.currency || 'USD',
-                    getFxBid,
-                  })
-                : p.profit;
-              return { ...p, currentPrice: exitPrice, profit: nextProfit };
-            });
-            positionsRef.current = nextPositions;
-            setPositions(nextPositions);
-            setMetrics((prevMetrics) =>
-              calculateAccountMetrics({
-                balance: prevMetrics.balance,
-                credit: prevMetrics.credit,
-                positions: nextPositions,
-              })
-            );
-          }
         } else if (msg.type === 'quotes:snapshot' && Array.isArray(msg.data)) {
           const map: Record<string, TerminalQuote> = {};
           for (const q of msg.data) map[q.symbol] = q;
-          quotesRef.current = { ...quotesRef.current, ...map };
           setQuotes((prev) => ({ ...prev, ...map }));
         } else if (msg.type === 'trade:update' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
-          if (Array.isArray(msg.data.positions)) {
-            positionsRef.current = msg.data.positions;
-            setPositions(msg.data.positions);
-          }
+          if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
           if (Array.isArray(msg.data.pendingOrders)) setPendingOrders(msg.data.pendingOrders);
           if (msg.data.account) {
             const updatedAcc = msg.data.account;
@@ -372,10 +355,7 @@ export const TerminalApp: React.FC = () => {
           }
         } else if (msg.type === 'account:equity' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
-          if (Array.isArray(msg.data.positions)) {
-            positionsRef.current = msg.data.positions;
-            setPositions(msg.data.positions);
-          }
+          if (Array.isArray(msg.data.positions)) setPositions(msg.data.positions);
         } else if (msg.type === 'balance:update' && msg.data) {
           if (msg.data.metrics) setMetrics(msg.data.metrics);
           if (msg.data.account) {
@@ -414,39 +394,58 @@ export const TerminalApp: React.FC = () => {
     };
   }, [authenticated, activeAccount?.id]);
 
-  // Re-sync balance immediately when returning to the terminal tab/window
+  // Keep account balance/equity/positions strictly synced on focus & periodic gentle fallback
   useEffect(() => {
     if (!authenticated || !activeAccount?.id) return;
+    const accId = activeAccount.id;
     const handleSync = () => {
       if (document.visibilityState === 'visible') {
-        void loadOverview(activeAccount.id);
+        void loadOverview(accId);
       }
     };
     window.addEventListener('focus', handleSync);
     document.addEventListener('visibilitychange', handleSync);
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible' && wsRef.current?.readyState !== WebSocket.OPEN) {
+        void loadOverview(accId);
+      }
+    }, 3500);
     return () => {
       window.removeEventListener('focus', handleSync);
       document.removeEventListener('visibilitychange', handleSync);
+      clearInterval(poll);
     };
   }, [authenticated, activeAccount?.id, loadOverview]);
 
-  // Update subscribed symbols when watchlist changes
+  // Update subscribed symbols when watchlist or chart symbol changes
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'subscribe_quotes', symbols: preferences.watchlist }));
+      ws.send(
+        JSON.stringify({
+          type: 'subscribe_quotes',
+          symbols: Array.from(new Set([...volatilityWatchlist, chartSymbol])),
+        })
+      );
     }
-  }, [preferences.watchlist]);
+  }, [volatilityWatchlist, chartSymbol]);
 
   const updatePreferences = useCallback(async (patch: Partial<TerminalPreferences>) => {
-    setPreferences((prev) => ({ ...prev, ...patch }));
+    const nextPatch = patch.watchlist
+      ? { ...patch, watchlist: normalizeVolatilityWatchlist(patch.watchlist) }
+      : patch;
+    setPreferences((prev) => ({ ...prev, ...nextPatch }));
     try {
       const res = await terminalFetch('/api/terminal/preferences', {
         method: 'PUT',
-        body: JSON.stringify(patch),
+        body: JSON.stringify(nextPatch),
       });
       if (res.preferences) {
-        const merged = { ...DEFAULT_PREFS, ...res.preferences };
+        const merged = {
+          ...DEFAULT_PREFS,
+          ...res.preferences,
+          watchlist: normalizeVolatilityWatchlist(res.preferences.watchlist),
+        };
         if (!merged.consentAcceptedAt) {
           merged.consentAcceptedAt = readLocalConsent(sessionUserId);
         } else {
@@ -469,7 +468,6 @@ export const TerminalApp: React.FC = () => {
       writeLocalConsent(sessionUserId, ts);
       setPreferences((prev) => ({ ...prev, consentAcceptedAt: ts }));
     } catch {
-      // fallback via preferences endpoint
       void updatePreferences({ consentAcceptedAt: nowIso });
     }
   }, [sessionUserId, updatePreferences]);
@@ -490,7 +488,11 @@ export const TerminalApp: React.FC = () => {
     setAccounts(res.accounts || []);
     setActiveAccount(res.activeAccount || null);
     if (res.preferences) {
-      setPreferences({ ...DEFAULT_PREFS, ...res.preferences });
+      setPreferences({
+        ...DEFAULT_PREFS,
+        ...res.preferences,
+        watchlist: normalizeVolatilityWatchlist(res.preferences.watchlist),
+      });
     }
     if (res.activeAccount?.id) {
       await loadOverview(res.activeAccount.id);
@@ -581,46 +583,13 @@ export const TerminalApp: React.FC = () => {
     comment?: string;
   }) => {
     if (!activeAccount) throw new Error('No active account');
-    const tempId = -Date.now();
-    const prevPositions = positions;
-    const liveQ = quotes[payload.symbol];
-    if (payload.type === 'market' && liveQ) {
-      const entry = payload.side === 'buy' ? liveQ.ask : liveQ.bid;
-      const inst = instruments.find((i) => i.symbol === payload.symbol);
-      setPositions((cur) => [
-        {
-          id: tempId,
-          ticketNumber: 'PENDING',
-          accountId: activeAccount.id,
-          symbol: payload.symbol,
-          side: payload.side,
-          volume: payload.volume,
-          openPrice: entry,
-          currentPrice: payload.side === 'buy' ? liveQ.bid : liveQ.ask,
-          stopLoss: payload.stopLoss ?? null,
-          takeProfit: payload.takeProfit ?? null,
-          swap: 0,
-          commission: 0,
-          profit: 0,
-          margin: 0,
-          digits: liveQ.digits ?? inst?.digits ?? 2,
-          volumeStep: inst?.volumeStep ?? 0.01,
-          comment: '',
-          openedAt: new Date().toISOString(),
-        },
-        ...cur,
-      ]);
-    }
     try {
       const res = await terminalFetch('/api/terminal/orders', {
         method: 'POST',
         body: JSON.stringify({ ...payload, accountId: activeAccount.id }),
       });
       if (res.overview?.metrics) setMetrics(res.overview.metrics);
-      if (Array.isArray(res.overview?.positions)) {
-        positionsRef.current = res.overview.positions;
-        setPositions(res.overview.positions);
-      }
+      if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
       if (Array.isArray(res.overview?.pendingOrders)) setPendingOrders(res.overview.pendingOrders);
       if (res.overview?.account) {
         const updatedAcc = res.overview.account;
@@ -629,7 +598,6 @@ export const TerminalApp: React.FC = () => {
       }
       showToast(`${payload.side.toUpperCase()} ${payload.volume} ${payload.symbol} executed`);
     } catch (err: any) {
-      if (payload.type === 'market' && liveQ) setPositions(prevPositions);
       showToast(err?.message || 'Order failed', 'err');
       throw err;
     }
@@ -637,9 +605,7 @@ export const TerminalApp: React.FC = () => {
 
   const handleClosePosition = async (positionId: number, volume?: number) => {
     const prevPositions = positions;
-    if (!volume) {
-      setPositions((cur) => cur.filter((p) => p.id !== positionId));
-    }
+    if (!volume) setPositions((cur) => cur.filter((p) => p.id !== positionId));
     try {
       const res = await terminalFetch(`/api/terminal/positions/${positionId}/close`, {
         method: 'POST',
@@ -647,7 +613,10 @@ export const TerminalApp: React.FC = () => {
       });
       if (res.overview?.metrics) setMetrics(res.overview.metrics);
       if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
-      if (res.overview?.account) setActiveAccount(res.overview.account);
+      if (res.overview?.account) {
+        setActiveAccount(res.overview.account);
+        setAccounts((prev) => prev.map((a) => (a.id === res.overview.account.id ? res.overview.account : a)));
+      }
       showToast(`Position closed (${Number(res.realizedProfit || 0).toFixed(2)})`);
     } catch (err: any) {
       setPositions(prevPositions);
@@ -672,7 +641,10 @@ export const TerminalApp: React.FC = () => {
       });
       if (res.overview?.metrics) setMetrics(res.overview.metrics);
       if (Array.isArray(res.overview?.positions)) setPositions(res.overview.positions);
-      if (res.overview?.account) setActiveAccount(res.overview.account);
+      if (res.overview?.account) {
+        setActiveAccount(res.overview.account);
+        setAccounts((prev) => prev.map((a) => (a.id === res.overview.account.id ? res.overview.account : a)));
+      }
       showToast(`Closed ${Number(res.closedCount || 0)} position(s) (${Number(res.totalRealizedProfit || 0).toFixed(2)})`);
     } catch (err: any) {
       setPositions(prevPositions);
@@ -738,8 +710,8 @@ export const TerminalApp: React.FC = () => {
       case 'quotes':
         return (
           <QuotesScreen
-            instruments={instruments}
-            watchlist={preferences.watchlist}
+            instruments={volatilityInstruments}
+            watchlist={volatilityWatchlist}
             quotes={quotes}
             quoteMode={preferences.quoteMode}
             onOpenMenu={() => setDrawerOpen(true)}
@@ -761,9 +733,10 @@ export const TerminalApp: React.FC = () => {
             symbol={chartSymbol}
             timeframe={preferences.timeframe}
             instruments={instruments}
-            watchlist={preferences.watchlist}
+            watchlist={volatilityWatchlist}
             quotes={quotes}
             candles={candles}
+            candlesLoading={candlesLoading}
             positions={positions}
             pendingOrders={pendingOrders}
             indicators={preferences.indicators}
@@ -777,6 +750,7 @@ export const TerminalApp: React.FC = () => {
             onChangeTimeframe={(tf) => updatePreferences({ timeframe: tf })}
             onUpdateIndicators={(ind: IndicatorConfig[]) => updatePreferences({ indicators: ind })}
             onLoadMoreCandles={handleLoadMoreCandles}
+            onRetryCandles={() => void loadCandles(chartSymbol, preferences.timeframe, candleCount)}
             onOpenSettings={() => setView('settings')}
             onQuickOrder={handlePlaceOrder}
             onOpenOrderModal={(sym) => {
@@ -835,6 +809,10 @@ export const TerminalApp: React.FC = () => {
             onOpenMenu={() => setDrawerOpen(true)}
             onUpdatePreferences={updatePreferences}
             onUnreadChange={setUnreadMailbox}
+            onSyncAccount={() => {
+              if (activeAccountRef.current?.id) void loadOverview(activeAccountRef.current.id);
+            }}
+            onToast={showToast}
           />
         );
     }
@@ -845,10 +823,52 @@ export const TerminalApp: React.FC = () => {
     { view: 'charts', label: 'Charts', icon: CandlesticksIcon },
     { view: 'trade', label: 'Trade', icon: TrendingUp },
     { view: 'history', label: 'History', icon: History },
-    { view: 'messages', label: 'Messages', icon: MessagesSquare, badge: unreadMailbox },
+    { view: 'messages', label: 'Messages', icon: MessagesBubbleIcon, badge: unreadMailbox },
   ];
 
   const isMobileShellView = view === 'quotes' || view === 'charts' || view === 'trade' || view === 'history' || view === 'messages';
+
+  const renderBottomNav = (extraClass = '') => (
+    <nav className={`h-[56px] bg-[#000000] border-t border-[#181B22] grid grid-cols-5 shrink-0 ${extraClass}`}>
+      {navItems.map((n) => {
+        const Icon = n.icon;
+        const active = view === n.view;
+        const hasOpen = positions.length > 0 && metrics.floatingPnl !== 0;
+        const tradePillValue = hasOpen ? metrics.floatingPnl : metrics.balance;
+        const tradePillClass = hasOpen
+          ? metrics.floatingPnl >= 0
+            ? 'bg-[#1D3557] text-[#4C9AFF]'
+            : 'bg-[#3B191B] text-[#EF5350]'
+          : 'bg-[#2C2E33] text-[#D1D5DB]';
+        return (
+          <button
+            key={n.view}
+            type="button"
+            onClick={() => setView(n.view)}
+            className={`flex flex-col items-center justify-center gap-[3px] text-[10.5px] leading-none cursor-pointer relative ${
+              active ? 'text-[#2997FF]' : 'text-[#8E95A2] hover:text-white'
+            }`}
+          >
+            <div className="relative flex items-center justify-center">
+              <Icon className="w-[21px] h-[21px]" />
+              {n.badge && n.badge > 0 ? (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#E53935] text-white text-[9.5px] font-bold flex items-center justify-center leading-none">
+                  {n.badge > 99 ? '99+' : n.badge}
+                </span>
+              ) : null}
+            </div>
+            {n.view === 'trade' ? (
+              <span className={`px-2 py-[1.5px] rounded-full text-[9.5px] terminal-mono font-bold leading-none ${tradePillClass}`}>
+                {tradePillValue.toFixed(2)}
+              </span>
+            ) : (
+              <span className={active ? 'font-medium' : 'font-normal'}>{n.label}</span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
+  );
 
   return (
     <div className="terminal-root h-screen w-screen bg-[#000000] text-white overflow-hidden flex flex-col">
@@ -880,39 +900,7 @@ export const TerminalApp: React.FC = () => {
         <div className="flex-1 flex items-center justify-center bg-[#06070A] overflow-auto p-4">
           <div className="w-[390px] h-[810px] rounded-[28px] border-[3px] border-[#1F2636] overflow-hidden flex flex-col bg-[#000000] shadow-2xl">
             <div className="flex-1 min-h-0">{renderScreen(view)}</div>
-            <nav className="h-14 bg-[#0B0D12] border-t border-[#1A1F2B] grid grid-cols-5 shrink-0">
-              {navItems.map((n) => {
-                const Icon = n.icon;
-                const active = view === n.view;
-                return (
-                  <button
-                    key={n.view}
-                    type="button"
-                    onClick={() => setView(n.view)}
-                    className={`flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer relative ${
-                      active ? 'text-[#2196F3]' : 'text-slate-400'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {n.view === 'trade' ? (
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[9px] terminal-mono font-bold leading-tight ${
-                          metrics.floatingPnl !== 0
-                            ? metrics.floatingPnl >= 0
-                              ? 'bg-[#2196F3]/20 text-[#2196F3]'
-                              : 'bg-[#EF5350]/20 text-[#EF5350]'
-                            : 'bg-[#1D2432] text-slate-300'
-                        }`}
-                      >
-                        {(metrics.floatingPnl !== 0 ? metrics.floatingPnl : metrics.balance).toFixed(2)}
-                      </span>
-                    ) : (
-                      <span>{n.label}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
+            {renderBottomNav()}
           </div>
         </div>
       ) : (
@@ -920,42 +908,7 @@ export const TerminalApp: React.FC = () => {
           {/* Mobile <1024px single-pane + bottom 5-tab nav */}
           <div className="flex-1 min-h-0 flex flex-col lg:hidden">
             <div className="flex-1 min-h-0">{renderScreen(view)}</div>
-            <nav className="h-14 bg-[#0B0D12] border-t border-[#1A1F2B] grid grid-cols-5 shrink-0 pb-safe">
-              {navItems.map((n) => {
-                const Icon = n.icon;
-                const active = view === n.view;
-                return (
-                  <button
-                    key={n.view}
-                    type="button"
-                    onClick={() => setView(n.view)}
-                    className={`flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer relative ${
-                      active ? 'text-[#2196F3]' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {n.view === 'trade' ? (
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[9px] terminal-mono font-bold leading-tight ${
-                          metrics.floatingPnl !== 0
-                            ? metrics.floatingPnl >= 0
-                              ? 'bg-[#2196F3]/20 text-[#2196F3]'
-                              : 'bg-[#EF5350]/20 text-[#EF5350]'
-                            : 'bg-[#1D2432] text-slate-300'
-                        }`}
-                      >
-                        {(metrics.floatingPnl !== 0 ? metrics.floatingPnl : metrics.balance).toFixed(2)}
-                      </span>
-                    ) : (
-                      <span>{n.label}</span>
-                    )}
-                    {n.badge && n.badge > 0 ? (
-                      <span className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[#EF5350]" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </nav>
+            {renderBottomNav('pb-safe')}
           </div>
 
           {/* Desktop >=1024px 3-column grid (Quotes | Charts | Trade/History) */}
